@@ -12,7 +12,7 @@ use encore_stellar::horizon::fund_testnet_account_with_usdc;
 use encore_stellar::xdr_auth::{
     attach_auth_and_soroban_data, build_unsigned_transfer_tx, decode_auth_entry,
     decode_soroban_transaction_data, encode_transaction_envelope, extract_exact_transfer,
-    sign_soroban_auth_entry, signing_key_to_g_address,
+    sign_soroban_auth_entry, signing_key_to_g_address, verify_simulated_auth_entry_before_signing,
 };
 use encore_stellar::{
     DEFAULT_RAIL402_URL, DEFAULT_TESTNET_RPC_URL, PaymentPayload, PaymentRequirements,
@@ -84,7 +84,7 @@ async fn build_signed_x402_order(
     let min_fee: u32 = sim
         .min_resource_fee
         .as_deref()
-        .unwrap_or("0")
+        .ok_or_else(|| StellarError::SimulationFailed("missing minResourceFee".to_string()))?
         .parse()
         .map_err(|e| StellarError::MalformedRpcResponse(format!("bad minResourceFee: {e}")))?;
 
@@ -101,6 +101,14 @@ async fn build_signed_x402_order(
     }
 
     let sim_auth = decode_auth_entry(&raw_auth_list[0])?;
+    // Strictly validate the RPC-returned authorization entry matches our intended transfer BEFORE signing (CWE-20).
+    verify_simulated_auth_entry_before_signing(
+        &sim_auth,
+        &spec.requirements.asset,
+        &payer,
+        &spec.requirements.pay_to,
+        amount,
+    )?;
     let signed_auth = sign_soroban_auth_entry(
         &sim_auth,
         STELLAR_TESTNET_PASSPHRASE,
@@ -128,7 +136,9 @@ async fn build_signed_x402_order(
     let final_min_fee: u32 = enforcing_sim
         .min_resource_fee
         .as_deref()
-        .unwrap_or("0")
+        .ok_or_else(|| {
+            StellarError::SimulationFailed("enforcing simulation missing minResourceFee".into())
+        })?
         .parse()
         .map_err(|e| StellarError::MalformedRpcResponse(format!("bad minResourceFee: {e}")))?;
     let final_soroban_data = decode_soroban_transaction_data(final_tx_data_b64)?;
@@ -299,10 +309,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "[6/7] Settling Order A via Rail402 POST /settle and DROPPING the reply (zero txHash leaked!)..."
     );
     let settle_started = Instant::now();
-    rail402
+    match rail402
         .settle_and_drop_reply(&payload_a, &requirements)
-        .await?;
-    println!("      /settle reply intentionally discarded. Server has NO txHash.");
+        .await
+    {
+        Ok(()) => println!("      /settle reply intentionally discarded. Server has NO txHash."),
+        Err(StellarError::Http(e)) => {
+            println!(
+                "      /settle transport interrupted ({e}); proceeding to RPC reconciliation without txHash."
+            );
+        }
+        Err(other) => return Err(other.into()),
+    }
     println!("      Order B is NEVER sent to /settle.");
 
     println!(

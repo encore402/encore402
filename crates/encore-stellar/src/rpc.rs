@@ -133,11 +133,17 @@ pub struct GetTransactionResponse {
 
 impl StellarRpcClient {
     pub fn new(rpc_url: impl Into<String>) -> Result<Self, StellarError> {
-        let http = Client::builder().timeout(Duration::from_secs(30)).build()?;
-        Ok(Self {
-            http,
-            rpc_url: rpc_url.into(),
-        })
+        let url = rpc_url.into().trim().to_string();
+        if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() <= 8 {
+            return Err(StellarError::MalformedRpcResponse(format!(
+                "invalid RPC URL '{url}': expected http:// or https:// URL"
+            )));
+        }
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self { http, rpc_url: url })
     }
 
     async fn call<T: for<'de> Deserialize<'de>>(

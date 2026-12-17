@@ -42,7 +42,7 @@ jobs:
         run: |
           HAS_MANIFEST="false"
           HAS_VERIFIER="false"
-          if [ -d evidence ] && [ -n "$(find evidence -maxdepth 3 -name '*.json' 2>/dev/null)" ]; then
+          if [ -f evidence/manifest.json ]; then
             HAS_MANIFEST="true"
           fi
           if [ -f crates/encore-verify/Cargo.toml ] || [ -f crates/encore-stellar/src/bin/encore_verify.rs ]; then
@@ -74,7 +74,7 @@ jobs:
           {
             echo "## Encore402 Independent Stellar RPC Evidence Report"
             echo '```text'
-            cat evidence-ci-out/summary.txt
+            tr -d '`' < evidence-ci-out/summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

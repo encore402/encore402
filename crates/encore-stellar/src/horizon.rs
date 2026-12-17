@@ -182,5 +182,11 @@ pub async fn fund_testnet_account_with_usdc(
             "Horizon classic funding tx did not report successful=true".to_string(),
         ));
     }
-    Ok(parsed.hash.unwrap_or_default())
+    let hash = parsed.hash.unwrap_or_default();
+    if hash.trim().is_empty() {
+        return Err(StellarError::MalformedRpcResponse(
+            "Horizon classic funding tx omitted transaction hash".to_string(),
+        ));
+    }
+    Ok(hash)
 }

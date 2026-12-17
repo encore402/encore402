@@ -1,4 +1,6 @@
 use reqwest::Client;
+use reqwest::redirect::Policy;
+use serde::Deserialize;
 use std::time::Duration;
 
 use crate::error::StellarError;
@@ -13,10 +15,32 @@ pub struct Rail402Client {
     base_url: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettleStatusOnly {
+    success: bool,
+    #[serde(default)]
+    error_reason: Option<String>,
+    #[serde(default)]
+    error_message: Option<String>,
+}
+
 impl Rail402Client {
     pub fn new(base_url: impl Into<String>) -> Result<Self, StellarError> {
-        let http = Client::builder().timeout(Duration::from_secs(60)).build()?;
-        let url = base_url.into().trim_end_matches('/').to_string();
+        let url = base_url.into().trim().trim_end_matches('/').to_string();
+        if !(url.starts_with("https://")
+            || url.starts_with("http://localhost")
+            || url.starts_with("http://127.0.0.1"))
+        {
+            return Err(StellarError::MalformedRpcResponse(format!(
+                "facilitator base_url must use https:// (or localhost http://), got '{url}'"
+            )));
+        }
+        // Never follow redirects so signed payment payloads cannot be leaked to third-party origins (CWE-201).
+        let http = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()?;
         Ok(Self {
             http,
             base_url: url,
@@ -95,8 +119,8 @@ impl Rail402Client {
     }
 
     /// Demo / fault-injection helper: submits the real `/settle` request to the facilitator,
-    /// waits for settlement transmission, then INTENTIONALLY DROPS the response body & txHash
-    /// so the caller receives zero transaction hash information.
+    /// verifies that the facilitator did not reject settlement (`success == true`), and
+    /// INTENTIONALLY DISCARDS `transaction` (`txHash`) without returning or persisting it.
     pub async fn settle_and_drop_reply(
         &self,
         payment_payload: &PaymentPayload,
@@ -121,8 +145,17 @@ impl Rail402Client {
                 body,
             });
         }
-        // Intentionally drop response body without reading or returning txHash.
-        drop(resp);
+        // Deserialize ONLY success/error fields — `transaction` (txHash) is ignored and dropped immediately.
+        let status_only: SettleStatusOnly = resp.json().await?;
+        if !status_only.success {
+            return Err(StellarError::FacilitatorHttp {
+                status: status.as_u16(),
+                body: format!(
+                    "settlement returned success=false ({:?}: {:?})",
+                    status_only.error_reason, status_only.error_message
+                ),
+            });
+        }
         Ok(())
     }
 }

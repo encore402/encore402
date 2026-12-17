@@ -42,6 +42,9 @@ pub enum ReconcileOutcome {
         exact_auth_xdr_match: bool,
     },
     NotFound,
+    Incomplete {
+        reason: String,
+    },
     Ambiguous {
         tx_hashes: Vec<String>,
     },
@@ -124,6 +127,7 @@ pub async fn reconcile_without_hash(
     let mut cursor: Option<String> = None;
     let mut pages_fetched = 0u32;
     let mut latest_ledger = expected.start_ledger;
+    let mut hit_page_budget = false;
 
     while pages_fetched < max_pages {
         let page = rpc
@@ -138,12 +142,10 @@ pub async fn reconcile_without_hash(
         pages_fetched += 1;
         latest_ledger = page.latest_ledger;
 
-        let mut new_in_page = 0usize;
         for ev in &page.events {
             if !seen_event_ids.insert(ev.id.clone()) {
                 continue;
             }
-            new_in_page += 1;
             if let Some(tx_hash) = &ev.tx_hash
                 && seen_tx_hashes.insert(tx_hash.clone())
             {
@@ -152,20 +154,40 @@ pub async fn reconcile_without_hash(
         }
 
         let next_cursor = page.cursor.clone();
-        if page.events.is_empty() || new_in_page == 0 || next_cursor.is_none() {
+        // Advance pagination even across empty pages as long as the RPC returns a new cursor.
+        let Some(next) = next_cursor else {
+            break;
+        };
+        if cursor.as_deref() == Some(next.as_str()) {
             break;
         }
-        if next_cursor == cursor {
-            break;
+        cursor = Some(next);
+
+        if pages_fetched == max_pages {
+            hit_page_budget = true;
         }
-        cursor = next_cursor;
     }
 
     let mut checks = Vec::new();
     let mut matches: Vec<(String, u32, bool)> = Vec::new();
+    let mut lookup_failures = 0usize;
 
     for tx_hash in &candidate_tx_hashes {
-        let tx = rpc.get_transaction(tx_hash).await?;
+        let tx = match rpc.get_transaction(tx_hash).await {
+            Ok(tx) => tx,
+            Err(e) => {
+                lookup_failures += 1;
+                checks.push(CandidateCheck {
+                    tx_hash: tx_hash.clone(),
+                    ledger: None,
+                    matched: false,
+                    reason: format!("getTransaction RPC lookup error: {e}"),
+                    observed_nonce: None,
+                    observed_auth_fingerprint: None,
+                });
+                continue;
+            }
+        };
         if tx.status != "SUCCESS" {
             checks.push(CandidateCheck {
                 tx_hash: tx_hash.clone(),
@@ -178,10 +200,22 @@ pub async fn reconcile_without_hash(
             continue;
         }
 
+        let Some(ledger) = tx.ledger else {
+            checks.push(CandidateCheck {
+                tx_hash: tx_hash.clone(),
+                ledger: None,
+                matched: false,
+                reason: "missing ledger sequence in getTransaction response".to_string(),
+                observed_nonce: None,
+                observed_auth_fingerprint: None,
+            });
+            continue;
+        };
+
         let Some(env_b64) = tx.envelope_xdr.as_deref() else {
             checks.push(CandidateCheck {
                 tx_hash: tx_hash.clone(),
-                ledger: tx.ledger,
+                ledger: Some(ledger),
                 matched: false,
                 reason: "missing envelopeXdr in getTransaction response".to_string(),
                 observed_nonce: None,
@@ -195,7 +229,7 @@ pub async fn reconcile_without_hash(
             Err(e) => {
                 checks.push(CandidateCheck {
                     tx_hash: tx_hash.clone(),
-                    ledger: tx.ledger,
+                    ledger: Some(ledger),
                     matched: false,
                     reason: format!("failed to decode envelopeXdr: {e}"),
                     observed_nonce: None,
@@ -210,7 +244,7 @@ pub async fn reconcile_without_hash(
             Err(e) => {
                 checks.push(CandidateCheck {
                     tx_hash: tx_hash.clone(),
-                    ledger: tx.ledger,
+                    ledger: Some(ledger),
                     matched: false,
                     reason: format!("not an eligible single-transfer x402 Soroban tx: {e}"),
                     observed_nonce: None,
@@ -222,11 +256,10 @@ pub async fn reconcile_without_hash(
 
         match evaluate_candidate_match(expected, &observed) {
             Ok(()) => {
-                let ledger = tx.ledger.unwrap_or(0);
                 matches.push((tx_hash.clone(), ledger, observed.is_fee_bump));
                 checks.push(CandidateCheck {
                     tx_hash: tx_hash.clone(),
-                    ledger: tx.ledger,
+                    ledger: Some(ledger),
                     matched: true,
                     reason: "exact match on contract, payer, recipient, amount, nonce, expiry, and Soroban auth XDR fingerprint".to_string(),
                     observed_nonce: Some(observed.nonce),
@@ -236,7 +269,7 @@ pub async fn reconcile_without_hash(
             Err(reason) => {
                 checks.push(CandidateCheck {
                     tx_hash: tx_hash.clone(),
-                    ledger: tx.ledger,
+                    ledger: Some(ledger),
                     matched: false,
                     reason,
                     observed_nonce: Some(observed.nonce),
@@ -247,6 +280,11 @@ pub async fn reconcile_without_hash(
     }
 
     let outcome = match matches.len() {
+        0 if hit_page_budget || lookup_failures > 0 => ReconcileOutcome::Incomplete {
+            reason: format!(
+                "scan incomplete (hit_page_budget={hit_page_budget}, lookup_failures={lookup_failures})"
+            ),
+        },
         0 => ReconcileOutcome::NotFound,
         1 => {
             let (tx_hash, ledger, is_fee_bump) = matches.remove(0);

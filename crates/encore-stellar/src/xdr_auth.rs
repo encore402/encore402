@@ -38,10 +38,16 @@ pub struct VerifiedTransferAuth {
     pub auth_intent_fingerprint: String,
 }
 
+/// Bounded XDR decoding limits for untrusted RPC / external inputs (prevents CWE-674 DoS).
+const RPC_XDR_LIMITS: Limits = Limits {
+    depth: 32,
+    len: 2 * 1024 * 1024,
+};
+
 pub fn decode_transaction_envelope(
     envelope_b64: &str,
 ) -> Result<TransactionEnvelope, StellarError> {
-    TransactionEnvelope::from_xdr_base64(envelope_b64.trim(), Limits::none())
+    TransactionEnvelope::from_xdr_base64(envelope_b64.trim(), RPC_XDR_LIMITS)
         .map_err(|e| StellarError::XdrDecode(e.to_string()))
 }
 
@@ -51,15 +57,74 @@ pub fn encode_transaction_envelope(env: &TransactionEnvelope) -> Result<String, 
 }
 
 pub fn decode_auth_entry(auth_b64: &str) -> Result<SorobanAuthorizationEntry, StellarError> {
-    SorobanAuthorizationEntry::from_xdr_base64(auth_b64.trim(), Limits::none())
+    SorobanAuthorizationEntry::from_xdr_base64(auth_b64.trim(), RPC_XDR_LIMITS)
         .map_err(|e| StellarError::XdrDecode(e.to_string()))
 }
 
 pub fn decode_soroban_transaction_data(
     data_b64: &str,
 ) -> Result<SorobanTransactionData, StellarError> {
-    SorobanTransactionData::from_xdr_base64(data_b64.trim(), Limits::none())
+    SorobanTransactionData::from_xdr_base64(data_b64.trim(), RPC_XDR_LIMITS)
         .map_err(|e| StellarError::XdrDecode(e.to_string()))
+}
+
+/// Validates that a simulated `SorobanAuthorizationEntry` returned by an RPC server
+/// authorizes ONLY the exact intended single `transfer(from, to, amount)` on `contract_id`
+/// with zero `sub_invocations`, BEFORE the buyer signs it (prevents CWE-20 malicious RPC signing).
+pub fn verify_simulated_auth_entry_before_signing(
+    entry: &SorobanAuthorizationEntry,
+    expected_contract_id: &str,
+    expected_from: &str,
+    expected_to: &str,
+    expected_amount: i128,
+) -> Result<(), StellarError> {
+    let (creds, _) = extract_address_credentials(&entry.credentials)?;
+    let cred_addr = sc_address_to_strkey(&creds.address)?;
+    if cred_addr != expected_from {
+        return Err(StellarError::InvalidAuthorization(format!(
+            "simulated auth credential address '{cred_addr}' does not match buyer '{expected_from}'"
+        )));
+    }
+    if !entry.root_invocation.sub_invocations.is_empty() {
+        return Err(StellarError::InvalidAuthorization(
+            "simulated auth entry unexpectedly contains sub_invocations".to_string(),
+        ));
+    }
+    let SorobanAuthorizedFunction::ContractFn(args) = &entry.root_invocation.function else {
+        return Err(StellarError::InvalidAuthorization(
+            "simulated auth root_invocation is not a ContractFn".to_string(),
+        ));
+    };
+    let contract_id = sc_address_to_strkey(&args.contract_address)?;
+    if contract_id != expected_contract_id {
+        return Err(StellarError::InvalidAuthorization(format!(
+            "simulated auth contract '{contract_id}' does not match '{expected_contract_id}'"
+        )));
+    }
+    if args.function_name.to_utf8_string_lossy() != "transfer" || args.args.len() != 3 {
+        return Err(StellarError::InvalidAuthorization(
+            "simulated auth function is not transfer(from, to, amount)".to_string(),
+        ));
+    }
+    let ScVal::Address(from_sc) = &args.args[0] else {
+        return Err(StellarError::InvalidAuthorization(
+            "simulated auth arg[0] is not Address".to_string(),
+        ));
+    };
+    let ScVal::Address(to_sc) = &args.args[1] else {
+        return Err(StellarError::InvalidAuthorization(
+            "simulated auth arg[1] is not Address".to_string(),
+        ));
+    };
+    let from = sc_address_to_strkey(from_sc)?;
+    let to = sc_address_to_strkey(to_sc)?;
+    let amount = scval_i128_to_native(&args.args[2])?;
+    if from != expected_from || to != expected_to || amount != expected_amount {
+        return Err(StellarError::InvalidAuthorization(format!(
+            "simulated auth transfer args ({from}, {to}, {amount}) do not match expected ({expected_from}, {expected_to}, {expected_amount})"
+        )));
+    }
+    Ok(())
 }
 
 pub fn unpack_inner_transaction(
