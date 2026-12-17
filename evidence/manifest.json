@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "network": "stellar:testnet",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "facilitator_url": "https://testnet.rail402.dev",
+  "usdc_sac_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "amount_stroops": "100000",
+  "amount_usdc": "0.01",
+  "payer": "GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER",
+  "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
+  "start_ledger": 6303641,
+  "recovery_elapsed_ms": 10934,
+  "fee_stats_snapshot_ledger": 6303641,
+  "fee_stats_payload_sha256": "853daed5024b6bcae5c4af7a679eaaffa4a8385fb6c40d1c5308c8231dc68ef7",
+  "order_a_expectation": {
+    "order_label": "Order A (Paid, /settle reply dropped)",
+    "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    "payer": "GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER",
+    "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
+    "amount": 100000,
+    "nonce": 7670650822481345963,
+    "signature_expiration_ledger": 6303653,
+    "auth_entry_fingerprint": "41942ea1d897a66f6abf9c30601f5cd50ff39cb09485fe0eef36a2192ee97ac8",
+    "auth_intent_fingerprint": "dafd3952e02826ea3fbd00605b33784128bc6591180cd567489463fbaeee9303",
+    "start_ledger": 6303641
+  },
+  "order_a_reconcile": {
+    "order_label": "Order A (Paid, /settle reply dropped)",
+    "start_ledger": 6303641,
+    "latest_ledger": 6303643,
+    "pages_fetched": 2,
+    "events_seen": 9,
+    "unique_candidate_txs": 6,
+    "outcome": {
+      "status": "matched",
+      "tx_hash": "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+      "ledger": 6303643,
+      "is_fee_bump": true,
+      "exact_auth_xdr_match": true
+    },
+    "candidate_checks": [
+      {
+        "tx_hash": "ac55da155c4b5e4a65b2b37c46da9a4846e95bd47a6d08c8b6ee7268888db964",
+        "ledger": 6303641,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected exactly 1 operation, got 2"
+      },
+      {
+        "tx_hash": "159c009367f07cf9614c4f0dfcdcb47f02ea2c7df5bab17ab6635772c846d2ba",
+        "ledger": 6303641,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected exactly 1 operation, got 3"
+      },
+      {
+        "tx_hash": "5d69fc5b8c417e7c97f6f21aa09160a4d21b34ae6c561a81d446d5e260094143",
+        "ledger": 6303642,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected InvokeHostFunction operation, got PathPaymentStrictSend(PathPaymentStrictSendOp { send_asset: Native, send_amount: 2500000000, destination: Ed25519(Uint256(e950c311c87204cbfc1844efb590098808e37b8e6ea1bcba033ace2505f9e8c2)), dest_asset: CreditAlphanum4(AlphaNum4 { asset_code: AssetCode4(55534443), issuer: AccountId(PublicKeyTypeEd25519(Uint256(423e7d05f2ecafbfec192b215a3f1be96aedb8d8e70254abe3413e0207de56b2))) }), dest_min: 5322685468, path: VecM([]) })"
+      },
+      {
+        "tx_hash": "4bf5685c822cbe5d1780a11005a5e87aa6e7bbf1e191ea617ae3e79c2f088494",
+        "ledger": 6303642,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected contract function 'transfer', got 'pay'"
+      },
+      {
+        "tx_hash": "186e0d1058ed1852faf6b2ec8fcc61b888367b42b08725806dba817be67c777e",
+        "ledger": 6303643,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected contract function 'transfer', got 'pay'"
+      },
+      {
+        "tx_hash": "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+        "ledger": 6303643,
+        "matched": true,
+        "reason": "exact match on contract, payer, recipient, amount, nonce, expiry, and Soroban auth XDR fingerprint",
+        "observed_nonce": 7670650822481345963,
+        "observed_auth_fingerprint": "41942ea1d897a66f6abf9c30601f5cd50ff39cb09485fe0eef36a2192ee97ac8"
+      }
+    ]
+  },
+  "order_b_negative_control_expectation": {
+    "order_label": "Order B (Unpaid Negative Control)",
+    "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+    "payer": "GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER",
+    "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
+    "amount": 100000,
+    "nonce": 4884164706681414206,
+    "signature_expiration_ledger": 6303653,
+    "auth_entry_fingerprint": "6bf7ea6ee6aa9874156d14b894ce67c922a216a1f2d3f04d753374fa41efc866",
+    "auth_intent_fingerprint": "9925146ddae228a971350613a0c44b45efef83cc86497ec22352449e9f410740",
+    "start_ledger": 6303641
+  },
+  "order_b_negative_control_reconcile": {
+    "order_label": "Order B (Unpaid Negative Control)",
+    "start_ledger": 6303641,
+    "latest_ledger": 6303644,
+    "pages_fetched": 2,
+    "events_seen": 11,
+    "unique_candidate_txs": 7,
+    "outcome": {
+      "status": "not_found"
+    },
+    "candidate_checks": [
+      {
+        "tx_hash": "ac55da155c4b5e4a65b2b37c46da9a4846e95bd47a6d08c8b6ee7268888db964",
+        "ledger": 6303641,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected exactly 1 operation, got 2"
+      },
+      {
+        "tx_hash": "159c009367f07cf9614c4f0dfcdcb47f02ea2c7df5bab17ab6635772c846d2ba",
+        "ledger": 6303641,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected exactly 1 operation, got 3"
+      },
+      {
+        "tx_hash": "5d69fc5b8c417e7c97f6f21aa09160a4d21b34ae6c561a81d446d5e260094143",
+        "ledger": 6303642,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected InvokeHostFunction operation, got PathPaymentStrictSend(PathPaymentStrictSendOp { send_asset: Native, send_amount: 2500000000, destination: Ed25519(Uint256(e950c311c87204cbfc1844efb590098808e37b8e6ea1bcba033ace2505f9e8c2)), dest_asset: CreditAlphanum4(AlphaNum4 { asset_code: AssetCode4(55534443), issuer: AccountId(PublicKeyTypeEd25519(Uint256(423e7d05f2ecafbfec192b215a3f1be96aedb8d8e70254abe3413e0207de56b2))) }), dest_min: 5322685468, path: VecM([]) })"
+      },
+      {
+        "tx_hash": "4bf5685c822cbe5d1780a11005a5e87aa6e7bbf1e191ea617ae3e79c2f088494",
+        "ledger": 6303642,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected contract function 'transfer', got 'pay'"
+      },
+      {
+        "tx_hash": "186e0d1058ed1852faf6b2ec8fcc61b888367b42b08725806dba817be67c777e",
+        "ledger": 6303643,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected contract function 'transfer', got 'pay'"
+      },
+      {
+        "tx_hash": "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+        "ledger": 6303643,
+        "matched": false,
+        "reason": "Soroban auth nonce mismatch: expected 4884164706681414206, got 7670650822481345963",
+        "observed_nonce": 7670650822481345963,
+        "observed_auth_fingerprint": "41942ea1d897a66f6abf9c30601f5cd50ff39cb09485fe0eef36a2192ee97ac8"
+      },
+      {
+        "tx_hash": "bcac0ce051f208daa0e6a8f485c246e04db3d4c27a8332a2dfd80d097d558429",
+        "ledger": 6303644,
+        "matched": false,
+        "reason": "not an eligible single-transfer x402 Soroban tx: transaction structure invalid: expected exactly 1 operation, got 3"
+      }
+    ]
+  }
+}

@@ -41,8 +41,8 @@ jobs:
         run: |
           gitleaks git --config .gitleaks.toml --verbose --redact --exit-code 1 .
 
-  quality-and-tests:
-    name: Build, Typecheck & Tests (Node 24 + Postgres)
+  rust-quality-and-tests:
+    name: Rust Fmt, Clippy & Tests (Postgres 16)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -59,61 +59,36 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     env:
-      NODE_ENV: test
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-D warnings"
       DATABASE_URL: postgres://encore402:encore402_ci_password@localhost:5432/encore402_test
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 24 LTS
-        uses: actions/setup-node@v4
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 24
+          components: rustfmt, clippy
 
-      - name: Check workspace bootstrap state
-        id: ws
-        run: |
-          if [ -f package.json ]; then
-            echo "has_pkg=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_pkg=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
 
-      - name: Enforce locked dependencies & install
-        if: steps.ws.outputs.has_pkg == 'true'
+      - name: Enforce Cargo.lock presence
         run: |
-          if [ ! -f package-lock.json ]; then
-            echo "::error::package-lock.json is required for deterministic CI builds (npm ci)."
+          if [ ! -f Cargo.lock ]; then
+            echo "::error::Cargo.lock is required for deterministic CI builds."
             exit 1
           fi
-          npm ci
 
-      - name: Run lint, typecheck, build & test suites
-        if: steps.ws.outputs.has_pkg == 'true'
-        run: |
-          run_if_script() {
-            local script_name="$1"
-            if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['$script_name'] ? 0 : 1)"; then
-              echo "::group::npm run $script_name"
-              npm run "$script_name"
-              echo "::endgroup::"
-            else
-              echo "Skipping optional script '$script_name' (not defined yet)."
-            fi
-          }
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-          run_if_script lint
-          run_if_script typecheck
-          run_if_script build
-          run_if_script db:migrate
-          run_if_script test
-          run_if_script test:integration
-          run_if_script test:faults
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Bootstrap notice (before package.json exists)
-        if: steps.ws.outputs.has_pkg == 'false'
-        run: |
-          echo "No root package.json yet; Node 24 LTS + Postgres 16 CI runner verified and ready." >> "$GITHUB_STEP_SUMMARY"
+      - name: Run unit and integration tests
+        run: cargo test --workspace --locked
 
   docker-compose-check:
     name: Docker Compose Validation & Build
@@ -124,6 +99,7 @@ jobs:
 
       - name: Validate & build compose.yaml
         run: |
+          set -euo pipefail
           COMPOSE_FILE=""
           if [ -f compose.yaml ]; then
             COMPOSE_FILE="compose.yaml"
