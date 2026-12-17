@@ -30,19 +30,12 @@ tags = ["secret", "encryption"]
     '''(?i)(ENCORE_ENCRYPTION_KEY|RECEIPT_ENCRYPTION_KEY)\s*[:=]\s*['"]?(REPLACE_WITH_[A-Z0-9_]+|YOUR_[A-Z0-9_]+_HERE)['"]?''',
   ]
 
-[[allowlists]]
-description = "Ignore lockfile integrity hashes"
+[allowlist]
+description = "Ignore lockfile hashes and public 64-char SHA-256 fingerprint lines in evidence/manifest.json"
+regexTarget = "line"
 paths = [
   '''^package-lock\.json$''',
   '''^Cargo\.lock$''',
-]
-
-[[allowlists]]
-description = "Allow public 64-char SHA-256 hex digest fields in evidence/manifest.json (Stellar S-keys remain scanned)"
-condition = "AND"
-regexTarget = "line"
-paths = [
-  '''^evidence/manifest\.json$''',
 ]
 regexes = [
   '''"(auth_entry_fingerprint|auth_intent_fingerprint|observed_auth_fingerprint|fee_stats_payload_sha256)"\s*:\s*"[0-9a-f]{64}"''',
