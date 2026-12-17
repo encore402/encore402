@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-encore402}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-encore402_local_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-encore402}
+    volumes:
+      - encore_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-encore402} -d ${POSTGRES_DB:-encore402}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  proxy:
+    build: .
+    image: encore402:local
+    entrypoint: ["encore-proxy"]
+    restart: unless-stopped
+    ports:
+      - "4021:4021"
+    environment:
+      PROXY_BIND_ADDR: ${PROXY_BIND_ADDR:-0.0.0.0:4021}
+      UPSTREAM_FACILITATOR_URL: ${UPSTREAM_FACILITATOR_URL:-https://testnet.rail402.dev}
+      ENCORE_DROP_SETTLE_REPLY: ${ENCORE_DROP_SETTLE_REPLY:-false}
+      ENCORE_ALLOW_DEMO_FAULT_HEADER: ${ENCORE_ALLOW_DEMO_FAULT_HEADER:-true}
+      RUST_LOG: ${RUST_LOG:-info}
+
+  seller:
+    build: .
+    image: encore402:local
+    entrypoint: ["encore-seller"]
+    restart: unless-stopped
+    ports:
+      - "4020:4020"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      proxy:
+        condition: service_started
+    environment:
+      SELLER_BIND_ADDR: ${SELLER_BIND_ADDR:-0.0.0.0:4020}
+      FACILITATOR_URL: http://proxy:4021
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-encore402}:${POSTGRES_PASSWORD:-encore402_local_dev_password}@postgres:5432/${POSTGRES_DB:-encore402}}
+      ENCORE_ENCRYPTION_KEY: ${ENCORE_ENCRYPTION_KEY:-}
+      SELLER_PAY_TO: ${SELLER_PAY_TO:-GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK}
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      ENCORE_DOMAIN: ${ENCORE_DOMAIN:-localhost:4020}
+      PAYLOAD_RETENTION_SECONDS: ${PAYLOAD_RETENTION_SECONDS:-600}
+      PRICE_STROOPS: ${PRICE_STROOPS:-100000}
+      ENCORE_ALLOW_DEMO_FAULT_HEADER: ${ENCORE_ALLOW_DEMO_FAULT_HEADER:-true}
+      RUST_LOG: ${RUST_LOG:-info}
+
+  worker:
+    build: .
+    image: encore402:local
+    entrypoint: ["encore-worker"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-encore402}:${POSTGRES_PASSWORD:-encore402_local_dev_password}@postgres:5432/${POSTGRES_DB:-encore402}}
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-2000}
+      RECONCILE_MAX_PAGES: ${RECONCILE_MAX_PAGES:-10}
+      RUST_LOG: ${RUST_LOG:-info}
+
+volumes:
+  encore_pgdata:

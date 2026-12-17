@@ -1,0 +1,17 @@
+[package]
+name = "encore-worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-trust Stellar on-chain reconciliation worker for Encore402."
+
+[dependencies]
+encore-db = { path = "../encore-db" }
+encore-stellar = { path = "../encore-stellar" }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
