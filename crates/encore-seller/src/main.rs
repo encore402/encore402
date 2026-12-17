@@ -1,0 +1,46 @@
+use encore_seller::{SellerConfig, SellerState, build_router};
+use tokio::net::TcpListener;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("encore_seller=info,info")),
+        )
+        .init();
+
+    let config = SellerConfig::from_env()?;
+    let bind_addr = config.bind_addr.clone();
+    let domain = config.domain.clone();
+    let facilitator_url = config.facilitator_url.clone();
+    let seller_pay_to = config.seller_pay_to.clone();
+    let price_stroops = config.price_stroops;
+    let payload_retention_seconds = config.payload_retention_seconds;
+
+    let state = SellerState::from_config(config).await?;
+    let app = build_router(state);
+
+    let listener = TcpListener::bind(&bind_addr).await?;
+    info!(
+        bind_addr = %bind_addr,
+        domain = %domain,
+        facilitator_url = %facilitator_url,
+        seller_pay_to = %seller_pay_to,
+        price_stroops,
+        payload_retention_seconds,
+        "encore-seller listening"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    info!("encore-seller shutting down");
+}

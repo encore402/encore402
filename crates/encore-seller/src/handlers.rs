@@ -1,0 +1,1114 @@
+use std::future::Future;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::header::{CONTENT_TYPE, HeaderName};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri};
+use axum::response::IntoResponse;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use chrono::{DateTime, Utc};
+use encore_db::{DbError, LockReceiptResult, NewPendingReceipt, ReceiptRecord};
+use encore_receipt::{
+    OwnershipChallenge, ReceiptStatus, canonical_challenge_message, compute_request_fingerprint,
+    compute_sha256_hex, verify_challenge_signature,
+};
+use encore_stellar::{
+    PaymentPayload, PaymentRequirements, PaymentRequirementsExtra, ResourceInfo,
+    STELLAR_TESTNET_NETWORK, STELLAR_TESTNET_USDC_SAC, SettleRequest, SettleResponse, StellarError,
+    StellarRpcClient, decode_transaction_envelope, extract_exact_transfer,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use crate::SellerState;
+
+const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
+const PAYMENT_REQUIRED_HEADER: &str = "payment-required";
+const PAYMENT_RESPONSE_HEADER: &str = "payment-response";
+const PAYMENT_ID_HEADER: &str = "x-payment-id";
+const ENCORE_PAYMENT_ID_HEADER: &str = "x-encore-payment-id";
+const ENCORE_DIGEST_HEADER: &str = "x-encore-digest";
+const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
+
+const RECOVERY_CHALLENGE_TTL_SECONDS: i64 = 120;
+const UNKNOWN_DO_NOT_REPAY_MESSAGE: &str = "Belum diketahui — jangan bayar lagi";
+
+#[derive(Debug, Clone, Copy)]
+struct PaidEndpointSpec {
+    path: &'static str,
+    description: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentRequiredResponse {
+    x402_version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    resource: ResourceInfo,
+    accepts: Vec<PaymentRequirements>,
+}
+
+#[derive(Debug, Serialize)]
+struct PublicReceiptResponse {
+    payment_id: String,
+    status: String,
+    payer: String,
+    recipient: String,
+    network: String,
+    asset_contract: String,
+    amount_stroops: i64,
+    auth_nonce: i64,
+    signature_expiration_ledger: i64,
+    start_ledger: i64,
+    payload_sha256: String,
+    settled_tx_hash: Option<String>,
+    settled_ledger: Option<i64>,
+    settled_op_index: Option<i32>,
+    compute_count: i32,
+    recovery_count: i32,
+    last_error: Option<String>,
+    payload_available: bool,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    payload_expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecoveryChallengeRequest {
+    pub payment_id: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RecoveryChallengeResponse {
+    challenge_nonce: String,
+    payment_id: String,
+    payer_address: String,
+    domain: String,
+    expires_at_unix: i64,
+    canonical_message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecoveryClaimRequest {
+    pub payment_id: String,
+    pub challenge_nonce: String,
+    pub signature_b64: String,
+}
+
+pub async fn healthz() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "service": "encore-seller",
+            "status": "ok"
+        })),
+    )
+}
+
+pub async fn get_fee_stats(
+    State(state): State<SellerState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let spec = PaidEndpointSpec {
+        path: "/api/fee-stats",
+        description: "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
+    };
+
+    handle_paid_get(state, uri, headers, spec, |rpc| async move {
+        let stats = rpc
+            .get_fee_stats()
+            .await
+            .map_err(|err| format!("failed to fetch Stellar fee stats: {err}"))?;
+        Ok(json!({
+            "endpoint": "/api/fee-stats",
+            "network": STELLAR_TESTNET_NETWORK,
+            "capturedAt": Utc::now().to_rfc3339(),
+            "feeStats": stats,
+        }))
+    })
+    .await
+}
+
+pub async fn get_ledger_head(
+    State(state): State<SellerState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let spec = PaidEndpointSpec {
+        path: "/api/ledger-head",
+        description: "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
+    };
+
+    handle_paid_get(state, uri, headers, spec, |rpc| async move {
+        let head = rpc
+            .get_latest_ledger()
+            .await
+            .map_err(|err| format!("failed to fetch Stellar latest ledger: {err}"))?;
+        Ok(json!({
+            "endpoint": "/api/ledger-head",
+            "network": STELLAR_TESTNET_NETWORK,
+            "capturedAt": Utc::now().to_rfc3339(),
+            "ledgerHead": head,
+        }))
+    })
+    .await
+}
+
+async fn handle_paid_get<F, Fut>(
+    state: SellerState,
+    uri: Uri,
+    headers: HeaderMap,
+    spec: PaidEndpointSpec,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(StellarRpcClient) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    let resource = ResourceInfo {
+        url: format!("https://{}{}", state.config.domain, spec.path),
+        description: spec.description.to_string(),
+        mime_type: "application/json".to_string(),
+    };
+
+    let requirements = PaymentRequirements {
+        scheme: "exact".to_string(),
+        network: STELLAR_TESTNET_NETWORK.to_string(),
+        amount: state.config.price_stroops.to_string(),
+        asset: STELLAR_TESTNET_USDC_SAC.to_string(),
+        pay_to: state.config.seller_pay_to.clone(),
+        max_timeout_seconds: 60,
+        extra: PaymentRequirementsExtra {
+            are_fees_sponsored: true,
+        },
+    };
+
+    // Never log raw PAYMENT-SIGNATURE header values.
+    let Some(raw_sig_header) = headers
+        .get(HeaderName::from_static(PAYMENT_SIGNATURE_HEADER))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return payment_required_response(&resource, &requirements, None);
+    };
+
+    let payment_id = match extract_payment_id(&headers) {
+        Ok(id) => id,
+        Err(reason) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_payment_id",
+                    "message": reason
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    // 1. Decode base64 PAYMENT-SIGNATURE -> PaymentPayload -> VerifiedTransferAuth.
+    let payment_payload = match decode_payment_signature(raw_sig_header) {
+        Ok(payload) => payload,
+        Err(reason) => {
+            return payment_required_response(&resource, &requirements, Some(reason));
+        }
+    };
+
+    if payment_payload.x402_version != 2 {
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!(
+                "unsupported x402Version {}; expected 2",
+                payment_payload.x402_version
+            )),
+        );
+    }
+
+    let envelope = match decode_transaction_envelope(&payment_payload.payload.transaction) {
+        Ok(env) => env,
+        Err(err) => {
+            return payment_required_response(
+                &resource,
+                &requirements,
+                Some(format!("invalid transaction XDR: {err}")),
+            );
+        }
+    };
+
+    let auth = match extract_exact_transfer(&envelope) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return payment_required_response(
+                &resource,
+                &requirements,
+                Some(format!("invalid transfer authorization: {err}")),
+            );
+        }
+    };
+
+    // 2. Validate exact asset contract, recipient, and amount.
+    if auth.contract_id != STELLAR_TESTNET_USDC_SAC {
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!(
+                "unexpected asset contract {}; expected {}",
+                auth.contract_id, STELLAR_TESTNET_USDC_SAC
+            )),
+        );
+    }
+    if auth.to != state.config.seller_pay_to {
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!(
+                "unexpected recipient {}; expected {}",
+                auth.to, state.config.seller_pay_to
+            )),
+        );
+    }
+    if auth.amount != i128::from(state.config.price_stroops) {
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!(
+                "unexpected transfer amount {}; expected {}",
+                auth.amount, state.config.price_stroops
+            )),
+        );
+    }
+
+    let request_fingerprint = compute_request_fingerprint("GET", uri.path(), uri.query());
+
+    // Fast-path idempotency check before calling /verify or computing again.
+    match state.db.get_receipt(&payment_id).await {
+        Ok(Some(existing)) => {
+            if existing.request_fingerprint != request_fingerprint
+                || existing.payer_address != auth.from
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "request_conflict",
+                        "payment_id": payment_id,
+                        "message": "payment_id already exists for a different request or payer"
+                    })),
+                )
+                    .into_response();
+            }
+            return existing_receipt_response(existing);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "database lookup failed");
+            return internal_error_response("Database lookup failed");
+        }
+    }
+
+    // 3. Call facilitator POST /verify before computing or locking.
+    match state
+        .facilitator
+        .verify(&payment_payload, &requirements)
+        .await
+    {
+        Ok(verify_resp) => {
+            if !verify_resp.is_valid {
+                let reason = verify_resp
+                    .invalid_message
+                    .or(verify_resp.invalid_reason)
+                    .unwrap_or_else(|| "facilitator rejected payment authorization".to_string());
+                return payment_required_response(&resource, &requirements, Some(reason));
+            }
+            if let Some(ref verified_payer) = verify_resp.payer
+                && verified_payer != &auth.from
+            {
+                return payment_required_response(
+                    &resource,
+                    &requirements,
+                    Some("facilitator payer mismatch".to_string()),
+                );
+            }
+        }
+        Err(StellarError::FacilitatorHttp { status, body }) if (400..500).contains(&status) => {
+            warn!(payment_id = %payment_id, status, "facilitator /verify returned 4xx");
+            return payment_required_response(
+                &resource,
+                &requirements,
+                Some(format!(
+                    "facilitator /verify rejected request ({status}): {body}"
+                )),
+            );
+        }
+        Err(err) => {
+            warn!(payment_id = %payment_id, error = %err, "facilitator /verify failed");
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "facilitator_verify_unavailable",
+                    "message": "Failed to verify payment with facilitator"
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    // 4. Fetch start_ledger and compute the paid resource bytes ONCE.
+    let latest_ledger = match state.rpc.get_latest_ledger().await {
+        Ok(ledger) => ledger,
+        Err(err) => {
+            warn!(payment_id = %payment_id, error = %err, "failed to fetch start_ledger");
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "stellar_rpc_unavailable",
+                    "message": "Failed to fetch current Stellar ledger"
+                })),
+            )
+                .into_response();
+        }
+    };
+    let start_ledger = i64::from(latest_ledger.sequence);
+
+    let payload_value = match compute_payload(state.rpc.clone()).await {
+        Ok(val) => val,
+        Err(err) => {
+            warn!(payment_id = %payment_id, error = %err, "failed to compute paid resource");
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "upstream_resource_compute_failed",
+                    "message": err
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let payload_bytes = match serde_json::to_vec(&payload_value) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to serialize payload");
+            return internal_error_response("Failed to serialize resource payload");
+        }
+    };
+
+    // 5. Encrypt payload with payment_id as AAD and lock pending receipt BEFORE calling /settle.
+    let encrypted = match state.cipher.encrypt(&payload_bytes, &payment_id) {
+        Ok(enc) => enc,
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "payload encryption failed");
+            return internal_error_response("Failed to encrypt payload");
+        }
+    };
+    let payload_sha256 = encrypted.sha256_hex.clone();
+
+    let new_receipt = NewPendingReceipt {
+        payment_id: payment_id.clone(),
+        payer_address: auth.from.clone(),
+        recipient_address: auth.to.clone(),
+        network: STELLAR_TESTNET_NETWORK.to_string(),
+        asset_contract: auth.contract_id.clone(),
+        amount_stroops: state.config.price_stroops,
+        request_fingerprint,
+        auth_nonce: auth.nonce,
+        signature_expiration_ledger: i64::from(auth.signature_expiration_ledger),
+        auth_entry_fingerprint: auth.auth_entry_fingerprint.clone(),
+        auth_intent_fingerprint: auth.auth_intent_fingerprint.clone(),
+        start_ledger,
+        payload_ciphertext: encrypted.ciphertext,
+        payload_nonce: encrypted.nonce.to_vec(),
+        payload_sha256: payload_sha256.clone(),
+        retention_seconds: state.config.payload_retention_seconds,
+    };
+
+    let created_receipt = match state.db.lock_pending_receipt(&new_receipt).await {
+        Ok(LockReceiptResult::Created(rec)) => rec,
+        Ok(LockReceiptResult::Existing(rec)) => {
+            return existing_receipt_response(rec);
+        }
+        Err(DbError::RequestConflict { payment_id }) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "request_conflict",
+                    "payment_id": payment_id,
+                    "message": "payment_id already exists for a different request"
+                })),
+            )
+                .into_response();
+        }
+        Err(DbError::DuplicateAuthorization(detail)) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "duplicate_authorization",
+                    "message": format!("payment authorization already locked: {detail}")
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to lock pending receipt");
+            return internal_error_response("Failed to persist pending payment receipt");
+        }
+    };
+
+    // 6. Forward POST /settle to FACILITATOR_URL, propagating x-encore-drop-settle-reply if set.
+    let settle_req = SettleRequest {
+        x402_version: payment_payload.x402_version,
+        payment_payload,
+        payment_requirements: requirements.clone(),
+    };
+
+    let drop_header_val = headers
+        .get(HeaderName::from_static(DROP_SETTLE_REPLY_HEADER))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned);
+
+    let settle_url = format!("{}/settle", state.config.facilitator_url);
+    let mut req_builder = state.http.post(&settle_url).json(&settle_req);
+    if let Some(ref flag) = drop_header_val {
+        req_builder = req_builder.header(DROP_SETTLE_REPLY_HEADER, flag);
+    }
+
+    match req_builder.send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<SettleResponse>().await {
+            Ok(settle_resp) if settle_resp.success => {
+                let tx_hash = settle_resp
+                    .transaction
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let Some(tx_hash) = tx_hash else {
+                    warn!(
+                        payment_id = %payment_id,
+                        "facilitator /settle returned success=true without transaction hash"
+                    );
+                    return transition_unknown_and_respond(
+                        &state,
+                        &created_receipt,
+                        "facilitator returned success=true without transaction hash",
+                    )
+                    .await;
+                };
+
+                // Best-effort lookup of settled ledger from RPC; falls back to start_ledger.
+                let settled_ledger = match state.rpc.get_transaction(tx_hash).await {
+                    Ok(tx_info) => tx_info.ledger.map(i64::from).unwrap_or(start_ledger),
+                    Err(_) => start_ledger,
+                };
+
+                match state
+                    .db
+                    .mark_paid_atomic(
+                        &payment_id,
+                        STELLAR_TESTNET_NETWORK,
+                        tx_hash,
+                        settled_ledger,
+                        0,
+                    )
+                    .await
+                {
+                    Ok(true) => {
+                        info!(
+                            payment_id = %payment_id,
+                            settled_ledger,
+                            "payment settled and marked paid"
+                        );
+                        paid_payload_response(
+                            &payment_id,
+                            &payload_sha256,
+                            payload_bytes,
+                            &settle_resp,
+                        )
+                    }
+                    Ok(false) => {
+                        // Already transitioned (e.g. concurrent reconciler); guide caller safely.
+                        match state.db.get_receipt(&payment_id).await {
+                            Ok(Some(rec)) => existing_receipt_response(rec),
+                            _ => (
+                                StatusCode::CONFLICT,
+                                Json(json!({
+                                    "error": "receipt_state_changed",
+                                    "payment_id": payment_id,
+                                    "message": "Receipt state changed concurrently; check /api/receipts/{payment_id}."
+                                })),
+                            )
+                                .into_response(),
+                        }
+                    }
+                    Err(DbError::DuplicateAuthorization(detail)) => (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "duplicate_settlement",
+                            "payment_id": payment_id,
+                            "message": format!("transaction already credited: {detail}")
+                        })),
+                    )
+                        .into_response(),
+                    Err(err) => {
+                        error!(
+                            payment_id = %payment_id,
+                            error = %err,
+                            "mark_paid_atomic failed after settlement"
+                        );
+                        transition_unknown_and_respond(
+                            &state,
+                            &created_receipt,
+                            "database error recording settlement",
+                        )
+                        .await
+                    }
+                }
+            }
+            Ok(settle_resp) => {
+                let reason = settle_resp
+                    .error_message
+                    .or(settle_resp.error_reason)
+                    .unwrap_or_else(|| "facilitator /settle returned success=false".to_string());
+                warn!(
+                    payment_id = %payment_id,
+                    reason = %reason,
+                    "facilitator /settle returned success=false"
+                );
+                // Keep receipt tracked for reconciliation and never return plaintext bytes.
+                let _ = state
+                    .db
+                    .mark_unknown_do_not_repay(&payment_id, Some(&reason))
+                    .await;
+                payment_required_response(&resource, &requirements, Some(reason))
+            }
+            Err(err) => {
+                warn!(
+                    payment_id = %payment_id,
+                    error = %err,
+                    "failed to decode facilitator /settle JSON response"
+                );
+                transition_unknown_and_respond(
+                    &state,
+                    &created_receipt,
+                    &format!("malformed facilitator /settle response: {err}"),
+                )
+                .await
+            }
+        },
+        Ok(resp) => {
+            let status_code = resp.status().as_u16();
+            warn!(
+                payment_id = %payment_id,
+                status = status_code,
+                "facilitator /settle returned non-2xx status"
+            );
+            let note = format!("facilitator /settle returned HTTP {status_code}");
+            transition_unknown_and_respond(&state, &created_receipt, &note).await
+        }
+        Err(err) => {
+            warn!(
+                payment_id = %payment_id,
+                error = %err,
+                "facilitator /settle transport error or timeout"
+            );
+            let note = format!("facilitator /settle transport error: {err}");
+            transition_unknown_and_respond(&state, &created_receipt, &note).await
+        }
+    }
+}
+
+pub async fn get_receipt(
+    State(state): State<SellerState>,
+    Path(payment_id): Path<String>,
+) -> Response<Body> {
+    match state.db.get_receipt(&payment_id).await {
+        Ok(Some(rec)) => {
+            let payload_available = rec.payload_ciphertext.is_some() && rec.payload_nonce.is_some();
+            let body = PublicReceiptResponse {
+                payment_id: rec.payment_id,
+                status: rec.status,
+                payer: rec.payer_address,
+                recipient: rec.recipient_address,
+                network: rec.network,
+                asset_contract: rec.asset_contract,
+                amount_stroops: rec.amount_stroops,
+                auth_nonce: rec.auth_nonce,
+                signature_expiration_ledger: rec.signature_expiration_ledger,
+                start_ledger: rec.start_ledger,
+                payload_sha256: rec.payload_sha256,
+                settled_tx_hash: rec.settled_tx_hash,
+                settled_ledger: rec.settled_ledger,
+                settled_op_index: rec.settled_op_index,
+                compute_count: rec.compute_count,
+                recovery_count: rec.recovery_count,
+                last_error: rec.last_error,
+                payload_available,
+                created_at: rec.created_at,
+                updated_at: rec.updated_at,
+                payload_expires_at: rec.payload_expires_at,
+            };
+            (StatusCode::OK, Json(body)).into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "receipt_not_found",
+                "payment_id": payment_id
+            })),
+        )
+            .into_response(),
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to load receipt");
+            internal_error_response("Failed to load receipt")
+        }
+    }
+}
+
+pub async fn create_recovery_challenge(
+    State(state): State<SellerState>,
+    Json(req): Json<RecoveryChallengeRequest>,
+) -> Response<Body> {
+    let payment_id = req.payment_id.trim();
+    if payment_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_payment_id",
+                "message": "payment_id must not be empty"
+            })),
+        )
+            .into_response();
+    }
+
+    let receipt = match state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => rec,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "receipt_not_found",
+                    "payment_id": payment_id
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "database error fetching receipt");
+            return internal_error_response("Failed to fetch receipt");
+        }
+    };
+
+    let record = match state
+        .db
+        .create_recovery_challenge(
+            &receipt.payment_id,
+            &receipt.payer_address,
+            &state.config.domain,
+            RECOVERY_CHALLENGE_TTL_SECONDS,
+        )
+        .await
+    {
+        Ok(rec) => rec,
+        Err(DbError::NotFound(_)) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "receipt_not_found",
+                    "payment_id": payment_id
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to create recovery challenge");
+            return internal_error_response("Failed to create recovery challenge");
+        }
+    };
+
+    let challenge = OwnershipChallenge {
+        challenge_nonce: record.challenge_nonce.clone(),
+        payment_id: record.payment_id.clone(),
+        payer_address: record.payer_address.clone(),
+        domain: record.domain.clone(),
+        expires_at_unix: record.expires_at.timestamp(),
+    };
+    let canonical_message = canonical_challenge_message(&challenge);
+
+    (
+        StatusCode::OK,
+        Json(RecoveryChallengeResponse {
+            challenge_nonce: challenge.challenge_nonce,
+            payment_id: challenge.payment_id,
+            payer_address: challenge.payer_address,
+            domain: challenge.domain,
+            expires_at_unix: challenge.expires_at_unix,
+            canonical_message,
+        }),
+    )
+        .into_response()
+}
+
+pub async fn claim_recovery(
+    State(state): State<SellerState>,
+    Json(req): Json<RecoveryClaimRequest>,
+) -> Response<Body> {
+    let payment_id = req.payment_id.trim();
+    if payment_id.is_empty() || req.challenge_nonce.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_claim_request",
+                "message": "payment_id and challenge_nonce are required"
+            })),
+        )
+            .into_response();
+    }
+
+    // 1. Look up receipt; if not found -> 404.
+    let receipt = match state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => rec,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "receipt_not_found",
+                    "payment_id": payment_id
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "database error fetching receipt");
+            return internal_error_response("Failed to fetch receipt");
+        }
+    };
+
+    // 2. If receipt is not paid -> 409 Conflict (NEVER reveal payload bytes!).
+    if receipt.status != ReceiptStatus::Paid.as_str() {
+        let message = if receipt.status == ReceiptStatus::UnknownDoNotRepay.as_str()
+            || receipt.status == ReceiptStatus::PendingSettle.as_str()
+        {
+            UNKNOWN_DO_NOT_REPAY_MESSAGE
+        } else {
+            "Receipt is not in paid status; encrypted payload remains locked"
+        };
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "status": receipt.status,
+                "message": message,
+                "last_error": receipt.last_error
+            })),
+        )
+            .into_response();
+    }
+
+    // 3. Atomically consume single-use challenge bound to (nonce, payment_id, payer, domain).
+    let challenge_record = match state
+        .db
+        .consume_recovery_challenge(
+            req.challenge_nonce.trim(),
+            &receipt.payment_id,
+            &receipt.payer_address,
+            &state.config.domain,
+        )
+        .await
+    {
+        Ok(rec) => rec,
+        Err(DbError::ChallengeInvalid(detail)) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "challenge_invalid",
+                    "message": format!("Recovery challenge is invalid, expired, or already used ({detail})")
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to consume recovery challenge");
+            return internal_error_response("Failed to verify recovery challenge");
+        }
+    };
+
+    // 4. Verify Ed25519 signature over OwnershipChallenge (NOT a new transfer signature).
+    let challenge = OwnershipChallenge {
+        challenge_nonce: challenge_record.challenge_nonce,
+        payment_id: challenge_record.payment_id,
+        payer_address: challenge_record.payer_address,
+        domain: challenge_record.domain,
+        expires_at_unix: challenge_record.expires_at.timestamp(),
+    };
+    let now_unix = Utc::now().timestamp();
+    if let Err(err) = verify_challenge_signature(&challenge, &req.signature_b64, now_unix) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid_ownership_signature",
+                "message": err.to_string()
+            })),
+        )
+            .into_response();
+    }
+
+    // 5. Check encrypted payload is still retained (return 410 Gone with receipt proof if purged).
+    let (Some(ciphertext), Some(nonce)) = (&receipt.payload_ciphertext, &receipt.payload_nonce)
+    else {
+        return (
+            StatusCode::GONE,
+            Json(json!({
+                "error": "payload_purged_after_retention",
+                "message": "Encrypted payload was purged after the retention window; settlement proof remains valid without re-charging.",
+                "payment_id": receipt.payment_id,
+                "status": receipt.status,
+                "payload_sha256": receipt.payload_sha256,
+                "settled_tx_hash": receipt.settled_tx_hash,
+                "settled_ledger": receipt.settled_ledger,
+                "payload_expires_at": receipt.payload_expires_at
+            })),
+        )
+            .into_response();
+    };
+
+    // 6. Decrypt payload, verify SHA-256 digest, increment recovery_count, and return 200 OK.
+    let plaintext = match state.cipher.decrypt(ciphertext, nonce, &receipt.payment_id) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            error!(payment_id = %receipt.payment_id, error = %err, "payload decryption failed");
+            return internal_error_response("Failed to decrypt stored payload");
+        }
+    };
+
+    let computed_digest = compute_sha256_hex(&plaintext);
+    if computed_digest != receipt.payload_sha256 {
+        error!(
+            payment_id = %receipt.payment_id,
+            "decrypted payload digest mismatch"
+        );
+        return internal_error_response("Stored payload integrity verification failed");
+    }
+
+    let payload_json: Value = match serde_json::from_slice(&plaintext) {
+        Ok(val) => val,
+        Err(err) => {
+            error!(payment_id = %receipt.payment_id, error = %err, "stored payload is not valid JSON");
+            return internal_error_response("Stored payload JSON decoding failed");
+        }
+    };
+
+    let updated = match state.db.increment_recovery_count(&receipt.payment_id).await {
+        Ok(rec) => rec,
+        Err(err) => {
+            error!(payment_id = %receipt.payment_id, error = %err, "failed to increment recovery_count");
+            return internal_error_response("Failed to update recovery counter");
+        }
+    };
+
+    info!(
+        payment_id = %updated.payment_id,
+        recovery_count = updated.recovery_count,
+        compute_count = updated.compute_count,
+        "recovered paid payload via ownership challenge"
+    );
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "payment_id": updated.payment_id,
+            "status": "paid",
+            "payload_sha256": updated.payload_sha256,
+            "digest_verified": true,
+            "settled_tx_hash": updated.settled_tx_hash,
+            "settled_ledger": updated.settled_ledger,
+            "compute_count": updated.compute_count,
+            "recovery_count": updated.recovery_count,
+            "payload": payload_json
+        })),
+    )
+        .into_response()
+}
+
+fn extract_payment_id(headers: &HeaderMap) -> Result<String, &'static str> {
+    let header_name = HeaderName::from_static(PAYMENT_ID_HEADER);
+    match headers.get(&header_name) {
+        None => Ok(Uuid::new_v4().to_string()),
+        Some(raw) => {
+            let s = raw
+                .to_str()
+                .map_err(|_| "X-Payment-Id must be valid UTF-8")?
+                .trim();
+            if s.is_empty() {
+                return Ok(Uuid::new_v4().to_string());
+            }
+            if s.len() > 128 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err("X-Payment-Id must be 1..=128 non-whitespace printable characters");
+            }
+            Ok(s.to_string())
+        }
+    }
+}
+
+fn decode_payment_signature(raw_b64: &str) -> Result<PaymentPayload, String> {
+    let bytes = BASE64_STANDARD
+        .decode(raw_b64)
+        .map_err(|_| "PAYMENT-SIGNATURE is not valid base64".to_string())?;
+    serde_json::from_slice::<PaymentPayload>(&bytes)
+        .map_err(|_| "PAYMENT-SIGNATURE payload is not valid x402 PaymentPayload JSON".to_string())
+}
+
+fn payment_required_response(
+    resource: &ResourceInfo,
+    requirements: &PaymentRequirements,
+    error_reason: Option<String>,
+) -> Response<Body> {
+    let body = PaymentRequiredResponse {
+        x402_version: 2,
+        error: error_reason,
+        resource: resource.clone(),
+        accepts: vec![requirements.clone()],
+    };
+
+    let encoded_header = serde_json::to_vec(&body)
+        .map(|bytes| BASE64_STANDARD.encode(bytes))
+        .unwrap_or_default();
+
+    let mut resp = (StatusCode::PAYMENT_REQUIRED, Json(body)).into_response();
+    if let Ok(val) = HeaderValue::from_str(&encoded_header) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(PAYMENT_REQUIRED_HEADER), val);
+    }
+    resp
+}
+
+fn existing_receipt_response(rec: ReceiptRecord) -> Response<Body> {
+    if rec.status == ReceiptStatus::UnknownDoNotRepay.as_str()
+        || rec.status == ReceiptStatus::PendingSettle.as_str()
+    {
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "status": rec.status,
+                "message": UNKNOWN_DO_NOT_REPAY_MESSAGE,
+                "payment_id": rec.payment_id,
+                "payload_sha256": rec.payload_sha256,
+                "start_ledger": rec.start_ledger,
+                "compute_count": rec.compute_count
+            })),
+        )
+            .into_response();
+    }
+
+    if rec.status == ReceiptStatus::Paid.as_str() {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "already_paid_use_recovery",
+                "status": "paid",
+                "message": "Payment already settled. Use POST /api/recovery/challenge and POST /api/recovery/claim to recover the payload without paying again.",
+                "payment_id": rec.payment_id,
+                "payload_sha256": rec.payload_sha256,
+                "settled_tx_hash": rec.settled_tx_hash,
+                "recovery_challenge_url": "/api/recovery/challenge"
+            })),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": "receipt_not_settleable",
+            "status": rec.status,
+            "payment_id": rec.payment_id,
+            "last_error": rec.last_error,
+            "message": "Receipt already exists in a terminal non-paid state"
+        })),
+    )
+        .into_response()
+}
+
+async fn transition_unknown_and_respond(
+    state: &SellerState,
+    receipt: &ReceiptRecord,
+    note: &str,
+) -> Response<Body> {
+    let record = match state
+        .db
+        .mark_unknown_do_not_repay(&receipt.payment_id, Some(note))
+        .await
+    {
+        Ok(updated) => updated,
+        Err(err) => {
+            warn!(
+                payment_id = %receipt.payment_id,
+                error = %err,
+                "failed to transition receipt to unknown_do_not_repay"
+            );
+            receipt.clone()
+        }
+    };
+
+    // DIGEST ONLY — NEVER return plaintext bytes before PAID!
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "status": ReceiptStatus::UnknownDoNotRepay.as_str(),
+            "message": UNKNOWN_DO_NOT_REPAY_MESSAGE,
+            "payment_id": record.payment_id,
+            "payload_sha256": record.payload_sha256,
+            "start_ledger": record.start_ledger,
+            "compute_count": record.compute_count
+        })),
+    )
+        .into_response()
+}
+
+fn paid_payload_response(
+    payment_id: &str,
+    payload_sha256: &str,
+    payload_bytes: Vec<u8>,
+    settle_resp: &SettleResponse,
+) -> Response<Body> {
+    let encoded_payment_response = serde_json::to_vec(settle_resp)
+        .map(|bytes| BASE64_STANDARD.encode(bytes))
+        .unwrap_or_default();
+
+    let mut resp = Response::new(Body::from(payload_bytes));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+    if let Ok(val) = HeaderValue::from_str(&encoded_payment_response) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(PAYMENT_RESPONSE_HEADER), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(payment_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_PAYMENT_ID_HEADER), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(payload_sha256) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_DIGEST_HEADER), val);
+    }
+
+    resp
+}
+
+fn internal_error_response(message: &str) -> Response<Body> {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({
+            "error": "internal_server_error",
+            "message": message
+        })),
+    )
+        .into_response()
+}
