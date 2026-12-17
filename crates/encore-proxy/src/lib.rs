@@ -174,22 +174,26 @@ enum SettleFaultMode {
     None,
     DropReply,
     SkipUpstream,
+    RejectDisabledSkipUpstream,
 }
 
 fn resolve_settle_fault_mode(state: &ProxyState, headers: &HeaderMap) -> SettleFaultMode {
-    if state.allow_demo_fault_header {
-        let header_name = HeaderName::from_static(DROP_SETTLE_REPLY_HEADER);
-        if let Some(val) = headers
-            .get(&header_name)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_ascii_lowercase())
-        {
-            if val == "skip-upstream" {
+    let header_name = HeaderName::from_static(DROP_SETTLE_REPLY_HEADER);
+    let header_val = headers
+        .get(&header_name)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    if let Some(ref val) = header_val {
+        if val == "skip-upstream" {
+            if state.allow_demo_fault_header {
                 return SettleFaultMode::SkipUpstream;
             }
-            if parse_bool_flag(&val) || val == "drop-reply" {
-                return SettleFaultMode::DropReply;
-            }
+            // Never silently settle a Demo Negative Control B order when demo faults are disabled.
+            return SettleFaultMode::RejectDisabledSkipUpstream;
+        }
+        if state.allow_demo_fault_header && (parse_bool_flag(val) || val == "drop-reply") {
+            return SettleFaultMode::DropReply;
         }
     }
     if state.drop_settle_reply {
@@ -258,6 +262,17 @@ async fn proxy_settle(
 
     // Never log raw payment headers or signed payment payloads.
     match fault_mode {
+        SettleFaultMode::RejectDisabledSkipUpstream => {
+            warn!("rejected skip-upstream /settle because ENCORE_ALLOW_DEMO_FAULT_HEADER=false");
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "demo_fault_header_disabled",
+                    "message": "skip-upstream requires ENCORE_ALLOW_DEMO_FAULT_HEADER=true; refusing to settle Negative Control B"
+                })),
+            )
+                .into_response();
+        }
         SettleFaultMode::SkipUpstream => {
             warn!("fault proxy skipped upstream POST /settle (Demo Negative Control B)");
             return (
@@ -428,11 +443,11 @@ mod tests {
             );
             assert_eq!(
                 resolve_settle_fault_mode(&state_off, &headers),
-                SettleFaultMode::None
+                SettleFaultMode::RejectDisabledSkipUpstream
             );
             assert_eq!(
                 resolve_settle_fault_mode(&state_global_on_header_off, &headers),
-                SettleFaultMode::DropReply
+                SettleFaultMode::RejectDisabledSkipUpstream
             );
             assert_eq!(
                 resolve_settle_fault_mode(&state_header_ok, &headers),
@@ -502,7 +517,8 @@ mod tests {
         );
         assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
 
-        // 2. Proxy with allow_demo_fault_header = false must ignore skip-upstream and forward normally.
+        // 2. Proxy with allow_demo_fault_header = false must REJECT skip-upstream with 403 and 0 upstream hits
+        // so Negative Control B can never be accidentally settled on-chain.
         let proxy_disallowed =
             build_router(ProxyState::with_demo_fault_header(&upstream_url, false, false).unwrap());
         let listener_disallowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -518,7 +534,7 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(resp2.status(), StatusCode::OK);
-        assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(resp2.status(), StatusCode::FORBIDDEN);
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
     }
 }

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -42,7 +43,6 @@ use stellar_xdr::{
     TransactionSignaturePayloadTaggedTransaction, TransactionV1Envelope, Uint256, VecM, WriteXdr,
 };
 use tokio::sync::Mutex;
-use tower_http::cors::CorsLayer;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -164,6 +164,7 @@ pub struct BuyerState {
     pub rpc: StellarRpcClient,
     pub http: Client,
     pub wallet_state: Arc<Mutex<BuyerWalletState>>,
+    pub funded_flag: Arc<AtomicBool>,
     pub run_lock: Arc<Mutex<()>>,
 }
 
@@ -189,6 +190,7 @@ impl BuyerState {
             rpc,
             http,
             wallet_state: Arc::new(Mutex::new(BuyerWalletState::default())),
+            funded_flag: Arc::new(AtomicBool::new(false)),
             run_lock: Arc::new(Mutex::new(())),
         })
     }
@@ -681,7 +683,13 @@ async fn topup_existing_testnet_account_usdc(
     if parsed.successful != Some(true) {
         return Err("Horizon USDC top-up transaction did not report successful=true".to_string());
     }
-    Ok(parsed.hash.unwrap_or_default())
+    let hash = parsed
+        .hash
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Horizon USDC top-up succeeded without transaction hash".to_string())?;
+    Ok(hash.to_string())
 }
 
 /// Ensures the Testnet buyer wallet is funded with XLM + Testnet USDC.
@@ -803,9 +811,8 @@ pub async fn ensure_funded(
                 warn!(
                     buyer_address = %g_addr,
                     error = %lookup_err,
-                    "periodic Horizon balance check failed; continuing with funded wallet"
+                    "periodic Horizon balance check failed; will retry on next run"
                 );
-                guard.last_topup_check_spend = guard.successful_spends;
                 Ok(())
             }
         }
@@ -828,16 +835,16 @@ pub async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, 
 }
 
 pub fn build_router(state: BuyerState) -> Router {
+    // Internal-only demo signing service (no wildcard CORS).
     Router::new()
         .route("/healthz", get(healthz))
         .route("/run", post(run_demo))
         .route("/recover", post(recover_payment))
-        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
 async fn healthz(State(state): State<BuyerState>) -> impl IntoResponse {
-    let funded = state.wallet_state.lock().await.funded;
+    let funded = state.funded_flag.load(Ordering::Relaxed);
     (
         StatusCode::OK,
         Json(json!({
@@ -914,6 +921,7 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         )
             .into_response();
     }
+    state.funded_flag.store(true, Ordering::Relaxed);
 
     // Step 2: Request unpaid resource to obtain live x402 PaymentRequirements (402).
     let target_url = format!("{}{}", state.config.seller_url, endpoint);
@@ -1053,14 +1061,33 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
     } else {
         None
     };
-    let (status_a, body_a) =
-        match send_signed_order(&state.http, &target_url, &order_a_id, &b64_a, drop_flag_a).await {
-            Ok(res) => res,
-            Err(err) => {
-                warn!(payment_id = %order_a_id, error = %err, "failed submitting Order A");
-                return bad_gateway_json("order_a_request_failed", &err);
-            }
-        };
+    let (status_a, body_a) = match send_signed_order(
+        &state.http,
+        &target_url,
+        &order_a_id,
+        &b64_a,
+        drop_flag_a,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            warn!(
+                payment_id = %order_a_id,
+                error = %err,
+                "Order A transport error; returning payment_id so caller can poll/recover"
+            );
+            (
+                StatusCode::BAD_GATEWAY.as_u16(),
+                json!({
+                    "status": "unknown_do_not_repay",
+                    "payment_id": order_a_id,
+                    "error": "order_a_transport_error",
+                    "message": "Belum diketahui — jangan bayar lagi. Koneksi ke seller terputus saat /settle; cek status receipt untuk pemulihan."
+                }),
+            )
+        }
+    };
 
     if status_a == 200 || status_a == 202 {
         let mut wallet = state.wallet_state.lock().await;

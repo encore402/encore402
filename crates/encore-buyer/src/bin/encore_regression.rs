@@ -862,7 +862,9 @@ async fn run_dropped_reply_trial(
                             .get("settled_tx_hash")
                             .and_then(Value::as_str)
                             .map(str::to_owned);
-                        report.claim2_same_tx_hash = claim1_tx.is_some() && claim1_tx == claim2_tx;
+                        report.claim2_same_tx_hash = claim1_tx.is_some()
+                            && claim1_tx == claim2_tx
+                            && claim1_tx == report.settled_tx_hash;
                         if let Some(payload_val) = body2.get("payload")
                             && let Ok(payload_bytes) = serde_json::to_vec(payload_val)
                         {
@@ -899,10 +901,12 @@ async fn run_dropped_reply_trial(
             Ok((claim_b_status, claim_b_body)) => {
                 neg.claim_http_status = Some(claim_b_status);
                 neg.claim_has_plaintext_payload = has_plaintext_payload(&claim_b_body);
+                let claim_b_status_field = claim_b_body.get("status").and_then(Value::as_str);
                 neg.strictly_locked = neg.initial_http_status == Some(202)
                     && neg.initial_status_field.as_deref() == Some("unknown_do_not_repay")
                     && !neg.initial_has_plaintext_payload
                     && claim_b_status == 409
+                    && claim_b_status_field != Some("paid")
                     && !neg.claim_has_plaintext_payload;
                 if !neg.strictly_locked {
                     let msg = format!(
@@ -1207,7 +1211,10 @@ async fn run() -> Result<bool, String> {
         && normal_ledger_head_passed
         && trials_failed == 0
         && negative_controls_locked == negative_controls_total
-        && restart_survived.unwrap_or(true);
+        && match restart_after_trial {
+            Some(_) => restart_survived == Some(true),
+            None => true,
+        };
 
     let report = RegressionReport {
         schema_version: 1,

@@ -15,7 +15,7 @@ Encore402 is a deterministic recovery layer for **Stellar x402** paid HTTP APIs.
 
 ## Live Demo & Quick Start
 
-- **Live HTTPS Demo:** `https://<LIVE_DEMO_URL_TBD>` *(live VPS endpoint will be linked here once deployed)*
+- **Live HTTPS Demo:** [https://encore402.sieralabs.com](https://encore402.sieralabs.com) *(Stellar Testnet · live 1-click Order A dropped-reply recovery vs Negative Control Order B)*
 - **Local One-Command Start (Fresh Clone):**
 
 ```bash

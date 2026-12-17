@@ -1,3 +1,7 @@
+[hidden] {
+  display: none !important;
+}
+
 :root {
   --bg-obsidian: #050811;
   --bg-surface: #0b1120;

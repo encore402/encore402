@@ -1035,8 +1035,28 @@
         return;
       }
 
-      // Drop-reply 202 Accepted path (zero txHash!)
-      setStepState(3, "warning", "⏳ 202 Putus");
+      // Drop-reply 202 Accepted path (zero txHash!) — or transport error carrying Order A payment_id
+      const statusA = Number(appState.orderA?.http_status ?? 0);
+      const isUncertainDrop =
+        statusA === 202 ||
+        (statusA === 502 && appState.orderA?.status === "unknown_do_not_repay");
+
+      if (!isUncertainDrop) {
+        stopElapsedTimer();
+        setStepState(3, "error", `✕ HTTP ${statusA || "ERR"}`);
+        renderOrderA();
+        renderOrderB();
+        setStatusBadge(el("order-a-badge"), "error");
+        const reason =
+          appState.orderA?.raw?.message ||
+          appState.orderA?.raw?.error ||
+          `Respons Order A tidak terduga (HTTP ${statusA || "?"})`;
+        setBanner("error", `Gagal memproses Order A: ${reason}`);
+        finishRunUI();
+        return;
+      }
+
+      setStepState(3, "warning", statusA === 202 ? "⏳ 202 Putus" : "⏳ Putus (502)");
       setStepState(4, "active", "◌ Scan RPC");
 
       renderOrderA();
@@ -1044,7 +1064,7 @@
 
       setBanner(
         "pending",
-        "Belum diketahui — jangan bayar lagi. Balasan /settle diputus (HTTP 202, 0 txHash). Memindai Stellar Testnet RPC via sidik XDR SorobanAuthorizationEntry + nonce...",
+        "Belum diketahui — jangan bayar lagi. Balasan /settle diputus (0 txHash). Memindai Stellar Testnet RPC via sidik XDR SorobanAuthorizationEntry + nonce...",
       );
 
       await pollUntilSettled(myRunSeq);
@@ -1089,7 +1109,13 @@
         digest_before_202: a.payload_sha256 || recA.payload_sha256 || null,
         digest_after_recovery: covA.payload_sha256 || recA.payload_sha256 || null,
         client_computed_sha256: appState.clientSha256A,
-        digest_verified: Boolean(covA.digest_verified ?? true),
+        digest_verified: Boolean(
+          covA.digest_verified === true ||
+            (appState.mode === "normal" &&
+              Boolean(appState.clientSha256A) &&
+              Boolean(a.payload_sha256) &&
+              appState.clientSha256A === a.payload_sha256),
+        ),
         compute_count: covA.compute_count ?? recA.compute_count ?? 1,
         recovery_count: covA.recovery_count ?? recA.recovery_count ?? 0,
         settled_tx_hash: txHash,
@@ -1151,6 +1177,7 @@
   function bindEvents() {
     document.querySelectorAll("[data-endpoint]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (appState.isRunning) return;
         const val = btn.getAttribute("data-endpoint");
         if (!val) return;
         appState.endpoint = val;
@@ -1165,6 +1192,7 @@
 
     document.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (appState.isRunning) return;
         const val = btn.getAttribute("data-mode");
         if (!val) return;
         appState.mode = val;

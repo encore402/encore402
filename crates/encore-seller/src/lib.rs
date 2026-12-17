@@ -67,19 +67,12 @@ impl SellerState {
 }
 
 pub fn build_router(state: SellerState) -> Router {
-    Router::new()
-        .route("/", get(handlers::demo_index))
-        .route("/styles.css", get(handlers::demo_styles))
-        .route("/app.js", get(handlers::demo_app_js))
-        .route("/encore402-icon.svg", get(handlers::demo_icon_svg))
+    let public_api = Router::new()
         .route("/healthz", get(handlers::healthz))
         .route(
             "/api/evidence/manifest",
             get(handlers::get_evidence_manifest),
         )
-        .route("/api/demo/status", get(handlers::demo_status))
-        .route("/api/demo/run", post(handlers::demo_run))
-        .route("/api/demo/recover", post(handlers::demo_recover))
         .route("/api/fee-stats", get(handlers::get_fee_stats))
         .route("/api/ledger-head", get(handlers::get_ledger_head))
         .route("/api/receipts/{payment_id}", get(handlers::get_receipt))
@@ -88,6 +81,17 @@ pub fn build_router(state: SellerState) -> Router {
             post(handlers::create_recovery_challenge),
         )
         .route("/api/recovery/claim", post(handlers::claim_recovery))
-        .layer(CorsLayer::permissive())
-        .with_state(state)
+        .layer(CorsLayer::permissive());
+
+    // Keep demo UI & demo-buyer orchestration routes strictly same-origin (no wildcard CORS).
+    let same_origin_ui = Router::new()
+        .route("/", get(handlers::demo_index))
+        .route("/styles.css", get(handlers::demo_styles))
+        .route("/app.js", get(handlers::demo_app_js))
+        .route("/encore402-icon.svg", get(handlers::demo_icon_svg))
+        .route("/api/demo/status", get(handlers::demo_status))
+        .route("/api/demo/run", post(handlers::demo_run))
+        .route("/api/demo/recover", post(handlers::demo_recover));
+
+    same_origin_ui.merge(public_api).with_state(state)
 }

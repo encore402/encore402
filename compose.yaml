@@ -80,8 +80,9 @@ services:
     image: encore402:local
     entrypoint: ["encore-buyer"]
     restart: unless-stopped
-    ports:
-      - "4022:4022"
+    # Internal-only isolated demo signer (never published on public host interfaces).
+    expose:
+      - "4022"
     depends_on:
       seller:
         condition: service_started
