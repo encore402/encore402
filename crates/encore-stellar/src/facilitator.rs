@@ -28,13 +28,31 @@ struct SettleStatusOnly {
 impl Rail402Client {
     pub fn new(base_url: impl Into<String>) -> Result<Self, StellarError> {
         let url = base_url.into().trim().trim_end_matches('/').to_string();
-        if !(url.starts_with("https://")
-            || url.starts_with("http://localhost")
-            || url.starts_with("http://127.0.0.1"))
+        let parsed = reqwest::Url::parse(&url).map_err(|_| {
+            StellarError::MalformedRpcResponse(
+                "facilitator base_url must be a valid URL".to_string(),
+            )
+        })?;
+        if parsed.cannot_be_a_base()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
         {
-            return Err(StellarError::MalformedRpcResponse(format!(
-                "facilitator base_url must use https:// (or localhost http://), got '{url}'"
-            )));
+            return Err(StellarError::MalformedRpcResponse(
+                "facilitator base_url must not include credentials, query, or fragment".to_string(),
+            ));
+        }
+        let host = parsed.host_str().unwrap_or("");
+        let allowed = match parsed.scheme() {
+            "https" => !host.is_empty(),
+            "http" => host == "localhost" || host == "127.0.0.1" || host == "proxy",
+            _ => false,
+        };
+        if !allowed {
+            return Err(StellarError::MalformedRpcResponse(
+                "facilitator base_url must use https:// or local http:// (localhost, 127.0.0.1, proxy)".to_string(),
+            ));
         }
         // Never follow redirects so signed payment payloads cannot be leaked to third-party origins (CWE-201).
         let http = Client::builder()
