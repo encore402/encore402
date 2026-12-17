@@ -1,0 +1,86 @@
+name: Stellar Evidence Verifier
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "evidence/**"
+      - "packages/stellar/**"
+      - "packages/receipt/**"
+      - ".github/workflows/evidence-verify.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "evidence/**"
+      - "packages/stellar/**"
+      - "packages/receipt/**"
+      - ".github/workflows/evidence-verify.yml"
+  schedule:
+    # Daily verification against public Stellar Testnet RPC (checks retention & proof integrity)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: evidence-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-stellar-evidence:
+    name: Independent Stellar RPC Proof Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check evidence manifest & verifier script
+        id: ev
+        run: |
+          HAS_MANIFEST="false"
+          HAS_SCRIPT="false"
+          if [ -d evidence ] && [ -n "$(find evidence -maxdepth 3 -name '*.json' 2>/dev/null)" ]; then
+            HAS_MANIFEST="true"
+          fi
+          if [ -f package.json ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['verify:evidence'] ? 0 : 1)"; then
+            HAS_SCRIPT="true"
+          fi
+          echo "has_manifest=$HAS_MANIFEST" >> "$GITHUB_OUTPUT"
+          echo "has_script=$HAS_SCRIPT" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        if: steps.ev.outputs.has_script == 'true'
+        run: npm ci
+
+      - name: Run independent Stellar RPC evidence verifier
+        if: steps.ev.outputs.has_script == 'true' && steps.ev.outputs.has_manifest == 'true'
+        env:
+          STELLAR_RPC_URL: https://soroban-testnet.stellar.org
+        run: |
+          mkdir -p evidence-ci-out
+          npm run verify:evidence -- --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+          {
+            echo "## Encore402 Independent Stellar RPC Evidence Report"
+            echo '```text'
+            cat evidence-ci-out/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload CI verification report artifact
+        if: steps.ev.outputs.has_script == 'true' && steps.ev.outputs.has_manifest == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stellar-evidence-ci-report
+          path: evidence-ci-out/
+          retention-days: 30
+
+      - name: Pending evidence notice
+        if: steps.ev.outputs.has_script != 'true' || steps.ev.outputs.has_manifest != 'true'
+        run: |
+          echo 'Independent Stellar RPC evidence verifier is wired and waiting for `verify:evidence` script + `evidence/` manifest.' >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,76 @@
+name: Veriforge Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: veriforge-review-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  veriforge-review:
+    name: Veriforge AI Code Review
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run Veriforge Review
+        env:
+          VERIFORGE_BASE_URL: https://veriforge.sieralabs.com
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_REF="origin/${{ github.base_ref }}"
+            ARGS=(--base "$BASE_REF" --fail-on high --json)
+          else
+            ARGS=(--committed HEAD~1 --fail-on high --json)
+          fi
+
+          set +e
+          npx -y @sieralabsveriforge/cli@0.1.0 review "${ARGS[@]}" > /tmp/veriforge-report.json
+          STATUS=$?
+          set -e
+
+          echo "## Veriforge Code Review Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ -s /tmp/veriforge-report.json ]; then
+            node -e '
+              const fs = require("fs");
+              try {
+                const r = JSON.parse(fs.readFileSync("/tmp/veriforge-report.json", "utf8"));
+                const findings = r.findings || [];
+                const cov = r.coverage || {};
+                console.log(`- **Status:** ${r.status || "unknown"} (model: ${r.model_status || "unknown"})`);
+                console.log(`- **Files reviewed:** ${cov.files_reviewed ?? "?"}/${cov.files_total ?? "?"} | **Citations verified:** ${cov.citations_verified ?? 0}`);
+                console.log(`- **Findings:** ${findings.length}`);
+                for (const f of findings.slice(0, 15)) {
+                  console.log(`  - **[${f.severity || "info"}]** \`${f.file || ""}${f.line ? ":" + f.line : ""}\` — ${f.title || f.message || ""}`);
+                }
+              } catch (e) {
+                console.log("Raw output captured in artifact.");
+              }
+            ' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit "$STATUS"
+
+      - name: Upload Veriforge report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: veriforge-review-report
+          path: /tmp/veriforge-report.json
+          if-no-files-found: ignore
+          retention-days: 14

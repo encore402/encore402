@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret & Stellar Key Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Gitleaks
+        run: |
+          GITLEAKS_VERSION="8.24.2"
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Run Gitleaks (default + Stellar S-key rules)
+        run: |
+          gitleaks git --config .gitleaks.toml --verbose --redact --exit-code 1 .
+
+  quality-and-tests:
+    name: Build, Typecheck & Tests (Node 24 + Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: encore402
+          POSTGRES_PASSWORD: encore402_ci_password
+          POSTGRES_DB: encore402_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U encore402 -d encore402_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://encore402:encore402_ci_password@localhost:5432/encore402_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Check workspace bootstrap state
+        id: ws
+        run: |
+          if [ -f package.json ]; then
+            echo "has_pkg=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_pkg=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Enforce locked dependencies & install
+        if: steps.ws.outputs.has_pkg == 'true'
+        run: |
+          if [ ! -f package-lock.json ]; then
+            echo "::error::package-lock.json is required for deterministic CI builds (npm ci)."
+            exit 1
+          fi
+          npm ci
+
+      - name: Run lint, typecheck, build & test suites
+        if: steps.ws.outputs.has_pkg == 'true'
+        run: |
+          run_if_script() {
+            local script_name="$1"
+            if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['$script_name'] ? 0 : 1)"; then
+              echo "::group::npm run $script_name"
+              npm run "$script_name"
+              echo "::endgroup::"
+            else
+              echo "Skipping optional script '$script_name' (not defined yet)."
+            fi
+          }
+
+          run_if_script lint
+          run_if_script typecheck
+          run_if_script build
+          run_if_script db:migrate
+          run_if_script test
+          run_if_script test:integration
+          run_if_script test:faults
+
+      - name: Bootstrap notice (before package.json exists)
+        if: steps.ws.outputs.has_pkg == 'false'
+        run: |
+          echo "No root package.json yet; Node 24 LTS + Postgres 16 CI runner verified and ready." >> "$GITHUB_STEP_SUMMARY"
+
+  docker-compose-check:
+    name: Docker Compose Validation & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate & build compose.yaml
+        run: |
+          COMPOSE_FILE=""
+          if [ -f compose.yaml ]; then
+            COMPOSE_FILE="compose.yaml"
+          elif [ -f docker-compose.yml ]; then
+            COMPOSE_FILE="docker-compose.yml"
+          fi
+
+          if [ -z "$COMPOSE_FILE" ]; then
+            echo "No compose.yaml yet; skipping Docker Compose build check." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+          docker compose -f "$COMPOSE_FILE" config --quiet
+          docker compose -f "$COMPOSE_FILE" build
