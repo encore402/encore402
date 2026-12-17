@@ -5,15 +5,17 @@ on:
     branches: [main]
     paths:
       - "evidence/**"
-      - "packages/stellar/**"
-      - "packages/receipt/**"
+      - "crates/encore-stellar/**"
+      - "crates/encore-receipt/**"
+      - "crates/encore-verify/**"
       - ".github/workflows/evidence-verify.yml"
   pull_request:
     branches: [main]
     paths:
       - "evidence/**"
-      - "packages/stellar/**"
-      - "packages/receipt/**"
+      - "crates/encore-stellar/**"
+      - "crates/encore-receipt/**"
+      - "crates/encore-verify/**"
       - ".github/workflows/evidence-verify.yml"
   schedule:
     # Daily verification against public Stellar Testnet RPC (checks retention & proof integrity)
@@ -35,46 +37,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 24 LTS
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Check evidence manifest & verifier script
+      - name: Check evidence manifest & verifier crate
         id: ev
         run: |
           HAS_MANIFEST="false"
-          HAS_SCRIPT="false"
-          if [ -d evidence ] && [ -n "$(find evidence -maxdepth 3 -name '*.json' 2>/dev/null)" ]; then
+          HAS_VERIFIER="false"
+          if [ -f evidence/manifest.json ]; then
             HAS_MANIFEST="true"
           fi
-          if [ -f package.json ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['verify:evidence'] ? 0 : 1)"; then
-            HAS_SCRIPT="true"
+          if [ -f crates/encore-verify/Cargo.toml ] || [ -f crates/encore-stellar/src/bin/encore_verify.rs ]; then
+            HAS_VERIFIER="true"
           fi
           echo "has_manifest=$HAS_MANIFEST" >> "$GITHUB_OUTPUT"
-          echo "has_script=$HAS_SCRIPT" >> "$GITHUB_OUTPUT"
+          echo "has_verifier=$HAS_VERIFIER" >> "$GITHUB_OUTPUT"
 
-      - name: Install dependencies
-        if: steps.ev.outputs.has_script == 'true'
-        run: npm ci
+      - name: Install Rust stable toolchain
+        if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
+        uses: Swatinem/rust-cache@v2
 
       - name: Run independent Stellar RPC evidence verifier
-        if: steps.ev.outputs.has_script == 'true' && steps.ev.outputs.has_manifest == 'true'
+        if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
         env:
           STELLAR_RPC_URL: https://soroban-testnet.stellar.org
         run: |
           set -euo pipefail
           mkdir -p evidence-ci-out
-          npm run verify:evidence -- --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+          if [ -f crates/encore-verify/Cargo.toml ]; then
+            cargo run --locked -p encore-verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+          else
+            cargo run --locked -p encore-stellar --bin encore_verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+          fi
           {
             echo "## Encore402 Independent Stellar RPC Evidence Report"
             echo '```text'
-            cat evidence-ci-out/summary.txt
+            tr -d '`' < evidence-ci-out/summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CI verification report artifact
-        if: steps.ev.outputs.has_script == 'true' && steps.ev.outputs.has_manifest == 'true'
+        if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: stellar-evidence-ci-report
@@ -82,6 +87,6 @@ jobs:
           retention-days: 30
 
       - name: Pending evidence notice
-        if: steps.ev.outputs.has_script != 'true' || steps.ev.outputs.has_manifest != 'true'
+        if: steps.ev.outputs.has_verifier != 'true' || steps.ev.outputs.has_manifest != 'true'
         run: |
-          echo 'Independent Stellar RPC evidence verifier is wired and waiting for `verify:evidence` script + `evidence/` manifest.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Independent Stellar RPC evidence verifier is wired and waiting for Rust verifier binary + `evidence/` manifest.' >> "$GITHUB_STEP_SUMMARY"

@@ -6,7 +6,13 @@
 *.key
 *.secret
 
-# Node & TypeScript
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Node & TypeScript (optional frontend assets)
 node_modules/
 dist/
 build/

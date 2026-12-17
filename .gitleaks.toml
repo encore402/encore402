@@ -31,7 +31,12 @@ tags = ["secret", "encryption"]
   ]
 
 [allowlist]
-description = "Ignore npm lockfile hashes only"
+description = "Ignore lockfile hashes and public 64-char SHA-256 fingerprint lines in evidence/manifest.json"
+regexTarget = "line"
 paths = [
   '''^package-lock\.json$''',
+  '''^Cargo\.lock$''',
+]
+regexes = [
+  '''"(auth_entry_fingerprint|auth_intent_fingerprint|observed_auth_fingerprint|fee_stats_payload_sha256)"\s*:\s*"[0-9a-f]{64}"''',
 ]
