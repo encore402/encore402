@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Encore402: Recovery-first x402 v2 Exact pembayaran USDC di Stellar Testnet saat balasan /settle terputus tanpa txHash."
+    />
+    <title>Encore402 — Pulihkan Jawaban x402, Jangan Bayar Lagi</title>
+    <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="bg-ambient" aria-hidden="true"></div>
+
+    <div class="page-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img
+            src="/encore402-icon.svg"
+            alt="Logo Encore402"
+            class="brand-icon"
+            width="36"
+            height="36"
+          />
+          <div class="brand-text">
+            <span class="brand-name">Encore402</span>
+            <span class="brand-sub">Recovery-First x402 Engine</span>
+          </div>
+        </div>
+
+        <div class="topbar-pills" aria-label="Status jaringan dan dompet">
+          <span class="pill pill-network">
+            <span class="pill-symbol" aria-hidden="true">◆</span>
+            <span>STELLAR TESTNET · x402 v2 EXACT</span>
+          </span>
+          <span
+            id="wallet-status-pill"
+            class="pill pill-wallet state-loading"
+            role="status"
+            aria-live="polite"
+          >
+            <span class="pill-symbol" id="wallet-status-symbol" aria-hidden="true">◌</span>
+            <span id="wallet-status-text">[MEMUAT] Memeriksa dompet uji...</span>
+          </span>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <!-- LIVE DEMO ZONE -->
+        <section class="hero-card" aria-labelledby="hero-title">
+          <div class="section-eyebrow-row">
+            <span class="zone-badge zone-live">
+              <span aria-hidden="true">●</span>
+              <span>UJI LANGSUNG BARU</span>
+            </span>
+            <span id="live-elapsed-pill" class="elapsed-pill" hidden>
+              <span aria-hidden="true">⏱</span>
+              <span id="live-elapsed-text">0,0 dtk</span>
+            </span>
+          </div>
+
+          <h1 id="hero-title" class="hero-title">
+            Sudah bayar. Jawaban hilang. Pulihkan, jangan bayar lagi.
+          </h1>
+          <p class="hero-subtitle">
+            Saat balasan <code>/settle</code> terputus dan nol <code>txHash</code> tiba di server,
+            Encore402 memulihkan respons terenkripsi asli lewat Stellar RPC publik (sidik XDR
+            <code>SorobanAuthorizationEntry</code> + nonce) tanpa menagih dua kali.
+          </p>
+
+          <div class="cta-block">
+            <button id="primary-run-btn" type="button" class="btn-primary">
+              <span id="primary-btn-icon" class="btn-icon" aria-hidden="true">⚡</span>
+              <span id="primary-btn-label"
+                >Beli laporan biaya &amp; putuskan balasan (0,01 USDC)</span
+              >
+            </button>
+
+            <div class="controls-row" role="group" aria-label="Pengaturan uji demo">
+              <div class="control-group">
+                <span class="control-label" id="endpoint-label">Endpoint API</span>
+                <div class="segmented" role="radiogroup" aria-labelledby="endpoint-label">
+                  <button
+                    type="button"
+                    class="seg-btn is-active"
+                    data-endpoint="/api/fee-stats"
+                    role="radio"
+                    aria-checked="true"
+                  >
+                    <code>/api/fee-stats</code>
+                    <span class="seg-hint">Soroban Fee Stats</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    data-endpoint="/api/ledger-head"
+                    role="radio"
+                    aria-checked="false"
+                  >
+                    <code>/api/ledger-head</code>
+                    <span class="seg-hint">API ke-2: Ledger Head</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="control-group">
+                <span class="control-label" id="mode-label">Mode Fault</span>
+                <div class="segmented" role="radiogroup" aria-labelledby="mode-label">
+                  <button
+                    type="button"
+                    class="seg-btn is-active"
+                    data-mode="drop_reply"
+                    role="radio"
+                    aria-checked="true"
+                  >
+                    <span>Putuskan balasan /settle (Demo)</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    data-mode="normal"
+                    role="radio"
+                    aria-checked="false"
+                  >
+                    <span>Normal (200 OK langsung)</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div
+            id="run-banner"
+            class="run-banner state-idle"
+            role="status"
+            aria-live="polite"
+            hidden
+          >
+            <span id="run-banner-badge" class="status-badge state-idle">[AWAL]</span>
+            <p id="run-banner-message" class="run-banner-message"></p>
+          </div>
+        </section>
+
+        <!-- 5-STEP LIVE PIPELINE STRIP -->
+        <section class="pipeline-section" aria-label="Alur 5 langkah pemulihan Encore402">
+          <ol class="pipeline-strip" id="pipeline-strip">
+            <li class="pipe-step" data-step="1" data-state="pending">
+              <div class="pipe-top">
+                <span class="pipe-num">1</span>
+                <span class="pipe-state-label" data-step-state>○ Menunggu</span>
+              </div>
+              <div class="pipe-title">Penawaran 402</div>
+              <div class="pipe-desc">Negosiasi x402 v2 Exact (0,01 USDC)</div>
+            </li>
+            <li class="pipe-step" data-step="2" data-state="pending">
+              <div class="pipe-top">
+                <span class="pipe-num">2</span>
+                <span class="pipe-state-label" data-step-state>○ Menunggu</span>
+              </div>
+              <div class="pipe-title">Enkripsi &amp; Lock</div>
+              <div class="pipe-desc">Hitung 1x, kunci ciphertext AEAD + SHA-256</div>
+            </li>
+            <li class="pipe-step" data-step="3" data-state="pending">
+              <div class="pipe-top">
+                <span class="pipe-num">3</span>
+                <span class="pipe-state-label" data-step-state>○ Menunggu</span>
+              </div>
+              <div class="pipe-title">Balasan Putus (202)</div>
+              <div class="pipe-desc">Nol txHash — hanya digest &amp; jangan bayar lagi</div>
+            </li>
+            <li class="pipe-step" data-step="4" data-state="pending">
+              <div class="pipe-top">
+                <span class="pipe-num">4</span>
+                <span class="pipe-state-label" data-step-state>○ Menunggu</span>
+              </div>
+              <div class="pipe-title">Scan RPC (Tanpa Hash)</div>
+              <div class="pipe-desc">Cocokkan sidik XDR auth &amp; nonce di ledger</div>
+            </li>
+            <li class="pipe-step" data-step="5" data-state="pending">
+              <div class="pipe-top">
+                <span class="pipe-num">5</span>
+                <span class="pipe-state-label" data-step-state>○ Menunggu</span>
+              </div>
+              <div class="pipe-title">A Pulih · B Terkunci</div>
+              <div class="pipe-desc">Klaim Ed25519 untuk A · 409 Conflict untuk B</div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- LIVE A/B COMPARISON CARDS -->
+        <section class="ab-grid" aria-label="Perbandingan langsung Order A dan Kontrol Negatif B">
+          <!-- ORDER A CARD -->
+          <article class="order-card card-a" id="order-a-card" aria-labelledby="order-a-heading">
+            <header class="card-header">
+              <div class="card-title-group">
+                <span class="card-kicker">ORDER A · PENGUJIAN PEMULIHAN</span>
+                <h2 id="order-a-heading" class="card-title">
+                  Order A — Dibayar · Balasan <code>/settle</code> Putus
+                </h2>
+              </div>
+              <span id="order-a-badge" class="status-badge state-idle">○ [AWAL]</span>
+            </header>
+
+            <div class="digest-callout" id="order-a-digest-callout">
+              <span id="order-a-digest-badge" class="verify-pill state-idle"
+                >○ BELUM PULIH</span
+              >
+              <span id="order-a-digest-note" class="digest-note"
+                >Jalankan uji langsung untuk memverifikasi SHA-256 byte sebelum &amp; sesudah
+                pemulihan.</span
+              >
+            </div>
+
+            <dl class="kv-grid">
+              <div class="kv-item kv-wide">
+                <dt>Payment ID</dt>
+                <dd id="a-payment-id" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Nominal</dt>
+                <dd id="a-amount" class="mono">0,01 USDC (100.000 stroops)</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Auth Nonce (Order A)</dt>
+                <dd id="a-nonce" class="mono highlight-cyan">—</dd>
+              </div>
+              <div class="kv-item kv-wide">
+                <dt>SHA-256 Digest Sebelum (202)</dt>
+                <dd id="a-digest-before" class="mono hash">—</dd>
+              </div>
+              <div class="kv-item kv-wide">
+                <dt>SHA-256 Digest Sesudah (Pulih)</dt>
+                <dd id="a-digest-after" class="mono hash">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>compute_count / recovery_count</dt>
+                <dd id="a-counts" class="mono">compute: — · recovery: —</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Waktu Pemulihan</dt>
+                <dd id="a-elapsed" class="mono">—</dd>
+              </div>
+              <div class="kv-item kv-wide">
+                <dt>settled_tx_hash</dt>
+                <dd id="a-tx-hash" class="mono hash">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>settled_ledger</dt>
+                <dd id="a-ledger" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Status HTTP Awal / Terakhir</dt>
+                <dd id="a-http-status" class="mono">—</dd>
+              </div>
+            </dl>
+
+            <div id="a-explorer-links" class="explorer-row" hidden>
+              <a
+                id="a-link-expert"
+                class="explorer-link"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>Stellar Expert Testnet</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+              <a
+                id="a-link-lab"
+                class="explorer-link"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>Stellar Lab</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+
+            <div class="card-actions">
+              <button id="btn-reclaim-a" type="button" class="btn-secondary" disabled>
+                <span aria-hidden="true">↻</span>
+                <span>Ulangi Klaim A (0 Transaksi Baru)</span>
+              </button>
+              <button id="btn-copy-proof" type="button" class="btn-ghost" disabled>
+                <span aria-hidden="true">⧉</span>
+                <span id="btn-copy-label">Salin Bukti (JSON)</span>
+              </button>
+            </div>
+
+            <div
+              id="a-reclaim-feedback"
+              class="inline-feedback"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></div>
+
+            <details class="payload-details" id="a-payload-details">
+              <summary>Lihat Payload JSON Asli yang Dipulihkan</summary>
+              <pre id="a-payload-pre" class="code-box">// Belum ada payload yang dipulihkan.</pre>
+            </details>
+          </article>
+
+          <!-- ORDER B NEGATIVE CONTROL CARD -->
+          <article class="order-card card-b" id="order-b-card" aria-labelledby="order-b-heading">
+            <header class="card-header">
+              <div class="card-title-group">
+                <span class="card-kicker">KONTROL NEGATIF B · ANTI SALAH KREDIT</span>
+                <h2 id="order-b-heading" class="card-title">
+                  Kontrol Negatif B — Akun, Penerima &amp; Nominal Identik · Nonce Berbeda (Tidak
+                  Dibayar)
+                </h2>
+              </div>
+              <span id="order-b-badge" class="status-badge state-idle">○ [AWAL]</span>
+            </header>
+
+            <div class="control-callout" id="order-b-callout">
+              <span class="callout-icon" aria-hidden="true">🔒</span>
+              <p id="order-b-reason" class="callout-text">
+                Order B memakai akun pembayar, penerima, dan nominal 0,01 USDC yang persis sama
+                dengan Order A, tetapi tidak pernah dibayar dan memiliki nonce + sidik
+                <code>SorobanAuthorizationEntry</code> berbeda — payload B wajib tetap terkunci (HTTP
+                409).
+              </p>
+            </div>
+
+            <dl class="kv-grid">
+              <div class="kv-item kv-wide">
+                <dt>Payment ID</dt>
+                <dd id="b-payment-id" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Nominal (Identik dengan A)</dt>
+                <dd id="b-amount" class="mono">0,01 USDC (100.000 stroops)</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Auth Nonce (Order B)</dt>
+                <dd class="nonce-diff-wrap">
+                  <span id="b-nonce" class="mono highlight-amber">—</span>
+                  <span id="b-nonce-diff-tag" class="diff-tag" hidden>BERBEDA DARI A</span>
+                </dd>
+              </div>
+              <div class="kv-item kv-wide">
+                <dt>Auth Entry Fingerprint (XDR)</dt>
+                <dd id="b-fingerprint" class="mono hash">—</dd>
+              </div>
+              <div class="kv-item kv-wide">
+                <dt>settled_tx_hash</dt>
+                <dd id="b-tx-hash" class="mono hash">null (tidak pernah dipalsukan)</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Status Receipt</dt>
+                <dd id="b-receipt-status" class="mono">—</dd>
+              </div>
+              <div class="kv-item">
+                <dt>Hasil Uji Klaim B</dt>
+                <dd id="b-claim-status" class="mono">—</dd>
+              </div>
+            </dl>
+
+            <div class="card-actions">
+              <button id="btn-test-b" type="button" class="btn-danger-outline" disabled>
+                <span aria-hidden="true">🛡</span>
+                <span>Uji Klaim Order B (Harus Terkunci 409)</span>
+              </button>
+            </div>
+
+            <details class="payload-details" id="b-response-details">
+              <summary>Lihat Respons HTTP 409 Conflict Asli</summary>
+              <pre id="b-response-pre" class="code-box">// Belum ada uji klaim Order B.</pre>
+            </details>
+          </article>
+        </section>
+
+        <!-- HISTORICAL VERIFIED PROOF PANEL -->
+        <section class="evidence-card" aria-labelledby="evidence-heading">
+          <header class="evidence-header">
+            <div class="evidence-title-block">
+              <span class="zone-badge zone-historical">
+                <span aria-hidden="true">◈</span>
+                <span>BUKTI HISTORIS TERVERIFIKASI (PRE-RECORDED)</span>
+              </span>
+              <h2 id="evidence-heading" class="evidence-title">
+                Manifest On-Chain Stellar Testnet Terverifikasi
+              </h2>
+            </div>
+            <span id="evidence-status-badge" class="status-badge state-loading">◌ [MEMUAT]</span>
+          </header>
+
+          <p class="evidence-note">
+            Data di bawah ini dimuat dari <code>evidence/manifest.json</code> (rekaman on-chain
+            sebelumnya yang dapat diaudit juri kapan saja, terpisah dari <strong>Uji Langsung Baru</strong>
+            di atas).
+          </p>
+
+          <div id="evidence-body" class="evidence-body" hidden>
+            <div class="evidence-metrics">
+              <div class="metric-tile">
+                <span class="metric-label">Jaringan &amp; Nominal</span>
+                <span id="ev-network-amount" class="metric-value mono">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Settled Ledger</span>
+                <span id="ev-ledger" class="metric-value mono">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Durasi Pemulihan RPC</span>
+                <span id="ev-elapsed" class="metric-value mono">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Kandidat / Event Dipindai</span>
+                <span id="ev-scan-stats" class="metric-value mono">—</span>
+              </div>
+            </div>
+
+            <div class="evidence-tx-row">
+              <div class="evidence-tx-info">
+                <span class="metric-label">Transaksi On-Chain Order A (txHash)</span>
+                <span id="ev-tx-hash" class="mono hash">—</span>
+              </div>
+              <div class="explorer-row">
+                <a
+                  id="ev-link-expert"
+                  class="explorer-link"
+                  href="#"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>Stellar Expert Testnet</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+                <a
+                  id="ev-link-lab"
+                  class="explorer-link"
+                  href="#"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>Stellar Lab</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              </div>
+            </div>
+
+            <div class="evidence-ab-summary">
+              <div class="ev-box ev-box-ok">
+                <div class="ev-box-head">
+                  <span class="status-badge state-paid">✓ [TERKONFIRMASI · PAID]</span>
+                  <strong>Order A Pulih Tepat</strong>
+                </div>
+                <p id="ev-order-a-summary" class="ev-box-text"></p>
+                <div class="ev-mini-meta mono" id="ev-order-a-meta"></div>
+              </div>
+
+              <div class="ev-box ev-box-locked">
+                <div class="ev-box-head">
+                  <span class="status-badge state-locked">🔒 [TERKUNCI · 409]</span>
+                  <strong>Kontrol Negatif B Ditolak</strong>
+                </div>
+                <p id="ev-order-b-summary" class="ev-box-text"></p>
+                <div class="ev-mini-meta mono" id="ev-order-b-meta"></div>
+              </div>
+            </div>
+
+            <div id="ev-regression-panel" class="regression-strip" hidden>
+              <div class="regression-head">
+                <span class="zone-badge zone-live">✓ REGRESI 20× TERVERIFIKASI</span>
+                <span id="ev-regression-caption" class="regression-caption"></span>
+              </div>
+              <div id="ev-regression-grid" class="evidence-metrics"></div>
+            </div>
+          </div>
+
+          <div id="evidence-empty" class="evidence-empty" hidden>
+            <p id="evidence-empty-text">
+              File <code>evidence/manifest.json</code> belum tersedia di server ini.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>Encore402 · x402 v2 Exact · Stellar Testnet USDC SAC</span>
+        <span>Zero double-charge · Enkripsi AEAD XChaCha20-Poly1305 · Bukti Kepemilikan Ed25519</span>
+      </footer>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -7,6 +7,8 @@ WORKDIR /workspace
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY db ./db
+COPY apps ./apps
+COPY evidence ./evidence
 
 RUN cargo build --release --locked --bins
 
@@ -20,7 +22,9 @@ RUN apt-get update \
 COPY --from=builder /workspace/target/release/encore-proxy /usr/local/bin/encore-proxy
 COPY --from=builder /workspace/target/release/encore-seller /usr/local/bin/encore-seller
 COPY --from=builder /workspace/target/release/encore-worker /usr/local/bin/encore-worker
+COPY --from=builder /workspace/target/release/encore-buyer /usr/local/bin/encore-buyer
 COPY --from=builder /workspace/target/release/encore_verify /usr/local/bin/encore_verify
+COPY --from=builder --chown=encore:encore /workspace/evidence /home/encore/evidence
 
 USER encore
 WORKDIR /home/encore

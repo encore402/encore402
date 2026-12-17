@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="orbitGrad" x1="80" y1="420" x2="430" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FACC15" />
+      <stop offset="52%" stop-color="#4ADE80" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="316" y1="70" x2="365" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+  </defs>
+  <!-- Orbital replay arc (clockwise from -16 deg to -64 deg) -->
+  <path
+    d="M 425.2 207.5 A 176 176 0 1 1 333.1 97.8"
+    stroke="url(#orbitGrad)"
+    stroke-width="22"
+    stroke-linecap="butt"
+    fill="none"
+  />
+  <!-- Clockwise arrowhead -->
+  <polygon points="338.6,70.5 366.0,115.0 316.6,119.9" fill="url(#arrowGrad)" />
+  <!-- Four-point Stellar spark at upper-right orbit apex -->
+  <path
+    d="M 400 123 L 408 147 L 432 155 L 408 163 L 400 187 L 392 163 L 368 155 L 392 147 Z"
+    fill="#FACC15"
+  />
+  <!-- Architectural "E" receipt / payload bars -->
+  <rect x="172" y="172" width="168" height="32" rx="3" fill="#FFFFFF" />
+  <rect x="172" y="240" width="132" height="32" rx="3" fill="#FFFFFF" />
+  <rect x="172" y="308" width="168" height="32" rx="3" fill="#FFFFFF" />
+</svg>

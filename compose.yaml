@@ -56,6 +56,8 @@ services:
       PAYLOAD_RETENTION_SECONDS: ${PAYLOAD_RETENTION_SECONDS:-600}
       PRICE_STROOPS: ${PRICE_STROOPS:-100000}
       ENCORE_ALLOW_DEMO_FAULT_HEADER: ${ENCORE_ALLOW_DEMO_FAULT_HEADER:-true}
+      DEMO_BUYER_URL: ${DEMO_BUYER_URL:-http://buyer:4022}
+      EVIDENCE_DIR: ${EVIDENCE_DIR:-/home/encore/evidence}
       RUST_LOG: ${RUST_LOG:-info}
 
   worker:
@@ -71,6 +73,24 @@ services:
       STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
       RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-2000}
       RECONCILE_MAX_PAGES: ${RECONCILE_MAX_PAGES:-10}
+      RUST_LOG: ${RUST_LOG:-info}
+
+  buyer:
+    build: .
+    image: encore402:local
+    entrypoint: ["encore-buyer"]
+    restart: unless-stopped
+    # Internal-only isolated demo signer (never published on public host interfaces).
+    expose:
+      - "4022"
+    depends_on:
+      seller:
+        condition: service_started
+    environment:
+      BUYER_BIND_ADDR: ${BUYER_BIND_ADDR:-0.0.0.0:4022}
+      SELLER_URL: http://seller:4020
+      STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      DEMO_BUYER_SECRET: ${DEMO_BUYER_SECRET:-}
       RUST_LOG: ${RUST_LOG:-info}
 
 volumes:
