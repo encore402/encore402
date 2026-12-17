@@ -5,9 +5,9 @@
 [![x402 Exact](https://img.shields.io/badge/x402-exact%20USDC%20SAC-2563EB)](https://developers.stellar.org/docs/build/agentic-payments/x402/quickstart-guide)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E)](LICENSE)
 
-### Sudah bayar. Jawaban hilang. Pulihkan, jangan bayar lagi.
+### Paid. Response lost. Recover the exact bytes — never pay twice.
 
-**Paid. Response lost. Recover the exact bytes, never pay twice.**
+**Recovery-first middleware for Stellar x402 v2 Exact paid APIs.**
 
 Encore402 is a deterministic recovery layer for **Stellar x402** paid HTTP APIs. When a paid request settles on Stellar Testnet via a facilitator (`Rail402 Testnet`), but the `/settle` response or HTTP reply drops in flight, Encore402 reconciles the settlement directly from **public Stellar RPC** (`getEvents` + `getTransaction`) using the cryptographic **Soroban authorization entry fingerprint** — with zero `txHash` hints and zero private facilitator status APIs — then lets the original payer prove Ed25519 key ownership and claim the exact AES-256-GCM escrowed response bytes without paying a second time.
 

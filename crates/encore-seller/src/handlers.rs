@@ -36,7 +36,7 @@ const ENCORE_DIGEST_HEADER: &str = "x-encore-digest";
 const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
 
 const RECOVERY_CHALLENGE_TTL_SECONDS: i64 = 120;
-const UNKNOWN_DO_NOT_REPAY_MESSAGE: &str = "Belum diketahui — jangan bayar lagi";
+const UNKNOWN_DO_NOT_REPAY_MESSAGE: &str = "Settlement status unknown — do not pay again";
 const MAX_DEMO_PROXY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const DEMO_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const DEMO_RUN_TIMEOUT: Duration = Duration::from_secs(90);

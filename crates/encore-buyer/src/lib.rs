@@ -1083,7 +1083,7 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
                     "status": "unknown_do_not_repay",
                     "payment_id": order_a_id,
                     "error": "order_a_transport_error",
-                    "message": "Belum diketahui — jangan bayar lagi. Koneksi ke seller terputus saat /settle; cek status receipt untuk pemulihan."
+                    "message": "Settlement status unknown — do not pay again. Connection to seller dropped during /settle; poll the receipt to recover."
                 }),
             )
         }

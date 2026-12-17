@@ -6,21 +6,21 @@
   const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
 
   const STATE_BADGES = {
-    idle: { text: "○ [AWAL]", cls: "state-idle" },
-    loading: { text: "◌ [MEMUAT]", cls: "state-loading" },
-    pending: { text: "⏳ [TERTUNDA — JANGAN BAYAR LAGI]", cls: "state-pending" },
-    paid: { text: "✓ [TERKONFIRMASI · PAID]", cls: "state-paid" },
-    locked: { text: "🔒 [TERKUNCI · 409]", cls: "state-locked" },
-    error: { text: "✕ [KESALAHAN]", cls: "state-error" },
+    idle: { text: "○ [READY]", cls: "state-idle" },
+    loading: { text: "◌ [LOADING]", cls: "state-loading" },
+    pending: { text: "⏳ [PENDING — DO NOT PAY AGAIN]", cls: "state-pending" },
+    paid: { text: "✓ [CONFIRMED · PAID]", cls: "state-paid" },
+    locked: { text: "🔒 [LOCKED · 409]", cls: "state-locked" },
+    error: { text: "✕ [ERROR]", cls: "state-error" },
   };
 
   const STEP_LABELS = {
-    pending: "○ Menunggu",
-    active: "◌ Berjalan",
-    warning: "⏳ 202 Putus",
-    done: "✓ Selesai",
-    skipped: "— Dilewati",
-    error: "✕ Gagal",
+    pending: "○ Waiting",
+    active: "◌ Running",
+    warning: "⏳ 202 Dropped",
+    done: "✓ Done",
+    skipped: "— Skipped",
+    error: "✕ Failed",
   };
 
   const appState = {
@@ -92,13 +92,13 @@
   function formatDuration(ms) {
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
     if (ms < 1000) return `${Math.round(ms)} ms`;
-    const sec = (ms / 1000).toFixed(2).replace(".", ",");
-    return `${Math.round(ms)} ms (${sec} dtk)`;
+    const sec = (ms / 1000).toFixed(2);
+    return `${Math.round(ms)} ms (${sec} s)`;
   }
 
   function formatShortDuration(ms) {
-    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "0,0 dtk";
-    return `${(ms / 1000).toFixed(1).replace(".", ",")} dtk`;
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "0.0 s";
+    return `${(ms / 1000).toFixed(1)} s`;
   }
 
   function shortAddress(addr) {
@@ -108,10 +108,10 @@
 
   function formatStroopsUsdc(stroops) {
     if (typeof stroops === "number" && Number.isFinite(stroops)) {
-      const usdc = (stroops / 10_000_000).toFixed(2).replace(".", ",");
-      return `${usdc} USDC (${stroops.toLocaleString("id-ID")} stroops)`;
+      const usdc = (stroops / 10_000_000).toFixed(2);
+      return `${usdc} USDC (${stroops.toLocaleString("en-US")} stroops)`;
     }
-    return "0,01 USDC (100.000 stroops)";
+    return "0.01 USDC (100,000 stroops)";
   }
 
   function safeTxLinks(txHash) {
@@ -132,13 +132,13 @@
     const isFee = appState.endpoint === "/api/fee-stats";
     const isDrop = appState.mode === "drop_reply";
     if (isFee && isDrop) {
-      label.textContent = "Beli laporan biaya & putuskan balasan (0,01 USDC)";
+      label.textContent = "Buy Fee Report & Drop /settle Reply (0.01 USDC)";
     } else if (!isFee && isDrop) {
-      label.textContent = "Beli ledger head & putuskan balasan (0,01 USDC)";
+      label.textContent = "Buy Ledger Head & Drop /settle Reply (0.01 USDC)";
     } else if (isFee && !isDrop) {
-      label.textContent = "Beli laporan biaya — Normal 200 OK (0,01 USDC)";
+      label.textContent = "Buy Fee Report — Normal 200 OK (0.01 USDC)";
     } else {
-      label.textContent = "Beli ledger head — Normal 200 OK (0,01 USDC)";
+      label.textContent = "Buy Ledger Head — Normal 200 OK (0.01 USDC)";
     }
   }
 
@@ -152,7 +152,7 @@
       const elapsed = performance.now() - appState.startedAtMs;
       if (txt) txt.textContent = formatShortDuration(elapsed);
       if (!appState.recoveryA && el("a-elapsed")) {
-        el("a-elapsed").textContent = `${formatShortDuration(elapsed)} (memindai RPC...)`;
+        el("a-elapsed").textContent = `${formatShortDuration(elapsed)} (scanning RPC...)`;
       }
     }, 100);
   }
@@ -310,7 +310,7 @@
 
     pill.className = "pill pill-wallet state-loading";
     sym.textContent = "◌";
-    txt.textContent = "[MEMUAT] Memeriksa dompet uji...";
+    txt.textContent = "[LOADING] Checking demo wallet...";
 
     try {
       const res = await fetchJson("/api/demo/status");
@@ -328,14 +328,14 @@
           res.json.balance_usdc ??
           res.json.usdc ??
           null;
-        const parts = ["[DOMPET SIAP]"];
+        const parts = ["[WALLET READY]"];
         if (addr) parts.push(shortAddress(String(addr)));
         if (usdc !== null && usdc !== undefined && usdc !== "") {
           parts.push(`${usdc} USDC`);
         } else if (res.json.funded === true) {
           parts.push("Testnet Funded");
         } else if (res.json.funded === false) {
-          parts.push("Auto-fund aktif");
+          parts.push("Auto-fund enabled");
         }
         pill.className = "pill pill-wallet state-paid";
         sym.textContent = "✓";
@@ -343,16 +343,16 @@
       } else if (res.status === 503) {
         pill.className = "pill pill-wallet state-pending";
         sym.textContent = "⏳";
-        txt.textContent = "[OFFLINE] DEMO_BUYER_URL belum diatur";
+        txt.textContent = "[OFFLINE] DEMO_BUYER_URL not configured";
       } else {
         pill.className = "pill pill-wallet state-error";
         sym.textContent = "✕";
-        txt.textContent = `[KESALAHAN] Buyer HTTP ${res.status}`;
+        txt.textContent = `[ERROR] Buyer HTTP ${res.status}`;
       }
     } catch {
       pill.className = "pill pill-wallet state-error";
       sym.textContent = "✕";
-      txt.textContent = "[KESALAHAN] Gagal menghubungi seller";
+      txt.textContent = "[ERROR] Unable to reach seller";
     }
   }
 
@@ -366,14 +366,14 @@
     try {
       const res = await fetchJson("/api/evidence/manifest");
       if (!res.ok || !res.json || !res.json.manifest) {
-        setStatusBadge(badge, "idle", "○ [TIDAK TERSEDIA]");
+        setStatusBadge(badge, "idle", "○ [UNAVAILABLE]");
         if (body) body.hidden = true;
         if (empty) empty.hidden = false;
         if (emptyText) {
           emptyText.textContent =
             res.status === 404
-              ? "File evidence/manifest.json belum tersedia di direktori bukti server ini."
-              : `Gagal memuat manifest bukti historis (HTTP ${res.status}).`;
+              ? "evidence/manifest.json is not present in this server's evidence directory."
+              : `Failed to load historical proof manifest (HTTP ${res.status}).`;
         }
         return;
       }
@@ -381,7 +381,7 @@
       const manifest = res.json.manifest;
       const regSummary = res.json.regression_summary;
 
-      setStatusBadge(badge, "paid", "✓ [TERVERIFIKASI · ON-CHAIN]");
+      setStatusBadge(badge, "paid", "✓ [VERIFIED · ON-CHAIN]");
       if (empty) empty.hidden = true;
       if (body) body.hidden = false;
 
@@ -398,7 +398,7 @@
       const eventsSeen = manifest.order_a_reconcile?.events_seen ?? "—";
       const candTxs = manifest.order_a_reconcile?.unique_candidate_txs ?? "—";
       const pages = manifest.order_a_reconcile?.pages_fetched ?? "—";
-      el("ev-scan-stats").textContent = `${candTxs} tx / ${eventsSeen} event (${pages} hal)`;
+      el("ev-scan-stats").textContent = `${candTxs} tx / ${eventsSeen} events (${pages} pg)`;
 
       const txHash = outcomeA.tx_hash || "";
       el("ev-tx-hash").textContent = txHash || "—";
@@ -421,7 +421,7 @@
       const recB = manifest.order_b_negative_control_reconcile || {};
 
       el("ev-order-a-summary").textContent =
-        `Status: ${outcomeA.status || "matched"} · exact_auth_xdr_match=${String(Boolean(outcomeA.exact_auth_xdr_match))} · fee_bump=${String(Boolean(outcomeA.is_fee_bump))}. Pemulihan menemukan transaksi asli tanpa txHash dari /settle.`;
+        `Status: ${outcomeA.status || "matched"} · exact_auth_xdr_match=${String(Boolean(outcomeA.exact_auth_xdr_match))} · fee_bump=${String(Boolean(outcomeA.is_fee_bump))}. Pure public-RPC recovery located the settlement without any /settle txHash.`;
       el("ev-order-a-meta").textContent =
         `nonce=${expA.nonce ?? "—"} · sha256=${manifest.fee_stats_payload_sha256 || "—"}`;
 
@@ -429,19 +429,19 @@
       const matchingTxReject = checksB.find((c) => c && c.tx_hash === txHash);
       const rejectReason =
         matchingTxReject?.reason ||
-        `Outcome: ${recB.outcome?.status || "not_found"} (nonce berbeda, tidak dikreditkan)`;
+        `Outcome: ${recB.outcome?.status || "not_found"} (distinct nonce, never credited)`;
 
       el("ev-order-b-summary").textContent = `Outcome: ${recB.outcome?.status || "not_found"} — ${rejectReason}`;
       el("ev-order-b-meta").textContent =
-        `nonce=${expB.nonce ?? "—"} (berbeda dari A) · auth_fp=${expB.auth_entry_fingerprint || "—"}`;
+        `nonce=${expB.nonce ?? "—"} (differs from A) · auth_fp=${expB.auth_entry_fingerprint || "—"}`;
 
       renderRegressionSummary(regSummary);
     } catch {
-      setStatusBadge(badge, "error", "✕ [KESALAHAN]");
+      setStatusBadge(badge, "error", "✕ [ERROR]");
       if (body) body.hidden = true;
       if (empty) empty.hidden = false;
       if (emptyText) {
-        emptyText.textContent = "Terjadi kesalahan jaringan saat membaca /api/evidence/manifest.";
+        emptyText.textContent = "Network error while reading /api/evidence/manifest.";
       }
     }
   }
@@ -465,7 +465,7 @@
     );
 
     if (caption) {
-      caption.textContent = "Ringkasan uji regresi otomatis dari evidence/regression_20x.json";
+      caption.textContent = "Live Testnet regression metrics from evidence/regression_20x.json";
     }
 
     for (const [key, val] of entries.slice(0, 8)) {
@@ -498,16 +498,16 @@
     appState.recoveredAtIso = null;
 
     setStatusBadge(el("order-a-badge"), "loading");
-    setVerifyPill(el("order-a-digest-badge"), "loading", "◌ MEMPROSES...");
+    setVerifyPill(el("order-a-digest-badge"), "loading", "◌ PROCESSING...");
     el("order-a-digest-note").textContent =
-      "Mengirim pembayaran x402 v2 Exact ke seller & menunggu respons awal...";
+      "Submitting signed x402 v2 Exact transfer authorization to seller...";
     el("a-payment-id").textContent = "—";
-    el("a-amount").textContent = "0,01 USDC (100.000 stroops)";
+    el("a-amount").textContent = "0.01 USDC (100,000 stroops)";
     el("a-nonce").textContent = "—";
     el("a-digest-before").textContent = "—";
     el("a-digest-after").textContent = "—";
     el("a-counts").textContent = "compute: — · recovery: —";
-    el("a-elapsed").textContent = "0,0 dtk";
+    el("a-elapsed").textContent = "0.0 s";
     el("a-tx-hash").textContent = "—";
     el("a-ledger").textContent = "—";
     el("a-http-status").textContent = "—";
@@ -515,20 +515,20 @@
     el("btn-reclaim-a").disabled = true;
     el("btn-copy-proof").disabled = true;
     el("a-reclaim-feedback").hidden = true;
-    el("a-payload-pre").textContent = "// Menunggu pemulihan payload Order A...";
+    el("a-payload-pre").textContent = "// Waiting for Order A payload recovery...";
     el("a-payload-details").open = false;
 
     setStatusBadge(el("order-b-badge"), "loading");
     el("b-payment-id").textContent = "—";
-    el("b-amount").textContent = "0,01 USDC (100.000 stroops)";
+    el("b-amount").textContent = "0.01 USDC (100,000 stroops)";
     el("b-nonce").textContent = "—";
     el("b-nonce-diff-tag").hidden = true;
     el("b-fingerprint").textContent = "—";
-    el("b-tx-hash").textContent = "null (tidak pernah dipalsukan)";
+    el("b-tx-hash").textContent = "null (never forged)";
     el("b-receipt-status").textContent = "—";
     el("b-claim-status").textContent = "—";
     el("btn-test-b").disabled = true;
-    el("b-response-pre").textContent = "// Menunggu Order B terkunci...";
+    el("b-response-pre").textContent = "// Waiting for Order B lock verification...";
     el("b-response-details").open = false;
   }
 
@@ -552,7 +552,7 @@
     el("a-amount").textContent = formatStroopsUsdc(Number(amountStroops));
     el("a-nonce").textContent = String(nonce);
     el("a-digest-before").textContent = String(digestBefore);
-    el("a-digest-after").textContent = digestAfter ? String(digestAfter) : "— (belum pulih)";
+    el("a-digest-after").textContent = digestAfter ? String(digestAfter) : "— (not recovered yet)";
     el("a-counts").textContent = `compute: ${computeCount} · recovery: ${recoveryCount}`;
 
     if (appState.recoveryElapsedMs !== null) {
@@ -562,7 +562,7 @@
     if (txHash) {
       el("a-tx-hash").textContent = String(txHash);
     } else if (a.http_status === 202 || status === "unknown_do_not_repay") {
-      el("a-tx-hash").textContent = "— (belum diterima · balasan /settle putus, 0 txHash)";
+      el("a-tx-hash").textContent = "— (not received · /settle reply dropped, 0 txHash)";
     } else {
       el("a-tx-hash").textContent = "—";
     }
@@ -571,10 +571,10 @@
 
     const initialHttp = a.http_status ? `HTTP ${a.http_status}` : "—";
     const latestHttp = cov
-      ? `Klaim HTTP ${cov.http_status}`
+      ? `Claim HTTP ${cov.http_status}`
       : status === "paid"
         ? "Receipt PAID"
-        : "Menunggu RPC";
+        : "Scanning RPC";
     el("a-http-status").textContent = `${initialHttp} → ${latestHttp}`;
 
     // Badge + Digest Verification Callout
@@ -596,26 +596,26 @@
           el("order-a-digest-badge"),
           "paid",
           clientExact
-            ? "✓ DIGEST COCOK (BYTE IDENTIK · KLIEN & SERVER)"
-            : "✓ DIGEST COCOK (BYTE IDENTIK)",
+            ? "✓ DIGEST MATCH (IDENTICAL BYTES · CLIENT & SERVER)"
+            : "✓ DIGEST MATCH (IDENTICAL BYTES)",
         );
         el("order-a-digest-note").textContent =
-          "Digest SHA-256 sebelum putus (202) persis sama dengan ciphertext yang didekripsi ulang — nol komputasi ulang, nol tagihan ganda.";
+          "SHA-256 digest locked before drop (202) matches the decrypted bytes exactly — zero recomputation, zero double charge.";
       } else {
-        setVerifyPill(el("order-a-digest-badge"), "error", "✕ DIGEST TIDAK COCOK");
+        setVerifyPill(el("order-a-digest-badge"), "error", "✕ DIGEST MISMATCH");
         el("order-a-digest-note").textContent =
-          "Peringatan: SHA-256 sebelum dan sesudah pemulihan berbeda.";
+          "Warning: SHA-256 digest before and after recovery do not match.";
       }
     } else if (status === "unknown_do_not_repay" || status === "pending_settle" || a.http_status === 202) {
       setStatusBadge(el("order-a-badge"), "pending");
-      setVerifyPill(el("order-a-digest-badge"), "pending", "⏳ BELUM PULIH (TERTUNDA)");
+      setVerifyPill(el("order-a-digest-badge"), "pending", "⏳ PENDING RECOVERY");
       el("order-a-digest-note").textContent =
-        "Belum diketahui — jangan bayar lagi. Digest SHA-256 sudah dikunci, worker sedang memindai Stellar RPC tanpa txHash.";
+        "Settlement status unknown — do not pay again. SHA-256 digest is locked while the RPC worker scans Stellar Testnet without a txHash.";
     } else if (status === "expired" || status === "failed") {
       setStatusBadge(el("order-a-badge"), "error");
-      setVerifyPill(el("order-a-digest-badge"), "error", "✕ GAGAL / KEDALUWARSA");
+      setVerifyPill(el("order-a-digest-badge"), "error", "✕ FAILED / EXPIRED");
       el("order-a-digest-note").textContent =
-        rec.last_error || "Settlement tidak terkonfirmasi di jaringan sebelum kedaluwarsa.";
+        rec.last_error || "Settlement was not confirmed on ledger before authorization expiry.";
     }
 
     // Explorer links
@@ -665,9 +665,7 @@
     }
 
     el("b-fingerprint").textContent = String(fpB);
-    el("b-tx-hash").textContent = txHashB
-      ? String(txHashB)
-      : "null (tidak pernah dipalsukan)";
+    el("b-tx-hash").textContent = txHashB ? String(txHashB) : "null (never forged)";
     el("b-receipt-status").textContent = String(receiptStatus);
 
     el("btn-test-b").disabled = !paymentId || paymentId === "—";
@@ -675,9 +673,9 @@
     if (claim) {
       if (claim.http_status === 409) {
         setStatusBadge(el("order-b-badge"), "locked");
-        el("b-claim-status").textContent = "HTTP 409 Conflict — Terkunci (Sesuai Ekspektasi)";
+        el("b-claim-status").textContent = "HTTP 409 Conflict — Strictly Locked (Expected)";
         el("order-b-reason").textContent =
-          "Nominal & akun identik, tetapi nonce & sidik SorobanAuthorizationEntry berbeda — payload B tetap terkunci (HTTP 409 Conflict).";
+          "Identical payer, recipient, and 0.01 USDC amount — but distinct nonce & SorobanAuthorizationEntry fingerprint. Payload B remains strictly locked (HTTP 409 Conflict).";
       } else {
         setStatusBadge(el("order-b-badge"), "error", `✕ [HTTP ${claim.http_status}]`);
         el("b-claim-status").textContent = `HTTP ${claim.http_status}`;
@@ -692,7 +690,7 @@
       );
     } else if (paymentId !== "—") {
       setStatusBadge(el("order-b-badge"), "locked");
-      el("b-claim-status").textContent = "Siap diuji (menunggu verifikasi 409)";
+      el("b-claim-status").textContent = "Ready to verify (awaiting 409 check)";
     }
   }
 
@@ -736,7 +734,7 @@
           feedback.className = "inline-feedback";
           const cCount = norm.compute_count ?? appState.receiptA?.compute_count ?? 1;
           const rCount = norm.recovery_count ?? appState.receiptA?.recovery_count ?? 1;
-          feedback.textContent = `✓ Klaim ulang berhasil via challenge Ed25519 baru — recovery_count=${rCount}, compute_count tetap ${cCount}, 0 transaksi on-chain baru!`;
+          feedback.textContent = `✓ Re-claim succeeded via fresh single-use Ed25519 challenge — recovery_count=${rCount}, compute_count stays ${cCount}, 0 new on-chain transfers!`;
         }
         return true;
       }
@@ -744,14 +742,14 @@
       if (isManualReclaim && feedback) {
         feedback.hidden = false;
         feedback.className = "inline-feedback is-error";
-        feedback.textContent = `✕ Klaim ulang gagal (HTTP ${norm.http_status}): ${norm.message || "Coba lagi."}`;
+        feedback.textContent = `✕ Re-claim failed (HTTP ${norm.http_status}): ${norm.message || "Please retry."}`;
       }
       return false;
     } catch (err) {
       if (isManualReclaim && feedback) {
         feedback.hidden = false;
         feedback.className = "inline-feedback is-error";
-        feedback.textContent = `✕ Gagal menghubungi /api/demo/recover: ${err?.message || "kesalahan jaringan"}`;
+        feedback.textContent = `✕ Failed calling /api/demo/recover: ${err?.message || "network error"}`;
       }
       return false;
     } finally {
@@ -838,11 +836,11 @@
           const txt = el("live-elapsed-text");
           if (txt) txt.textContent = formatShortDuration(appState.recoveryElapsedMs);
 
-          setStepState(4, "done", "✓ Ditemukan");
-          setStepState(5, "active", "◌ Klaim A & Uji B");
+          setStepState(4, "done", "✓ Matched");
+          setStepState(5, "active", "◌ Claim A & Check B");
           setBanner(
             "loading",
-            "Transaksi ditemukan di Stellar RPC! Memulihkan payload terenkripsi Order A via challenge Ed25519 & memverifikasi Order B tetap terkunci (409)...",
+            "On-chain transfer verified via Stellar RPC! Recovering Order A encrypted bytes via Ed25519 challenge and confirming Order B stays locked (409)...",
           );
 
           const recoveredOk = await recoverOrderA(false);
@@ -851,22 +849,22 @@
           if (appState.runSeq !== myRunSeq) return;
 
           if (recoveredOk && bLockedOk) {
-            setStepState(5, "done", "✓ A Pulih · B 409");
+            setStepState(5, "done", "✓ A Paid · B 409");
             setBanner(
               "paid",
-              `Pemulihan tuntas dalam ${formatDuration(appState.recoveryElapsedMs)}! Order A pulih byte-identik tanpa bayar ulang; Order B tetap terkunci (HTTP 409).`,
+              `Recovered in ${formatDuration(appState.recoveryElapsedMs)}! Order A returned byte-identical response with zero second payment; Negative Control B stayed strictly locked (HTTP 409).`,
             );
           } else if (recoveredOk) {
-            setStepState(5, "done", "✓ Order A Pulih");
+            setStepState(5, "done", "✓ Order A Paid");
             setBanner(
               "paid",
-              `Order A pulih dalam ${formatDuration(appState.recoveryElapsedMs)}. Periksa hasil uji Kontrol Negatif B di panel kanan.`,
+              `Order A recovered in ${formatDuration(appState.recoveryElapsedMs)}. Check Negative Control B details on the right card.`,
             );
           } else {
-            setStepState(5, "error", "✕ Gagal Klaim");
+            setStepState(5, "error", "✕ Claim Failed");
             setBanner(
               "error",
-              "Order A sudah PAID di ledger, tetapi klaim pemulihan gagal. Coba klik Ulangi Klaim A.",
+              "Order A is marked PAID on-chain, but recovery claim failed. Try clicking Re-Claim Order A.",
             );
           }
 
@@ -877,10 +875,10 @@
         if (statusA === "expired" || statusA === "failed") {
           stopPolling();
           stopElapsedTimer();
-          setStepState(4, "error", "✕ Kedaluwarsa");
+          setStepState(4, "error", "✕ Expired");
           setBanner(
             "error",
-            `Order A berakhir dengan status ${statusA}: ${appState.receiptA?.last_error || "tidak ditemukan di ledger"}.`,
+            `Order A ended with status ${statusA}: ${appState.receiptA?.last_error || "not found on ledger"}.`,
           );
           finishRunUI();
           return;
@@ -892,10 +890,10 @@
       if (elapsedMs >= POLL_TIMEOUT_MS) {
         stopPolling();
         stopElapsedTimer();
-        setStepState(4, "error", "✕ Timeout 45d");
+        setStepState(4, "error", "✕ 45s Timeout");
         setBanner(
           "error",
-          "Batas waktu polling 45 detik tercapai. Pastikan encore-worker berjalan dan Stellar Testnet RPC dapat dijangkau.",
+          "45-second polling timeout reached. Ensure encore-worker is running and Stellar Testnet RPC is reachable.",
         );
         finishRunUI();
         return;
@@ -933,16 +931,16 @@
     const lbl = el("primary-btn-label");
     if (btn) btn.disabled = true;
     if (icon) icon.textContent = "◌";
-    if (lbl) lbl.textContent = "Menjalankan pembayaran x402 di Stellar Testnet...";
+    if (lbl) lbl.textContent = "Running live x402 payment on Stellar Testnet...";
 
     resetPipeline();
     resetOrderCardsForNewRun();
     startElapsedTimer();
 
-    setStepState(1, "active", "◌ Negosiasi 402");
+    setStepState(1, "active", "◌ 402 Offer");
     setBanner(
       "loading",
-      `Meminta ${appState.endpoint} (mode: ${appState.mode}) — menandatangani otorisasi Soroban USDC 0,01 & mengunci Order A + Kontrol Negatif B...`,
+      `Requesting ${appState.endpoint} (mode: ${appState.mode}) — signing 0.01 USDC Soroban auth and locking Order A + Negative Control B...`,
     );
 
     try {
@@ -962,12 +960,12 @@
         const errMsg =
           res.json?.message ||
           (res.status === 503
-            ? "DEMO_BUYER_URL belum dikonfigurasi pada encore-seller."
-            : "Permintaan ke demo buyer gagal.");
-        setStepState(1, "error", "✕ Gagal");
+            ? "DEMO_BUYER_URL is not configured on encore-seller."
+            : "Request to isolated demo buyer failed.");
+        setStepState(1, "error", "✕ Failed");
         setStatusBadge(el("order-a-badge"), "error");
         setStatusBadge(el("order-b-badge"), "error");
-        setBanner("error", `Gagal memulai demo (${errCode}): ${errMsg}`);
+        setBanner("error", `Failed starting live demo (${errCode}): ${errMsg}`);
         finishRunUI();
         return;
       }
@@ -978,14 +976,14 @@
 
       if (!appState.orderA || !appState.orderA.payment_id) {
         stopElapsedTimer();
-        setStepState(1, "error", "✕ Respons Invalid");
-        setBanner("error", "Respons /api/demo/run tidak menyertakan order_a.payment_id.");
+        setStepState(1, "error", "✕ Invalid Reply");
+        setBanner("error", "/api/demo/run response did not include order_a.payment_id.");
         finishRunUI();
         return;
       }
 
       setStepState(1, "done", "✓ 402 Valid");
-      setStepState(2, "done", "✓ Terenkripsi");
+      setStepState(2, "done", "✓ Encrypted");
 
       // Normal 200 OK path
       if (appState.mode === "normal" && appState.orderA.http_status === 200) {
@@ -994,9 +992,9 @@
         const txt = el("live-elapsed-text");
         if (txt) txt.textContent = formatShortDuration(appState.recoveryElapsedMs);
 
-        setStepState(3, "skipped", "— 200 Langsung");
-        setStepState(4, "skipped", "— Tidak Perlu");
-        setStepState(5, "active", "◌ Verifikasi");
+        setStepState(3, "skipped", "— Direct 200");
+        setStepState(4, "skipped", "— Not Needed");
+        setStepState(5, "active", "◌ Verifying");
 
         if (appState.orderA.payload) {
           appState.clientSha256A = await computeClientSha256Hex(appState.orderA.payload, null);
@@ -1029,7 +1027,7 @@
         setStepState(5, "done", "✓ 200 OK");
         setBanner(
           "paid",
-          `Mode Normal selesai (HTTP 200 OK dalam ${formatDuration(appState.recoveryElapsedMs)}). Anda tetap dapat menguji Ulangi Klaim A (0 transaksi baru) dan Kontrol Negatif B.`,
+          `Normal mode succeeded (HTTP 200 OK in ${formatDuration(appState.recoveryElapsedMs)}). You can still test Re-Claim Order A (0 new transfers) and Negative Control B.`,
         );
         finishRunUI();
         return;
@@ -1050,21 +1048,21 @@
         const reason =
           appState.orderA?.raw?.message ||
           appState.orderA?.raw?.error ||
-          `Respons Order A tidak terduga (HTTP ${statusA || "?"})`;
-        setBanner("error", `Gagal memproses Order A: ${reason}`);
+          `Unexpected Order A response (HTTP ${statusA || "?"})`;
+        setBanner("error", `Failed processing Order A: ${reason}`);
         finishRunUI();
         return;
       }
 
-      setStepState(3, "warning", statusA === 202 ? "⏳ 202 Putus" : "⏳ Putus (502)");
-      setStepState(4, "active", "◌ Scan RPC");
+      setStepState(3, "warning", statusA === 202 ? "⏳ 202 Dropped" : "⏳ Dropped (502)");
+      setStepState(4, "active", "◌ Scanning RPC");
 
       renderOrderA();
       renderOrderB();
 
       setBanner(
         "pending",
-        "Belum diketahui — jangan bayar lagi. Balasan /settle diputus (0 txHash). Memindai Stellar Testnet RPC via sidik XDR SorobanAuthorizationEntry + nonce...",
+        "Settlement status unknown — do not pay again. /settle reply dropped (0 txHash). Scanning public Stellar Testnet RPC via SorobanAuthorizationEntry XDR fingerprint + nonce...",
       );
 
       await pollUntilSettled(myRunSeq);
@@ -1075,7 +1073,7 @@
       setStatusBadge(el("order-a-badge"), "error");
       setBanner(
         "error",
-        `Kesalahan jaringan saat menjalankan demo: ${err?.message || "tidak dapat terhubung"}`,
+        `Network error while running live demo: ${err?.message || "unable to connect"}`,
       );
       finishRunUI();
     }
@@ -1166,9 +1164,9 @@
     }
 
     if (label) {
-      label.textContent = copied ? "✓ Bukti JSON Tersalin!" : "Gagal Menyalin";
+      label.textContent = copied ? "✓ Proof JSON Copied!" : "Copy Failed";
       window.setTimeout(() => {
-        label.textContent = "Salin Bukti (JSON)";
+        label.textContent = "Copy Proof (JSON)";
       }, 2200);
     }
   }
@@ -1177,7 +1175,7 @@
   function bindEvents() {
     document.querySelectorAll("[data-endpoint]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (appState.isRunning) return;
+        if (appState.running) return;
         const val = btn.getAttribute("data-endpoint");
         if (!val) return;
         appState.endpoint = val;
@@ -1192,7 +1190,7 @@
 
     document.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (appState.isRunning) return;
+        if (appState.running) return;
         const val = btn.getAttribute("data-mode");
         if (!val) return;
         appState.mode = val;

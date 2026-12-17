@@ -638,6 +638,8 @@ code {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-a {
@@ -737,7 +739,8 @@ code {
   margin: 0;
   font-size: 0.82rem;
   color: var(--text-primary);
-  word-break: break-all;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .mono {
@@ -748,6 +751,8 @@ code {
 .hash {
   font-size: 0.77rem;
   color: #e2e8f0;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .highlight-cyan {
@@ -1133,23 +1138,24 @@ code {
   }
 
   .pipeline-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .ab-grid,
   .evidence-ab-summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .kv-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .evidence-metrics {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .card-actions button {
     width: 100%;
+    white-space: normal;
   }
 }
