@@ -31,11 +31,21 @@ jobs:
       - name: Run Veriforge Review
         env:
           VERIFORGE_BASE_URL: https://veriforge.sieralabs.com
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE_REF="origin/${{ github.base_ref }}"
-            ARGS=(--base "$BASE_REF" --fail-on high --json)
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE_REF" ]; then
+              echo "::error::Missing PR base ref for Veriforge review."
+              exit 1
+            fi
+            ARGS=(--base "origin/${PR_BASE_REF}" --fail-on high --json)
           else
+            if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              echo "Skipping Veriforge dispatch review on single-commit repository." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             ARGS=(--committed HEAD~1 --fail-on high --json)
           fi
 
@@ -48,15 +58,18 @@ jobs:
           if [ -s /tmp/veriforge-report.json ]; then
             node -e '
               const fs = require("fs");
+              const clean = (v) => String(v ?? "").replace(/[`\r\n<>]/g, " ").trim().slice(0, 240);
               try {
-                const r = JSON.parse(fs.readFileSync("/tmp/veriforge-report.json", "utf8"));
-                const findings = r.findings || [];
+                const raw = fs.readFileSync("/tmp/veriforge-report.json", "utf8").replace(/^\uFEFF/, "");
+                const r = JSON.parse(raw);
+                const findings = Array.isArray(r.findings) ? r.findings : [];
                 const cov = r.coverage || {};
-                console.log(`- **Status:** ${r.status || "unknown"} (model: ${r.model_status || "unknown"})`);
+                console.log(`- **Status:** ${clean(r.status || "unknown")} (model: ${clean(r.model_status || "unknown")})`);
                 console.log(`- **Files reviewed:** ${cov.files_reviewed ?? "?"}/${cov.files_total ?? "?"} | **Citations verified:** ${cov.citations_verified ?? 0}`);
                 console.log(`- **Findings:** ${findings.length}`);
                 for (const f of findings.slice(0, 15)) {
-                  console.log(`  - **[${f.severity || "info"}]** \`${f.file || ""}${f.line ? ":" + f.line : ""}\` — ${f.title || f.message || ""}`);
+                  const loc = clean(f.file || "") + (f.line ? ":" + Number(f.line) : "");
+                  console.log(`  - **[${clean(f.severity || "info")}]** \`${loc}\` — ${clean(f.title || f.message || "")}`);
                 }
               } catch (e) {
                 console.log("Raw output captured in artifact.");

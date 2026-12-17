@@ -9,21 +9,29 @@ description = "Detected a Stellar StrKey secret seed (S...)"
 regex = '''\bS[A-Z2-7]{55}\b'''
 keywords = ["S"]
 tags = ["key", "stellar", "secret"]
+  [[rules.allowlists]]
+  description = "Allow only the explicit all-A dummy Stellar seed placeholder"
+  regexes = [
+    '''\bS[A]{55}\b''',
+  ]
 
 [[rules]]
 id = "encore402-encryption-key-assignment"
 description = "Detected hardcoded Encore402 encryption key"
 regex = '''(?i)(ENCORE_ENCRYPTION_KEY|RECEIPT_ENCRYPTION_KEY)\s*[:=]\s*['"]?[A-Za-z0-9+/=_-]{32,}['"]?'''
 tags = ["secret", "encryption"]
+  [[rules.allowlists]]
+  description = "Allow explicit placeholder tokens inside .env.example only"
+  condition = "AND"
+  paths = [
+    '''^\.env\.example$''',
+  ]
+  regexes = [
+    '''(?i)(ENCORE_ENCRYPTION_KEY|RECEIPT_ENCRYPTION_KEY)\s*[:=]\s*['"]?(REPLACE_WITH_[A-Z0-9_]+|YOUR_[A-Z0-9_]+_HERE)['"]?''',
+  ]
 
 [allowlist]
-description = "Ignore example placeholders and lockfiles"
+description = "Ignore npm lockfile hashes only"
 paths = [
-  '''^\.env\.example$''',
   '''^package-lock\.json$''',
-]
-regexes = [
-  '''S[A]{55}''',
-  '''REPLACE_WITH_.*''',
-  '''YOUR_.*_HERE''',
 ]
