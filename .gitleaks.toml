@@ -40,6 +40,7 @@ paths = [
 [[allowlists]]
 description = "Allow public 64-char SHA-256 hex digest fields in evidence/manifest.json (Stellar S-keys remain scanned)"
 condition = "AND"
+regexTarget = "line"
 paths = [
   '''^evidence/manifest\.json$''',
 ]
