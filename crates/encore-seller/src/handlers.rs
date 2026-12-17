@@ -1,10 +1,11 @@
 use std::future::Future;
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_TYPE, HeaderName};
-use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -22,7 +23,6 @@ use encore_stellar::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{error, info, warn};
-use uuid::Uuid;
 
 use crate::SellerState;
 
@@ -112,9 +112,14 @@ pub async fn healthz() -> impl IntoResponse {
 
 pub async fn get_fee_stats(
     State(state): State<SellerState>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
+    if method != Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
     let spec = PaidEndpointSpec {
         path: "/api/fee-stats",
         description: "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
@@ -137,9 +142,14 @@ pub async fn get_fee_stats(
 
 pub async fn get_ledger_head(
     State(state): State<SellerState>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response<Body> {
+    if method != Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
     let spec = PaidEndpointSpec {
         path: "/api/ledger-head",
         description: "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
@@ -468,12 +478,16 @@ where
         payment_requirements: requirements.clone(),
     };
 
-    let drop_header_val = headers
-        .get(HeaderName::from_static(DROP_SETTLE_REPLY_HEADER))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned);
+    let drop_header_val = if state.config.allow_demo_fault_header {
+        headers
+            .get(HeaderName::from_static(DROP_SETTLE_REPLY_HEADER))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
 
     let settle_url = format!("{}/settle", state.config.facilitator_url);
     let mut req_builder = state.http.post(&settle_url).json(&settle_req);
@@ -503,10 +517,19 @@ where
                     .await;
                 };
 
-                // Best-effort lookup of settled ledger from RPC; falls back to start_ledger.
-                let settled_ledger = match state.rpc.get_transaction(tx_hash).await {
-                    Ok(tx_info) => tx_info.ledger.map(i64::from).unwrap_or(start_ledger),
-                    Err(_) => start_ledger,
+                // Confirm exact settled ledger from Stellar RPC (never fabricate start_ledger).
+                let settled_ledger = fetch_confirmed_ledger(&state.rpc, tx_hash).await;
+                let Some(settled_ledger) = settled_ledger else {
+                    warn!(
+                        payment_id = %payment_id,
+                        "RPC has not indexed confirmed ledger yet; deferring to reconciler"
+                    );
+                    return transition_unknown_and_respond(
+                        &state,
+                        &created_receipt,
+                        "settlement reported by facilitator; awaiting RPC ledger confirmation",
+                    )
+                    .await;
                 };
 
                 match state
@@ -580,14 +603,11 @@ where
                 warn!(
                     payment_id = %payment_id,
                     reason = %reason,
-                    "facilitator /settle returned success=false"
+                    "facilitator /settle returned success=false; transitioning to unknown_do_not_repay"
                 );
-                // Keep receipt tracked for reconciliation and never return plaintext bytes.
-                let _ = state
-                    .db
-                    .mark_unknown_do_not_repay(&payment_id, Some(&reason))
-                    .await;
-                payment_required_response(&resource, &requirements, Some(reason))
+                // Always return 202 Accepted (do-not-repay, digest-only) once /settle was invoked
+                // so clients never double-pay while the RPC reconciler verifies on-chain finality.
+                transition_unknown_and_respond(&state, &created_receipt, &reason).await
             }
             Err(err) => {
                 warn!(
@@ -631,7 +651,9 @@ pub async fn get_receipt(
 ) -> Response<Body> {
     match state.db.get_receipt(&payment_id).await {
         Ok(Some(rec)) => {
-            let payload_available = rec.payload_ciphertext.is_some() && rec.payload_nonce.is_some();
+            let payload_available = rec.payload_ciphertext.is_some()
+                && rec.payload_nonce.is_some()
+                && rec.payload_expires_at > Utc::now();
             let body = PublicReceiptResponse {
                 payment_id: rec.payment_id,
                 status: rec.status,
@@ -859,24 +881,15 @@ pub async fn claim_recovery(
             .into_response();
     }
 
-    // 5. Check encrypted payload is still retained (return 410 Gone with receipt proof if purged).
+    // 5. Check encrypted payload is still retained and unexpired (return 410 Gone with receipt proof if expired/purged).
+    let is_expired = receipt.payload_expires_at <= Utc::now();
     let (Some(ciphertext), Some(nonce)) = (&receipt.payload_ciphertext, &receipt.payload_nonce)
     else {
-        return (
-            StatusCode::GONE,
-            Json(json!({
-                "error": "payload_purged_after_retention",
-                "message": "Encrypted payload was purged after the retention window; settlement proof remains valid without re-charging.",
-                "payment_id": receipt.payment_id,
-                "status": receipt.status,
-                "payload_sha256": receipt.payload_sha256,
-                "settled_tx_hash": receipt.settled_tx_hash,
-                "settled_ledger": receipt.settled_ledger,
-                "payload_expires_at": receipt.payload_expires_at
-            })),
-        )
-            .into_response();
+        return payload_purged_response(&receipt);
     };
+    if is_expired {
+        return payload_purged_response(&receipt);
+    }
 
     // 6. Decrypt payload, verify SHA-256 digest, increment recovery_count, and return 200 OK.
     let plaintext = match state.cipher.decrypt(ciphertext, nonce, &receipt.payment_id) {
@@ -938,22 +951,52 @@ pub async fn claim_recovery(
 
 fn extract_payment_id(headers: &HeaderMap) -> Result<String, &'static str> {
     let header_name = HeaderName::from_static(PAYMENT_ID_HEADER);
-    match headers.get(&header_name) {
-        None => Ok(Uuid::new_v4().to_string()),
-        Some(raw) => {
-            let s = raw
-                .to_str()
-                .map_err(|_| "X-Payment-Id must be valid UTF-8")?
-                .trim();
-            if s.is_empty() {
-                return Ok(Uuid::new_v4().to_string());
-            }
-            if s.len() > 128 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
-                return Err("X-Payment-Id must be 1..=128 non-whitespace printable characters");
-            }
-            Ok(s.to_string())
+    let Some(raw) = headers.get(&header_name) else {
+        return Err("X-Payment-Id header is required for paid requests");
+    };
+    let s = raw
+        .to_str()
+        .map_err(|_| "X-Payment-Id must be valid UTF-8")?
+        .trim();
+    if s.is_empty() {
+        return Err("X-Payment-Id header must not be empty");
+    }
+    if s.len() > 128 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("X-Payment-Id must be 1..=128 non-whitespace printable characters");
+    }
+    Ok(s.to_string())
+}
+
+async fn fetch_confirmed_ledger(rpc: &StellarRpcClient, tx_hash: &str) -> Option<i64> {
+    for attempt in 0..2 {
+        if let Ok(tx_info) = rpc.get_transaction(tx_hash).await
+            && tx_info.status == "SUCCESS"
+            && let Some(ledger) = tx_info.ledger
+        {
+            return Some(i64::from(ledger));
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(400)).await;
         }
     }
+    None
+}
+
+fn payload_purged_response(receipt: &ReceiptRecord) -> Response<Body> {
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "error": "payload_purged_after_retention",
+            "message": "Encrypted payload was purged after the retention window; settlement proof remains valid without re-charging.",
+            "payment_id": receipt.payment_id,
+            "status": receipt.status,
+            "payload_sha256": receipt.payload_sha256,
+            "settled_tx_hash": receipt.settled_tx_hash,
+            "settled_ledger": receipt.settled_ledger,
+            "payload_expires_at": receipt.payload_expires_at
+        })),
+    )
+        .into_response()
 }
 
 fn decode_payment_signature(raw_b64: &str) -> Result<PaymentPayload, String> {
@@ -1111,4 +1154,29 @@ fn internal_error_response(message: &str) -> Response<Body> {
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_payment_id_requires_non_empty_header() {
+        let empty_headers = HeaderMap::new();
+        assert!(extract_payment_id(&empty_headers).is_err());
+
+        let mut blank = HeaderMap::new();
+        blank.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_static("   "),
+        );
+        assert!(extract_payment_id(&blank).is_err());
+
+        let mut valid = HeaderMap::new();
+        valid.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_static("order-a-001"),
+        );
+        assert_eq!(extract_payment_id(&valid).unwrap(), "order-a-001");
+    }
 }

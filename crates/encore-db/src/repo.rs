@@ -70,7 +70,8 @@ impl EncoreDb {
             });
         }
 
-        let payload_expires_at = Utc::now() + Duration::seconds(input.retention_seconds);
+        let clamped_retention = input.retention_seconds.clamp(-86_400, 31_536_000);
+        let payload_expires_at = Utc::now() + Duration::seconds(clamped_retention);
         let insert_sql = format!(
             "INSERT INTO receipts (
                 payment_id, payer_address, recipient_address, network, asset_contract,
@@ -257,7 +258,7 @@ impl EncoreDb {
             "SELECT {RECEIPT_COLUMNS}
             FROM receipts
             WHERE status IN ('pending_settle', 'unknown_do_not_repay')
-            ORDER BY created_at ASC
+            ORDER BY updated_at ASC, created_at ASC
             LIMIT $1"
         );
 
@@ -268,6 +269,19 @@ impl EncoreDb {
         Ok(rows)
     }
 
+    pub async fn touch_reconcile_attempt(&self, payment_id: &str) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE receipts
+            SET updated_at = NOW()
+            WHERE payment_id = $1
+              AND status IN ('pending_settle', 'unknown_do_not_repay')",
+        )
+        .bind(payment_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn create_recovery_challenge(
         &self,
         payment_id: &str,
@@ -276,7 +290,18 @@ impl EncoreDb {
         ttl_seconds: i64,
     ) -> Result<ChallengeRecord, DbError> {
         let challenge_nonce = Uuid::new_v4().to_string();
-        let expires_at = Utc::now() + Duration::seconds(ttl_seconds);
+        let clamped_ttl = ttl_seconds.clamp(1, 3_600);
+        let expires_at = Utc::now() + Duration::seconds(clamped_ttl);
+
+        // Bound active rows per receipt (prevents CWE-770 recovery_challenges table flooding).
+        sqlx::query(
+            "DELETE FROM recovery_challenges
+            WHERE payment_id = $1 AND (consumed_at IS NULL OR expires_at <= NOW())",
+        )
+        .bind(payment_id)
+        .execute(&self.pool)
+        .await?;
+
         let sql = format!(
             "INSERT INTO recovery_challenges (
                 challenge_nonce, payment_id, payer_address, domain, expires_at

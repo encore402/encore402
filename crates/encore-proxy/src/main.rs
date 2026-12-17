@@ -13,14 +13,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let cfg = ProxyConfig::from_env();
-    let state = ProxyState::new(&cfg.upstream_url, cfg.drop_settle_reply)?;
+    let state = ProxyState::with_demo_fault_header(
+        &cfg.upstream_url,
+        cfg.drop_settle_reply,
+        cfg.allow_demo_fault_header,
+    )?;
+    let upstream_host = state.upstream_host_for_log();
     let app = build_router(state);
 
     let listener = TcpListener::bind(&cfg.bind_addr).await?;
     info!(
         bind_addr = %cfg.bind_addr,
-        upstream_url = %cfg.upstream_url,
+        upstream_host = %upstream_host,
         drop_settle_reply = cfg.drop_settle_reply,
+        allow_demo_fault_header = cfg.allow_demo_fault_header,
         "encore-proxy listening"
     );
 
@@ -31,6 +37,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("encore-proxy shutting down");
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sigterm.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    info!("encore-proxy shutting down gracefully");
 }

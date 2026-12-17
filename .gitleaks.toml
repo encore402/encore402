@@ -39,4 +39,5 @@ paths = [
 ]
 regexes = [
   '''"(auth_entry_fingerprint|auth_intent_fingerprint|observed_auth_fingerprint|fee_stats_payload_sha256)"\s*:\s*"[0-9a-f]{64}"''',
+  '''^ENCORE_ENCRYPTION_KEY=REPLACE_WITH_[A-Z0-9_]+$''',
 ]

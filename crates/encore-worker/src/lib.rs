@@ -109,29 +109,39 @@ pub async fn reconcile_once(
                     ledger,
                     is_fee_bump,
                     exact_auth_xdr_match,
-                } => {
-                    let updated = db
-                        .mark_paid_atomic(
-                            &rec.payment_id,
-                            &rec.network,
-                            &tx_hash,
-                            i64::from(ledger),
-                            0,
-                        )
-                        .await?;
-                    tracing::info!(
-                        payment_id = %rec.payment_id,
-                        %tx_hash,
-                        ledger,
-                        is_fee_bump,
-                        exact_auth_xdr_match,
-                        updated,
-                        "reconciled pending payment on-chain"
-                    );
-                    if updated {
-                        stats.marked_paid += 1;
+                } => match db
+                    .mark_paid_atomic(
+                        &rec.payment_id,
+                        &rec.network,
+                        &tx_hash,
+                        i64::from(ledger),
+                        0,
+                    )
+                    .await
+                {
+                    Ok(updated) => {
+                        tracing::info!(
+                            payment_id = %rec.payment_id,
+                            %tx_hash,
+                            ledger,
+                            is_fee_bump,
+                            exact_auth_xdr_match,
+                            updated,
+                            "reconciled pending payment on-chain"
+                        );
+                        if updated {
+                            stats.marked_paid += 1;
+                        }
                     }
-                }
+                    Err(err) => {
+                        tracing::warn!(
+                            payment_id = %rec.payment_id,
+                            error = %err,
+                            "mark_paid_atomic failed for receipt; continuing batch"
+                        );
+                        stats.still_pending += 1;
+                    }
+                },
                 ReconcileOutcome::Ambiguous { tx_hashes } => {
                     let reason = format!("ambiguous matches: {}", tx_hashes.join(","));
                     tracing::warn!(
@@ -139,8 +149,17 @@ pub async fn reconcile_once(
                         %reason,
                         "escalating ambiguous on-chain match without unlocking"
                     );
-                    if db.mark_escalated(&rec.payment_id, &reason).await? {
-                        stats.escalated += 1;
+                    match db.mark_escalated(&rec.payment_id, &reason).await {
+                        Ok(true) => stats.escalated += 1,
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                payment_id = %rec.payment_id,
+                                error = %err,
+                                "mark_escalated failed for ambiguous receipt; continuing batch"
+                            );
+                            stats.still_pending += 1;
+                        }
                     }
                 }
                 ReconcileOutcome::NotFound => {
@@ -155,10 +174,20 @@ pub async fn reconcile_once(
                             signature_expiration_ledger = expectation.signature_expiration_ledger,
                             "{reason}"
                         );
-                        if db.mark_escalated(&rec.payment_id, reason).await? {
-                            stats.escalated += 1;
+                        match db.mark_escalated(&rec.payment_id, reason).await {
+                            Ok(true) => stats.escalated += 1,
+                            Ok(false) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    payment_id = %rec.payment_id,
+                                    error = %err,
+                                    "mark_escalated failed for expired receipt; continuing batch"
+                                );
+                                stats.still_pending += 1;
+                            }
                         }
                     } else {
+                        let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
                         stats.still_pending += 1;
                     }
                 }
@@ -168,6 +197,7 @@ pub async fn reconcile_once(
                         %reason,
                         "reconciliation incomplete; will retry next cycle"
                     );
+                    let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
                     stats.still_pending += 1;
                 }
             },
@@ -177,6 +207,7 @@ pub async fn reconcile_once(
                     error = %err,
                     "reconciliation RPC check failed for receipt; will retry next cycle"
                 );
+                let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
                 stats.still_pending += 1;
             }
         }

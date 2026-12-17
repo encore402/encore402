@@ -17,20 +17,20 @@ use tracing::{info, warn};
 pub const DEFAULT_PROXY_BIND_ADDR: &str = "0.0.0.0:4021";
 pub const DEFAULT_UPSTREAM_FACILITATOR_URL: &str = "https://testnet.rail402.dev";
 pub const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
+const MAX_UPSTREAM_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum ProxyError {
-    InvalidUpstreamUrl(String),
+    InvalidUpstreamUrl(&'static str),
     HttpClientBuild(reqwest::Error),
 }
 
 impl fmt::Display for ProxyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidUpstreamUrl(url) => write!(
-                f,
-                "invalid UPSTREAM_FACILITATOR_URL '{url}': must start with https://, http://localhost, or http://127.0.0.1"
-            ),
+            Self::InvalidUpstreamUrl(reason) => {
+                write!(f, "invalid UPSTREAM_FACILITATOR_URL: {reason}")
+            }
             Self::HttpClientBuild(err) => write!(f, "failed to build HTTP client: {err}"),
         }
     }
@@ -43,6 +43,7 @@ pub struct ProxyConfig {
     pub bind_addr: String,
     pub upstream_url: String,
     pub drop_settle_reply: bool,
+    pub allow_demo_fault_header: bool,
 }
 
 impl ProxyConfig {
@@ -62,10 +63,16 @@ impl ProxyConfig {
             .map(|v| parse_bool_flag(&v))
             .unwrap_or(false);
 
+        let allow_demo_fault_header = std::env::var("ENCORE_ALLOW_DEMO_FAULT_HEADER")
+            .ok()
+            .map(|v| parse_bool_flag(&v))
+            .unwrap_or(false);
+
         Self {
             bind_addr,
             upstream_url,
             drop_settle_reply,
+            allow_demo_fault_header,
         }
     }
 }
@@ -75,12 +82,21 @@ pub struct ProxyState {
     http: Client,
     upstream_url: String,
     drop_settle_reply: bool,
+    allow_demo_fault_header: bool,
 }
 
 impl ProxyState {
     pub fn new(
         upstream_url: impl Into<String>,
         drop_settle_reply: bool,
+    ) -> Result<Self, ProxyError> {
+        Self::with_demo_fault_header(upstream_url, drop_settle_reply, false)
+    }
+
+    pub fn with_demo_fault_header(
+        upstream_url: impl Into<String>,
+        drop_settle_reply: bool,
+        allow_demo_fault_header: bool,
     ) -> Result<Self, ProxyError> {
         let normalized = validate_upstream_url(&upstream_url.into())?;
 
@@ -95,11 +111,19 @@ impl ProxyState {
             http,
             upstream_url: normalized,
             drop_settle_reply,
+            allow_demo_fault_header,
         })
     }
 
     pub fn upstream_url(&self) -> &str {
         &self.upstream_url
+    }
+
+    pub fn upstream_host_for_log(&self) -> String {
+        reqwest::Url::parse(&self.upstream_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "<invalid>".to_string())
     }
 
     pub fn drop_settle_reply(&self) -> bool {
@@ -109,22 +133,33 @@ impl ProxyState {
 
 pub fn validate_upstream_url(raw: &str) -> Result<String, ProxyError> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let valid_https = trimmed.starts_with("https://") && trimmed.len() > "https://".len();
-    let valid_localhost = has_valid_host_prefix(trimmed, "http://localhost");
-    let valid_loopback = has_valid_host_prefix(trimmed, "http://127.0.0.1");
-
-    if !(valid_https || valid_localhost || valid_loopback) {
-        return Err(ProxyError::InvalidUpstreamUrl(raw.to_string()));
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| ProxyError::InvalidUpstreamUrl("must be a valid URL"))?;
+    // Prevent userinfo SSRF bypass (e.g. http://localhost:80@evil.com) and query/fragment smuggling.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ProxyError::InvalidUpstreamUrl(
+            "URL must not contain embedded userinfo credentials",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(ProxyError::InvalidUpstreamUrl(
+            "base URL must not contain query or fragment components",
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(ProxyError::InvalidUpstreamUrl("URL must contain a host"));
+    };
+    let allowed = match parsed.scheme() {
+        "https" => true,
+        "http" => host == "localhost" || host == "127.0.0.1",
+        _ => false,
+    };
+    if !allowed {
+        return Err(ProxyError::InvalidUpstreamUrl(
+            "must use https:// or localhost/127.0.0.1 http://",
+        ));
     }
     Ok(trimmed.to_string())
-}
-
-fn has_valid_host_prefix(url: &str, prefix: &str) -> bool {
-    match url.strip_prefix(prefix) {
-        Some("") => true,
-        Some(rest) => rest.starts_with(':') || rest.starts_with('/'),
-        None => false,
-    }
 }
 
 fn parse_bool_flag(raw: &str) -> bool {
@@ -137,6 +172,9 @@ fn parse_bool_flag(raw: &str) -> bool {
 fn should_drop_settle_reply(state: &ProxyState, headers: &HeaderMap) -> bool {
     if state.drop_settle_reply {
         return true;
+    }
+    if !state.allow_demo_fault_header {
+        return false;
     }
     let header_name = HeaderName::from_static(DROP_SETTLE_REPLY_HEADER);
     headers
@@ -202,11 +240,10 @@ async fn proxy_settle(
     // Never log raw payment headers or signed payment payloads.
     if drop_reply {
         match state.http.post(url).json(&body).send().await {
-            Ok(resp) => {
+            Ok(mut resp) => {
                 let upstream_status = resp.status().as_u16();
-                // Ensure upstream finishes sending the settlement response, then discard body & txHash
-                // without inspecting, logging, or forwarding them.
-                let _discarded = resp.bytes().await;
+                // Drain a bounded prefix so upstream finishes settlement, then discard body & txHash.
+                let _ = read_bounded_body(&mut resp).await;
                 warn!(
                     upstream_status,
                     "fault proxy dropped /settle response after upstream transmission; txHash withheld"
@@ -242,7 +279,18 @@ async fn proxy_settle(
     }
 }
 
-async fn forward_upstream_response(resp: reqwest::Response) -> Response<Body> {
+async fn read_bounded_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "upstream read error")? {
+        if out.len().saturating_add(chunk.len()) > MAX_UPSTREAM_BODY_BYTES {
+            return Err("upstream response exceeded 2 MiB limit");
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn forward_upstream_response(mut resp: reqwest::Response) -> Response<Body> {
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let content_type = resp
         .headers()
@@ -251,10 +299,10 @@ async fn forward_upstream_response(resp: reqwest::Response) -> Response<Body> {
         .and_then(|s| HeaderValue::from_str(s).ok())
         .unwrap_or_else(|| HeaderValue::from_static("application/json"));
 
-    let bytes = match resp.bytes().await {
+    let bytes = match read_bounded_body(&mut resp).await {
         Ok(b) => b,
         Err(err) => {
-            warn!(error = %err, "failed reading upstream response body");
+            warn!(error = err, "failed reading bounded upstream response body");
             return upstream_error_response("Failed to read upstream facilitator response");
         }
     };
@@ -296,12 +344,16 @@ mod tests {
         );
         assert!(validate_upstream_url("http://evil.example.com").is_err());
         assert!(validate_upstream_url("http://localhost.evil.com").is_err());
+        assert!(validate_upstream_url("http://localhost:80@evil.com").is_err());
+        assert!(validate_upstream_url("https://user:pass@testnet.rail402.dev").is_err());
         assert!(validate_upstream_url("ftp://testnet.rail402.dev").is_err());
     }
 
     #[test]
     fn drop_settle_reply_respects_global_and_header() {
         let state_off = ProxyState::new("http://127.0.0.1:4099", false).unwrap();
+        let state_header_ok =
+            ProxyState::with_demo_fault_header("http://127.0.0.1:4099", false, true).unwrap();
         let state_on = ProxyState::new("http://127.0.0.1:4099", true).unwrap();
 
         let empty = HeaderMap::new();
@@ -313,6 +365,8 @@ mod tests {
             HeaderName::from_static(DROP_SETTLE_REPLY_HEADER),
             HeaderValue::from_static("true"),
         );
-        assert!(should_drop_settle_reply(&state_off, &with_header));
+        // Header ignored unless explicitly enabled via ENCORE_ALLOW_DEMO_FAULT_HEADER.
+        assert!(!should_drop_settle_reply(&state_off, &with_header));
+        assert!(should_drop_settle_reply(&state_header_ok, &with_header));
     }
 }

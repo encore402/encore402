@@ -39,6 +39,7 @@ pub struct SellerConfig {
     pub domain: String,
     pub payload_retention_seconds: i64,
     pub price_stroops: i64,
+    pub allow_demo_fault_header: bool,
 }
 
 impl fmt::Debug for SellerConfig {
@@ -53,6 +54,7 @@ impl fmt::Debug for SellerConfig {
             .field("domain", &self.domain)
             .field("payload_retention_seconds", &self.payload_retention_seconds)
             .field("price_stroops", &self.price_stroops)
+            .field("allow_demo_fault_header", &self.allow_demo_fault_header)
             .finish()
     }
 }
@@ -89,6 +91,16 @@ impl SellerConfig {
             });
         }
 
+        let allow_demo_fault_header = std::env::var("ENCORE_ALLOW_DEMO_FAULT_HEADER")
+            .ok()
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+
         Ok(Self {
             bind_addr,
             database_url,
@@ -99,6 +111,7 @@ impl SellerConfig {
             domain,
             payload_retention_seconds,
             price_stroops,
+            allow_demo_fault_header,
         })
     }
 }
@@ -143,17 +156,47 @@ fn parse_positive_i64(key: &'static str, default: i64) -> Result<i64, ConfigErro
 }
 
 pub fn is_allowed_facilitator_url(url: &str) -> bool {
-    let valid_https = url.starts_with("https://") && url.len() > "https://".len();
-    let valid_localhost = has_valid_host_prefix(url, "http://localhost");
-    let valid_loopback = has_valid_host_prefix(url, "http://127.0.0.1");
-    let valid_compose_proxy = has_valid_host_prefix(url, "http://proxy");
-    valid_https || valid_localhost || valid_loopback || valid_compose_proxy
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.cannot_be_a_base()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => host == "localhost" || host == "127.0.0.1" || host == "proxy",
+        _ => false,
+    }
 }
 
-fn has_valid_host_prefix(url: &str, prefix: &str) -> bool {
-    match url.strip_prefix(prefix) {
-        Some("") => true,
-        Some(rest) => rest.starts_with(':') || rest.starts_with('/'),
-        None => false,
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_facilitator_url;
+
+    #[test]
+    fn facilitator_url_validation_blocks_ssrf_and_userinfo() {
+        assert!(is_allowed_facilitator_url("https://testnet.rail402.dev"));
+        assert!(is_allowed_facilitator_url("http://127.0.0.1:4021"));
+        assert!(is_allowed_facilitator_url("http://localhost:4021"));
+        assert!(is_allowed_facilitator_url("http://proxy:4021"));
+
+        assert!(!is_allowed_facilitator_url(
+            "http://127.0.0.1:4021@169.254.169.254"
+        ));
+        assert!(!is_allowed_facilitator_url(
+            "https://user:pass@testnet.rail402.dev"
+        ));
+        assert!(!is_allowed_facilitator_url(
+            "https://testnet.rail402.dev?foo=bar"
+        ));
+        assert!(!is_allowed_facilitator_url("http://169.254.169.254/latest"));
     }
 }

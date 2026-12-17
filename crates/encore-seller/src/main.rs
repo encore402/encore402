@@ -15,7 +15,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = SellerConfig::from_env()?;
     let bind_addr = config.bind_addr.clone();
     let domain = config.domain.clone();
-    let facilitator_url = config.facilitator_url.clone();
+    let facilitator_host = reqwest::Url::parse(&config.facilitator_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "<invalid>".to_string());
     let seller_pay_to = config.seller_pay_to.clone();
     let price_stroops = config.price_stroops;
     let payload_retention_seconds = config.payload_retention_seconds;
@@ -27,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(
         bind_addr = %bind_addr,
         domain = %domain,
-        facilitator_url = %facilitator_url,
+        facilitator_host = %facilitator_host,
         seller_pay_to = %seller_pay_to,
         price_stroops,
         payload_retention_seconds,
@@ -41,6 +44,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
-    info!("encore-seller shutting down");
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sigterm.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    info!("encore-seller shutting down gracefully");
 }
