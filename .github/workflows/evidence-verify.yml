@@ -80,7 +80,7 @@ jobs:
 
       - name: Upload CI verification report artifact
         if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stellar-evidence-ci-report
           path: evidence-ci-out/
