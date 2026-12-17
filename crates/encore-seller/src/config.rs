@@ -8,6 +8,7 @@ pub const DEFAULT_FACILITATOR_URL: &str = "http://127.0.0.1:4021";
 pub const DEFAULT_ENCORE_DOMAIN: &str = "encore402.local";
 pub const DEFAULT_PAYLOAD_RETENTION_SECONDS: i64 = 600;
 pub const DEFAULT_PRICE_STROOPS: i64 = 100_000;
+pub const DEFAULT_EVIDENCE_DIR: &str = "evidence";
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -40,10 +41,13 @@ pub struct SellerConfig {
     pub payload_retention_seconds: i64,
     pub price_stroops: i64,
     pub allow_demo_fault_header: bool,
+    pub demo_buyer_url: Option<String>,
+    pub evidence_dir: String,
 }
 
 impl fmt::Debug for SellerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let demo_buyer_host = self.demo_buyer_url.as_deref().map(redact_url_for_debug);
         f.debug_struct("SellerConfig")
             .field("bind_addr", &self.bind_addr)
             .field("database_url", &"[REDACTED]")
@@ -55,6 +59,8 @@ impl fmt::Debug for SellerConfig {
             .field("payload_retention_seconds", &self.payload_retention_seconds)
             .field("price_stroops", &self.price_stroops)
             .field("allow_demo_fault_header", &self.allow_demo_fault_header)
+            .field("demo_buyer_host", &demo_buyer_host)
+            .field("evidence_dir", &self.evidence_dir)
             .finish()
     }
 }
@@ -101,6 +107,22 @@ impl SellerConfig {
             })
             .unwrap_or(false);
 
+        let demo_buyer_url = match std::env::var("DEMO_BUYER_URL") {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let normalized = raw.trim().trim_end_matches('/').to_string();
+                if !is_allowed_demo_buyer_url(&normalized) {
+                    return Err(ConfigError::InvalidEnv {
+                        key: "DEMO_BUYER_URL",
+                        reason: "must be https:// or http:// for localhost, 127.0.0.1, or buyer without userinfo, query, or fragment".to_string(),
+                    });
+                }
+                Some(normalized)
+            }
+            _ => None,
+        };
+
+        let evidence_dir = optional_env("EVIDENCE_DIR", DEFAULT_EVIDENCE_DIR);
+
         Ok(Self {
             bind_addr,
             database_url,
@@ -112,6 +134,8 @@ impl SellerConfig {
             payload_retention_seconds,
             price_stroops,
             allow_demo_fault_header,
+            demo_buyer_url,
+            evidence_dir,
         })
     }
 }
@@ -177,9 +201,43 @@ pub fn is_allowed_facilitator_url(url: &str) -> bool {
     }
 }
 
+pub fn is_allowed_demo_buyer_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.cannot_be_a_base()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => true,
+        "http" => host == "localhost" || host == "127.0.0.1" || host == "buyer",
+        _ => false,
+    }
+}
+
+fn redact_url_for_debug(raw: &str) -> String {
+    reqwest::Url::parse(raw)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|host| match u.port() {
+                Some(port) => format!("{}://{host}:{port}", u.scheme()),
+                None => format!("{}://{host}", u.scheme()),
+            })
+        })
+        .unwrap_or_else(|| "[REDACTED]".to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_facilitator_url;
+    use super::{is_allowed_demo_buyer_url, is_allowed_facilitator_url};
 
     #[test]
     fn facilitator_url_validation_blocks_ssrf_and_userinfo() {
@@ -198,5 +256,28 @@ mod tests {
             "https://testnet.rail402.dev?foo=bar"
         ));
         assert!(!is_allowed_facilitator_url("http://169.254.169.254/latest"));
+    }
+
+    #[test]
+    fn demo_buyer_url_validation_blocks_ssrf_and_userinfo() {
+        assert!(is_allowed_demo_buyer_url("http://buyer:4022"));
+        assert!(is_allowed_demo_buyer_url("http://127.0.0.1:4022"));
+        assert!(is_allowed_demo_buyer_url("http://localhost:4022"));
+        assert!(is_allowed_demo_buyer_url("https://buyer.encore402.dev"));
+
+        assert!(!is_allowed_demo_buyer_url(
+            "http://127.0.0.1:4022@169.254.169.254"
+        ));
+        assert!(!is_allowed_demo_buyer_url(
+            "https://user:pass@buyer.encore402.dev"
+        ));
+        assert!(!is_allowed_demo_buyer_url(
+            "https://buyer.encore402.dev?foo=bar"
+        ));
+        assert!(!is_allowed_demo_buyer_url("http://127.0.0.1:4022#frag"));
+        assert!(!is_allowed_demo_buyer_url("http://169.254.169.254/latest"));
+        assert!(!is_allowed_demo_buyer_url("http://proxy:4021"));
+        assert!(!is_allowed_demo_buyer_url("http://evil.example.com"));
+        assert!(!is_allowed_demo_buyer_url("data:text/plain,hello"));
     }
 }

@@ -1,10 +1,11 @@
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::header::{CONTENT_TYPE, HeaderName};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use base64::Engine;
@@ -36,6 +37,15 @@ const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
 
 const RECOVERY_CHALLENGE_TTL_SECONDS: i64 = 120;
 const UNKNOWN_DO_NOT_REPAY_MESSAGE: &str = "Belum diketahui — jangan bayar lagi";
+const MAX_DEMO_PROXY_BODY_BYTES: usize = 2 * 1024 * 1024;
+const DEMO_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+const DEMO_RUN_TIMEOUT: Duration = Duration::from_secs(90);
+const DEMO_RECOVER_TIMEOUT: Duration = Duration::from_secs(30);
+
+const DEMO_INDEX_HTML: &str = include_str!("../../../apps/demo/index.html");
+const DEMO_STYLES_CSS: &str = include_str!("../../../apps/demo/styles.css");
+const DEMO_APP_JS: &str = include_str!("../../../apps/demo/app.js");
+const DEMO_ICON_SVG: &str = include_str!("../../../apps/demo/encore402-icon.svg");
 
 #[derive(Debug, Clone, Copy)]
 struct PaidEndpointSpec {
@@ -98,6 +108,265 @@ pub struct RecoveryClaimRequest {
     pub payment_id: String,
     pub challenge_nonce: String,
     pub signature_b64: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DemoRunRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DemoRecoverRequest {
+    pub payment_id: String,
+}
+
+pub async fn demo_index(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "text/html; charset=utf-8", DEMO_INDEX_HTML)
+}
+
+pub async fn demo_styles(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "text/css; charset=utf-8", DEMO_STYLES_CSS)
+}
+
+pub async fn demo_app_js(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "application/javascript; charset=utf-8", DEMO_APP_JS)
+}
+
+pub async fn demo_icon_svg(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "image/svg+xml", DEMO_ICON_SVG)
+}
+
+fn serve_embedded_static(
+    method: Method,
+    content_type: &'static str,
+    contents: &'static str,
+) -> Response<Body> {
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(contents)
+    };
+
+    let mut resp = Response::new(body);
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if let Ok(len_val) = HeaderValue::from_str(&contents.len().to_string()) {
+        resp.headers_mut().insert(CONTENT_LENGTH, len_val);
+    }
+    resp
+}
+
+pub async fn get_evidence_manifest(State(state): State<SellerState>) -> Response<Body> {
+    load_evidence_manifest_response(&state.config.evidence_dir).await
+}
+
+async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
+    let dir = PathBuf::from(evidence_dir);
+    let manifest_path = dir.join("manifest.json");
+
+    let manifest_bytes = match tokio::fs::read(&manifest_path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "evidence_manifest_not_found",
+                    "message": "Historical evidence manifest is not available"
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            warn!(error = %err, "failed to read evidence manifest");
+            return internal_error_response("Failed to read historical evidence manifest");
+        }
+    };
+
+    let manifest: Value = match serde_json::from_slice(&manifest_bytes) {
+        Ok(val) => val,
+        Err(err) => {
+            warn!(error = %err, "evidence manifest is not valid JSON");
+            return internal_error_response("Historical evidence manifest is invalid JSON");
+        }
+    };
+
+    let regression_path = dir.join("regression_20x.json");
+    let regression_summary = match tokio::fs::read(&regression_path).await {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|val| val.get("summary").cloned()),
+        Err(_) => None,
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "manifest": manifest,
+            "regression_summary": regression_summary
+        })),
+    )
+        .into_response()
+}
+
+pub async fn demo_status(State(state): State<SellerState>) -> Response<Body> {
+    let base_url = match require_demo_buyer_url(&state) {
+        Ok(url) => url,
+        Err(resp) => return resp,
+    };
+
+    let url = format!("{base_url}/healthz");
+    match state
+        .http
+        .get(&url)
+        .timeout(DEMO_STATUS_TIMEOUT)
+        .send()
+        .await
+    {
+        Ok(resp) => forward_demo_buyer_response(resp).await,
+        Err(err) => {
+            warn!(error = %err, "demo buyer GET /healthz failed");
+            demo_buyer_bad_gateway("Failed to reach demo buyer service")
+        }
+    }
+}
+
+pub async fn demo_run(
+    State(state): State<SellerState>,
+    Json(req): Json<DemoRunRequest>,
+) -> Response<Body> {
+    let base_url = match require_demo_buyer_url(&state) {
+        Ok(url) => url,
+        Err(resp) => return resp,
+    };
+
+    let url = format!("{base_url}/run");
+    match state
+        .http
+        .post(&url)
+        .timeout(DEMO_RUN_TIMEOUT)
+        .json(&req)
+        .send()
+        .await
+    {
+        Ok(resp) => forward_demo_buyer_response(resp).await,
+        Err(err) => {
+            warn!(error = %err, "demo buyer POST /run failed");
+            demo_buyer_bad_gateway("Failed to execute demo run via demo buyer")
+        }
+    }
+}
+
+pub async fn demo_recover(
+    State(state): State<SellerState>,
+    Json(req): Json<DemoRecoverRequest>,
+) -> Response<Body> {
+    let payment_id = req.payment_id.trim();
+    if payment_id.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_payment_id",
+                "message": "payment_id must not be empty"
+            })),
+        )
+            .into_response();
+    }
+
+    let base_url = match require_demo_buyer_url(&state) {
+        Ok(url) => url,
+        Err(resp) => return resp,
+    };
+
+    let forward_body = DemoRecoverRequest {
+        payment_id: payment_id.to_string(),
+    };
+    let url = format!("{base_url}/recover");
+    match state
+        .http
+        .post(&url)
+        .timeout(DEMO_RECOVER_TIMEOUT)
+        .json(&forward_body)
+        .send()
+        .await
+    {
+        Ok(resp) => forward_demo_buyer_response(resp).await,
+        Err(err) => {
+            warn!(error = %err, "demo buyer POST /recover failed");
+            demo_buyer_bad_gateway("Failed to execute recovery via demo buyer")
+        }
+    }
+}
+
+fn require_demo_buyer_url(state: &SellerState) -> Result<&str, Response<Body>> {
+    match state.config.demo_buyer_url.as_deref() {
+        Some(url) if !url.is_empty() => Ok(url),
+        _ => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "demo_buyer_not_configured"
+            })),
+        )
+            .into_response()),
+    }
+}
+
+async fn read_bounded_demo_body(resp: &mut reqwest::Response) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "demo buyer read error")? {
+        if out.len().saturating_add(chunk.len()) > MAX_DEMO_PROXY_BODY_BYTES {
+            return Err("demo buyer response exceeded 2 MiB limit");
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn forward_demo_buyer_response(mut resp: reqwest::Response) -> Response<Body> {
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| HeaderValue::from_str(s).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+
+    let bytes = match read_bounded_demo_body(&mut resp).await {
+        Ok(b) => b,
+        Err(reason) => {
+            warn!(reason, "failed reading bounded demo buyer response body");
+            return demo_buyer_bad_gateway("Demo buyer response could not be read");
+        }
+    };
+
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    response
+}
+
+fn demo_buyer_bad_gateway(message: &str) -> Response<Body> {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({
+            "error": "demo_buyer_unavailable",
+            "message": message
+        })),
+    )
+        .into_response()
 }
 
 pub async fn healthz() -> impl IntoResponse {
@@ -1178,5 +1447,69 @@ mod tests {
             HeaderValue::from_static("order-a-001"),
         );
         assert_eq!(extract_payment_id(&valid).unwrap(), "order-a-001");
+    }
+
+    #[test]
+    fn embedded_static_handlers_accept_get_head_and_reject_post() {
+        let get_resp =
+            serve_embedded_static(Method::GET, "text/html; charset=utf-8", DEMO_INDEX_HTML);
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        assert_eq!(
+            get_resp.headers().get(CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+        );
+
+        let head_resp =
+            serve_embedded_static(Method::HEAD, "text/css; charset=utf-8", DEMO_STYLES_CSS);
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp.headers().get(CONTENT_LENGTH).unwrap(),
+            &DEMO_STYLES_CSS.len().to_string()
+        );
+
+        let post_resp = serve_embedded_static(
+            Method::POST,
+            "application/javascript; charset=utf-8",
+            DEMO_APP_JS,
+        );
+        assert_eq!(post_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn evidence_manifest_returns_404_when_missing() {
+        let missing_dir = format!("/tmp/encore402-missing-evidence-{}", uuid::Uuid::new_v4());
+        let resp = load_evidence_manifest_response(&missing_dir).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn evidence_manifest_returns_manifest_and_optional_regression_summary() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("encore402-evidence-test-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+        tokio::fs::write(
+            temp_dir.join("manifest.json"),
+            br#"{"schema_version":1,"network":"stellar:testnet"}"#,
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            temp_dir.join("regression_20x.json"),
+            br#"{"summary":{"total_runs":20,"passed":20}}"#,
+        )
+        .await
+        .unwrap();
+
+        let resp = load_evidence_manifest_response(temp_dir.to_str().unwrap()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(parsed["manifest"]["network"], "stellar:testnet");
+        assert_eq!(parsed["regression_summary"]["passed"], 20);
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 }

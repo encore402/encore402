@@ -513,6 +513,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "encore-buyer"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "encore-receipt",
+ "encore-stellar",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stellar-strkey",
+ "stellar-xdr",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "encore-db"
 version = "0.1.0"
 dependencies = [

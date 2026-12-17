@@ -169,19 +169,38 @@ fn parse_bool_flag(raw: &str) -> bool {
     )
 }
 
-fn should_drop_settle_reply(state: &ProxyState, headers: &HeaderMap) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettleFaultMode {
+    None,
+    DropReply,
+    SkipUpstream,
+}
+
+fn resolve_settle_fault_mode(state: &ProxyState, headers: &HeaderMap) -> SettleFaultMode {
+    if state.allow_demo_fault_header {
+        let header_name = HeaderName::from_static(DROP_SETTLE_REPLY_HEADER);
+        if let Some(val) = headers
+            .get(&header_name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase())
+        {
+            if val == "skip-upstream" {
+                return SettleFaultMode::SkipUpstream;
+            }
+            if parse_bool_flag(&val) || val == "drop-reply" {
+                return SettleFaultMode::DropReply;
+            }
+        }
+    }
     if state.drop_settle_reply {
-        return true;
+        return SettleFaultMode::DropReply;
     }
-    if !state.allow_demo_fault_header {
-        return false;
-    }
-    let header_name = HeaderName::from_static(DROP_SETTLE_REPLY_HEADER);
-    headers
-        .get(&header_name)
-        .and_then(|val| val.to_str().ok())
-        .map(parse_bool_flag)
-        .unwrap_or(false)
+    SettleFaultMode::None
+}
+
+#[cfg(test)]
+fn should_drop_settle_reply(state: &ProxyState, headers: &HeaderMap) -> bool {
+    resolve_settle_fault_mode(state, headers) == SettleFaultMode::DropReply
 }
 
 pub fn build_router(state: ProxyState) -> Router {
@@ -234,37 +253,51 @@ async fn proxy_settle(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response<Body> {
-    let drop_reply = should_drop_settle_reply(&state, &headers);
+    let fault_mode = resolve_settle_fault_mode(&state, &headers);
     let url = format!("{}/settle", state.upstream_url);
 
     // Never log raw payment headers or signed payment payloads.
-    if drop_reply {
-        match state.http.post(url).json(&body).send().await {
-            Ok(mut resp) => {
-                let upstream_status = resp.status().as_u16();
-                // Drain a bounded prefix so upstream finishes settlement, then discard body & txHash.
-                let _ = read_bounded_body(&mut resp).await;
-                warn!(
-                    upstream_status,
-                    "fault proxy dropped /settle response after upstream transmission; txHash withheld"
-                );
-            }
-            Err(err) => {
-                warn!(
-                    error = %err,
-                    "fault proxy upstream POST /settle transport error while drop mode enabled"
-                );
-            }
+    match fault_mode {
+        SettleFaultMode::SkipUpstream => {
+            warn!("fault proxy skipped upstream POST /settle (Demo Negative Control B)");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "demo_settle_skipped_before_upstream",
+                    "message": "Demo Negative Control B: skipped before upstream /settle so no transfer occurred"
+                })),
+            )
+                .into_response();
         }
+        SettleFaultMode::DropReply => {
+            match state.http.post(url).json(&body).send().await {
+                Ok(mut resp) => {
+                    let upstream_status = resp.status().as_u16();
+                    // Drain a bounded prefix so upstream finishes settlement, then discard body & txHash.
+                    let _ = read_bounded_body(&mut resp).await;
+                    warn!(
+                        upstream_status,
+                        "fault proxy dropped /settle response after upstream transmission; txHash withheld"
+                    );
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "fault proxy upstream POST /settle transport error while drop mode enabled"
+                    );
+                }
+            }
 
-        return (
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({
-                "error": "settlement_reply_dropped_by_fault_proxy",
-                "message": "Simulated network drop after settlement transmission; txHash withheld."
-            })),
-        )
-            .into_response();
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({
+                    "error": "settlement_reply_dropped_by_fault_proxy",
+                    "message": "Simulated network drop after settlement transmission; txHash withheld."
+                })),
+            )
+                .into_response();
+        }
+        SettleFaultMode::None => {}
     }
 
     match state.http.post(url).json(&body).send().await {
@@ -368,5 +401,124 @@ mod tests {
         // Header ignored unless explicitly enabled via ENCORE_ALLOW_DEMO_FAULT_HEADER.
         assert!(!should_drop_settle_reply(&state_off, &with_header));
         assert!(should_drop_settle_reply(&state_header_ok, &with_header));
+
+        let mut with_drop_reply = HeaderMap::new();
+        with_drop_reply.insert(
+            HeaderName::from_static(DROP_SETTLE_REPLY_HEADER),
+            HeaderValue::from_static("drop-reply"),
+        );
+        assert!(!should_drop_settle_reply(&state_off, &with_drop_reply));
+        assert!(should_drop_settle_reply(&state_header_ok, &with_drop_reply));
+    }
+
+    #[test]
+    fn skip_upstream_honored_only_when_demo_fault_header_allowed() {
+        let state_off = ProxyState::new("http://127.0.0.1:4099", false).unwrap();
+        let state_global_on_header_off = ProxyState::new("http://127.0.0.1:4099", true).unwrap();
+        let state_header_ok =
+            ProxyState::with_demo_fault_header("http://127.0.0.1:4099", false, true).unwrap();
+        let state_both_on =
+            ProxyState::with_demo_fault_header("http://127.0.0.1:4099", true, true).unwrap();
+
+        for raw in ["skip-upstream", "SKIP-UPSTREAM", "  Skip-Upstream  "] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static(DROP_SETTLE_REPLY_HEADER),
+                HeaderValue::from_str(raw).unwrap(),
+            );
+            assert_eq!(
+                resolve_settle_fault_mode(&state_off, &headers),
+                SettleFaultMode::None
+            );
+            assert_eq!(
+                resolve_settle_fault_mode(&state_global_on_header_off, &headers),
+                SettleFaultMode::DropReply
+            );
+            assert_eq!(
+                resolve_settle_fault_mode(&state_header_ok, &headers),
+                SettleFaultMode::SkipUpstream
+            );
+            assert_eq!(
+                resolve_settle_fault_mode(&state_both_on, &headers),
+                SettleFaultMode::SkipUpstream
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn settle_skip_upstream_returns_503_without_calling_upstream() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let upstream_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&upstream_hits);
+        let upstream_app = Router::new().route(
+            "/settle",
+            post(move || {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({ "success": true })))
+                }
+            }),
+        );
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let upstream_url = format!("http://{upstream_addr}");
+
+        // 1. Proxy with allow_demo_fault_header = true must short-circuit with 503 and 0 upstream hits.
+        let proxy_allowed =
+            build_router(ProxyState::with_demo_fault_header(&upstream_url, false, true).unwrap());
+        let listener_allowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_allowed = listener_allowed.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener_allowed, proxy_allowed).await;
+        });
+
+        let client = Client::new();
+        let resp = client
+            .post(format!("http://{addr_allowed}/settle"))
+            .header(DROP_SETTLE_REPLY_HEADER, "Skip-Upstream")
+            .json(&json!({"test": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(
+            body.get("error").and_then(Value::as_str),
+            Some("demo_settle_skipped_before_upstream")
+        );
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(
+                "Demo Negative Control B: skipped before upstream /settle so no transfer occurred"
+            )
+        );
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Proxy with allow_demo_fault_header = false must ignore skip-upstream and forward normally.
+        let proxy_disallowed =
+            build_router(ProxyState::with_demo_fault_header(&upstream_url, false, false).unwrap());
+        let listener_disallowed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_disallowed = listener_disallowed.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener_disallowed, proxy_disallowed).await;
+        });
+
+        let resp2 = client
+            .post(format!("http://{addr_disallowed}/settle"))
+            .header(DROP_SETTLE_REPLY_HEADER, "skip-upstream")
+            .json(&json!({"test": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(upstream_hits.load(Ordering::SeqCst), 1);
     }
 }
