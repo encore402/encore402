@@ -72,8 +72,27 @@
     if (p === "freighter") return "Freighter";
     if (p === "xbull") return "xBull";
     if (p === "albedo") return "Albedo";
-    if (p === "guest" || p === "testnet_guest" || p === "ephemeral") return "Testnet Guest";
+    if (p === "lobstr") return "LOBSTR Signer";
+    if (p === "rabet") return "Rabet";
+    if (p === "hana") return "Hana";
+    if (p === "guest" || p === "guest_testnet" || p === "testnet_guest" || p === "demo" || p === "ephemeral") {
+      return "Demo User";
+    }
     return provider ? String(provider) : "Stellar Wallet";
+  }
+
+  function isDemoTenant(tenant) {
+    if (!tenant) return false;
+    if (typeof tenant.is_demo_user === "boolean") return tenant.is_demo_user;
+    const p = String(tenant.wallet_provider || "").toLowerCase();
+    return p === "guest_testnet" || p === "demo" || p === "guest";
+  }
+
+  function getTenantMaxApiKeys(tenant) {
+    if (tenant && typeof tenant.max_active_api_keys === "number" && tenant.max_active_api_keys > 0) {
+      return tenant.max_active_api_keys;
+    }
+    return isDemoTenant(tenant) ? 1 : 20;
   }
 
   function bytesToBase64(bytes) {
@@ -544,6 +563,7 @@
     setWalletModalStatus("", "");
     modal.hidden = false;
     document.body.style.overflow = "hidden";
+    void detectInstalledWallets();
   }
 
   function closeWalletModal() {
@@ -643,19 +663,84 @@
     await finishWalletSignIn(verifyRes.json.tenant);
   }
 
-  async function connectFreighter() {
-    const api = window.freighterApi;
-    if (!api) {
-      setWalletModalStatus(
-        "amber",
-        "Freighter browser extension was not detected. Use the Instant Testnet Tenant Pass below, or install Freighter:",
-        { href: "https://www.freighter.app/", label: "freighter.app ↗" },
-      );
-      return;
-    }
+  const FREIGHTER_SDK_URL =
+    "https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6.0.2/+esm";
+  const ALBEDO_SDK_URL =
+    "https://cdn.jsdelivr.net/npm/@albedo-link/intent@0.13.0/+esm";
 
+  let cachedFreighterSdkPromise = null;
+  let cachedAlbedoSdkPromise = null;
+
+  function loadFreighterSdk() {
+    if (!cachedFreighterSdkPromise) {
+      cachedFreighterSdkPromise = import(FREIGHTER_SDK_URL)
+        .then((mod) => mod?.freighterApi || mod?.default || window.freighterApi || null)
+        .catch(() => window.freighterApi || null);
+    }
+    return cachedFreighterSdkPromise;
+  }
+
+  function loadAlbedoSdk() {
+    if (!cachedAlbedoSdkPromise) {
+      cachedAlbedoSdkPromise = import(ALBEDO_SDK_URL)
+        .then((mod) => mod?.default || mod || null)
+        .catch(() => null);
+    }
+    return cachedAlbedoSdkPromise;
+  }
+
+  async function detectInstalledWallets() {
+    const setDetected = (prov, detected) => {
+      document.querySelectorAll(`[data-wallet-detected="${prov}"]`).forEach((badge) => {
+        badge.hidden = !detected;
+      });
+    };
+
+    setDetected("xbull", Boolean(window.xBullSDK));
+    setDetected("lobstr", Boolean(window.lobstrSignerExtension));
+
+    try {
+      const freighter = await loadFreighterSdk();
+      if (freighter && typeof freighter.isConnected === "function") {
+        const res = await freighter.isConnected();
+        const connected = typeof res === "boolean" ? res : Boolean(res && res.isConnected);
+        setDetected("freighter", connected);
+      } else {
+        setDetected("freighter", Boolean(window.freighterApi));
+      }
+    } catch {
+      setDetected("freighter", Boolean(window.freighterApi));
+    }
+  }
+
+  async function connectFreighter() {
     setWalletButtonsBusy(true);
     try {
+      setWalletModalStatus("", "Detecting Freighter browser extension via official Stellar SDK...");
+      const api = (await loadFreighterSdk()) || window.freighterApi;
+      if (!api) {
+        setWalletModalStatus(
+          "amber",
+          "Freighter extension was not detected. Use 1-Click Demo User above, or install Freighter:",
+          { href: "https://www.freighter.app/", label: "freighter.app ↗" },
+        );
+        return;
+      }
+
+      if (typeof api.isConnected === "function") {
+        const connRes = await api.isConnected();
+        const isInstalled =
+          typeof connRes === "boolean" ? connRes : Boolean(connRes && connRes.isConnected);
+        if (!isInstalled) {
+          setWalletModalStatus(
+            "amber",
+            "Freighter extension is not installed or unlocked. Use 1-Click Demo User above, or install Freighter:",
+            { href: "https://www.freighter.app/", label: "freighter.app ↗" },
+          );
+          return;
+        }
+      }
+
       setWalletModalStatus("", "Requesting public key access from Freighter...");
       let address = "";
       if (typeof api.requestAccess === "function") {
@@ -687,11 +772,51 @@
           return api.signBlob(bytesToBase64(msgBytes), { address: pubkey });
         }
         throw new Error(
-          "Your Freighter version does not expose SEP-43 signMessage(). Update Freighter or use the Instant Testnet Tenant Pass.",
+          "Your Freighter version does not expose SEP-43 signMessage(). Update Freighter or use Continue as Demo User.",
         );
       });
     } catch (err) {
       setWalletModalStatus("rose", err?.message || "Freighter sign-in was cancelled or failed.");
+    } finally {
+      setWalletButtonsBusy(false);
+    }
+  }
+
+  async function connectLobstr() {
+    const ext = window.lobstrSignerExtension;
+    if (!ext) {
+      setWalletModalStatus(
+        "amber",
+        "LOBSTR Signer extension was not detected. Use 1-Click Demo User above, or install LOBSTR Signer:",
+        { href: "https://lobstr.co/signer-extension/", label: "lobstr.co ↗" },
+      );
+      return;
+    }
+
+    setWalletButtonsBusy(true);
+    try {
+      setWalletModalStatus("", "Connecting to LOBSTR Signer extension...");
+      if (typeof ext.isConnected === "function") {
+        const ok = await ext.isConnected();
+        if (!ok) {
+          throw new Error("LOBSTR Signer extension is installed but not connected.");
+        }
+      }
+      const pubkey = typeof ext.getPublicKey === "function" ? await ext.getPublicKey() : "";
+      if (!pubkey) {
+        throw new Error("Could not retrieve Stellar public key from LOBSTR Signer.");
+      }
+
+      await runSiwsChallengeAndVerify(pubkey, "lobstr", async (message) => {
+        if (typeof ext.signMessage === "function") {
+          return ext.signMessage(message);
+        }
+        throw new Error(
+          "This LOBSTR Signer build does not support SEP-43 message signing. Use Freighter, Albedo, or Demo User.",
+        );
+      });
+    } catch (err) {
+      setWalletModalStatus("rose", err?.message || "LOBSTR Signer sign-in was cancelled or failed.");
     } finally {
       setWalletButtonsBusy(false);
     }
@@ -792,6 +917,25 @@
     setWalletButtonsBusy(true);
     let popup = null;
     try {
+      const albedoSdk = await loadAlbedoSdk();
+      if (
+        albedoSdk &&
+        typeof albedoSdk.publicKey === "function" &&
+        typeof albedoSdk.signMessage === "function"
+      ) {
+        setWalletModalStatus("", "Opening Albedo Web Signer for public key approval...");
+        const keyRes = await albedoSdk.publicKey({});
+        const pubkey = keyRes?.pubkey || "";
+        if (!pubkey) {
+          throw new Error("Albedo did not return a Stellar public key.");
+        }
+        await runSiwsChallengeAndVerify(pubkey, "albedo", async (message, addr) => {
+          const signRes = await albedoSdk.signMessage({ message, pubkey: addr });
+          return signRes?.message_signature || signRes?.signature || "";
+        });
+        return;
+      }
+
       popup = window.open(
         "about:blank",
         "encore402_albedo",
@@ -800,7 +944,7 @@
       if (!popup) {
         setWalletModalStatus(
           "amber",
-          "Browser blocked the Albedo popup window. Allow popups for this site or use the Instant Testnet Tenant Pass below.",
+          "Browser blocked the Albedo popup window. Allow popups for this site or use Continue as Demo User above.",
         );
         return;
       }
@@ -823,7 +967,7 @@
     } catch (err) {
       setWalletModalStatus(
         "rose",
-        err?.message || "Albedo sign-in failed. You can also use Instant Testnet Tenant Pass below.",
+        err?.message || "Albedo sign-in failed. You can also use Continue as Demo User above.",
       );
     } finally {
       if (popup && !popup.closed) {
@@ -851,20 +995,23 @@
     };
 
     try {
-      setStatus("", "Provisioning isolated Stellar G... tenant in PostgreSQL 16...");
+      setStatus(
+        "",
+        "Signing in as Demo User (isolated Stellar Testnet workspace · max 1 active API key)...",
+      );
       const res = await fetchJson("/api/auth/guest", {
         method: "POST",
-        body: JSON.stringify({}),
+        body: JSON.stringify({ label: "Demo User" }),
       });
       if (!res.ok || !res.json || !res.json.authenticated || !res.json.tenant) {
         throw new Error(
-          res.json?.message || `Could not provision Testnet Tenant Pass (HTTP ${res.status}).`,
+          res.json?.message || `Could not sign in as Demo User (HTTP ${res.status}).`,
         );
       }
-      setStatus("emerald", "Tenant provisioned! Opening isolated workspace...");
+      setStatus("emerald", "Signed in as Demo User! Opening your isolated workspace...");
       await finishWalletSignIn(res.json.tenant);
     } catch (err) {
-      setStatus("rose", err?.message || "Failed to provision Testnet Tenant Pass.");
+      setStatus("rose", err?.message || "Failed to start Demo User session.");
     } finally {
       setWalletButtonsBusy(false);
     }
@@ -934,6 +1081,7 @@
         if (prov === "freighter") void connectFreighter();
         else if (prov === "xbull") void connectXBull();
         else if (prov === "albedo") void connectAlbedo();
+        else if (prov === "lobstr") void connectLobstr();
         else if (prov === "guest") void connectGuestTenant();
       });
     });
@@ -2498,7 +2646,11 @@
         idPill.textContent = tenant.tenant_id || "ten_...";
       }
       if (provPill) {
-        provPill.textContent = formatProviderLabel(tenant.wallet_provider);
+        const demo = isDemoTenant(tenant);
+        provPill.textContent = demo
+          ? "Demo User · 1 Key Limit"
+          : formatProviderLabel(tenant.wallet_provider);
+        provPill.className = demo ? "pill-badge is-amber" : "pill-badge is-emerald";
       }
       if (addrNode) {
         addrNode.textContent = tenant.wallet_address || "—";
@@ -2509,12 +2661,14 @@
           const n = el(id);
           if (n && val !== undefined && val !== null) n.textContent = String(val);
         };
+        const activeKeys = stats.active_api_keys ?? 0;
+        const maxKeys = getTenantMaxApiKeys(tenant);
         setNum("tenant-stat-total", stats.total_receipts ?? 0);
         setNum("tenant-stat-paid", stats.paid_receipts ?? 0);
         setNum("tenant-stat-locked", stats.locked_receipts ?? 0);
-        setNum("tenant-stat-keys", stats.active_api_keys ?? 0);
+        setNum("tenant-stat-keys", `${activeKeys} / ${maxKeys}`);
         setNum("sidebar-receipts-count", stats.total_receipts ?? 0);
-        setNum("sidebar-keys-count", stats.active_api_keys ?? 0);
+        setNum("sidebar-keys-count", `${activeKeys}/${maxKeys}`);
       }
     }
 
@@ -2658,6 +2812,64 @@
       }
     }
 
+    let apiKeyQuotaState = { active: 0, max: 20, isDemo: false };
+
+    function renderApiKeyQuotaUi() {
+      const { active, max, isDemo } = apiKeyQuotaState;
+      const reached = active >= max;
+      const quotaPill = el("apikey-quota-pill");
+      const quotaBanner = el("apikey-quota-banner");
+      const quotaTitle = el("apikey-quota-title");
+      const quotaDesc = el("apikey-quota-desc");
+      const createBtn = el("apikey-create-btn");
+      const input = el("apikey-label-input");
+      const sideCount = el("sidebar-keys-count");
+      const statCount = el("tenant-stat-keys");
+
+      if (sideCount) sideCount.textContent = `${active}/${max}`;
+      if (statCount) statCount.textContent = `${active} / ${max}`;
+
+      if (quotaPill) {
+        quotaPill.textContent = `${active} / ${max} active`;
+        quotaPill.className = reached
+          ? "pill-badge is-amber"
+          : isDemo
+            ? "pill-badge is-amber"
+            : "pill-badge is-emerald";
+      }
+
+      if (quotaBanner) {
+        quotaBanner.hidden = !isDemo;
+        if (isDemo) {
+          if (quotaTitle) {
+            quotaTitle.textContent = reached
+              ? `Demo User Rate Limit Reached · ${active} / ${max} Active API Key`
+              : `Demo User Rate Limit · ${active} / ${max} Active API Key Available`;
+          }
+          if (quotaDesc) {
+            quotaDesc.textContent = reached
+              ? "Your Demo User account already has 1 active API key (HTTP 429 rate-limited in PostgreSQL). Revoke the active key below to generate a replacement, or connect a Stellar wallet (Freighter, Albedo, xBull, LOBSTR) to unlock up to 20 keys."
+              : "Demo User accounts are rate-limited to 1 active API key at a time (enforced in PostgreSQL with HTTP 429). Connect a Stellar wallet (Freighter, Albedo, xBull, LOBSTR) to unlock up to 20 API keys.";
+          }
+        }
+      }
+
+      if (createBtn) {
+        createBtn.disabled = reached;
+        createBtn.textContent = reached
+          ? isDemo
+            ? "Limit Reached (1/1 Demo Key)"
+            : `Limit Reached (${active}/${max})`
+          : "+ Generate API Key";
+      }
+      if (input) {
+        input.disabled = reached;
+        input.placeholder = reached
+          ? "Revoke your active key or connect a Stellar wallet to generate another"
+          : "Key label (e.g. Production Seller, CI Auditor)";
+      }
+    }
+
     async function loadTenantApiKeys() {
       const tbody = el("tenant-apikeys-tbody");
       if (!tbody) return;
@@ -2679,10 +2891,17 @@
 
         const keys = Array.isArray(res.json.api_keys) ? res.json.api_keys : [];
         const activeCount = keys.filter((k) => !k.revoked_at).length;
-        const sideCount = el("sidebar-keys-count");
-        const statCount = el("tenant-stat-keys");
-        if (sideCount) sideCount.textContent = String(activeCount);
-        if (statCount) statCount.textContent = String(activeCount);
+        const isDemo =
+          typeof res.json.is_demo_user === "boolean"
+            ? res.json.is_demo_user
+            : isDemoTenant(authState.tenant);
+        const maxKeys =
+          typeof res.json.max_active_api_keys === "number" && res.json.max_active_api_keys > 0
+            ? res.json.max_active_api_keys
+            : getTenantMaxApiKeys(authState.tenant);
+
+        apiKeyQuotaState = { active: activeCount, max: maxKeys, isDemo };
+        renderApiKeyQuotaUi();
 
         tbody.replaceChildren();
         if (keys.length === 0) {
@@ -2869,10 +3088,7 @@
           fb.textContent = `✕ ${err?.message || "Failed to generate API key."}`;
         }
       } finally {
-        if (createBtn) {
-          createBtn.disabled = false;
-          createBtn.textContent = "+ Generate API Key";
-        }
+        renderApiKeyQuotaUi();
       }
     }
 

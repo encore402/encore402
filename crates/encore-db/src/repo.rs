@@ -31,7 +31,21 @@ const TENANT_CHALLENGE_COLUMNS: &str = "\
 const TENANT_API_KEY_COLUMNS: &str = "\
     key_id, tenant_id, label, key_prefix, key_hash, revoked_at, created_at";
 
-const MAX_ACTIVE_TENANT_API_KEYS: i64 = 20;
+pub const MAX_ACTIVE_TENANT_API_KEYS: i64 = 20;
+pub const MAX_ACTIVE_DEMO_API_KEYS: i64 = 1;
+
+pub fn is_demo_wallet_provider(provider: &str) -> bool {
+    let p = provider.trim();
+    p.eq_ignore_ascii_case("guest_testnet") || p.eq_ignore_ascii_case("demo")
+}
+
+pub fn max_active_api_keys_for_provider(provider: &str) -> i64 {
+    if is_demo_wallet_provider(provider) {
+        MAX_ACTIVE_DEMO_API_KEYS
+    } else {
+        MAX_ACTIVE_TENANT_API_KEYS
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EncoreDb {
@@ -598,16 +612,18 @@ impl EncoreDb {
     ) -> Result<TenantApiKeyRecord, DbError> {
         let mut tx = self.pool.begin().await?;
 
-        // Serialize per-tenant key creation to strictly enforce the active key cap.
-        let tenant_exists: Option<String> =
-            sqlx::query_scalar("SELECT tenant_id FROM tenants WHERE tenant_id = $1 FOR UPDATE")
-                .bind(tenant_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if tenant_exists.is_none() {
+        // Serialize per-tenant key creation and enforce provider-specific cap
+        // (Demo User accounts: max 1 active key; real Stellar wallets: max 20 active keys).
+        let wallet_provider: Option<String> = sqlx::query_scalar(
+            "SELECT wallet_provider FROM tenants WHERE tenant_id = $1 FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(wallet_provider) = wallet_provider else {
             let _ = tx.rollback().await;
             return Err(DbError::NotFound(tenant_id.to_owned()));
-        }
+        };
 
         let active_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM tenant_api_keys
@@ -617,10 +633,16 @@ impl EncoreDb {
         .fetch_one(&mut *tx)
         .await?;
 
-        if active_count >= MAX_ACTIVE_TENANT_API_KEYS {
+        let max_keys = max_active_api_keys_for_provider(&wallet_provider);
+        if active_count >= max_keys {
             let _ = tx.rollback().await;
+            if is_demo_wallet_provider(&wallet_provider) {
+                return Err(DbError::InvalidState(format!(
+                    "Demo User accounts are rate-limited to {max_keys} active API key. Revoke your current key or connect a Stellar wallet (Freighter, Albedo, xBull, Lobstr) to unlock up to {MAX_ACTIVE_TENANT_API_KEYS} keys."
+                )));
+            }
             return Err(DbError::InvalidState(format!(
-                "maximum active API keys limit ({MAX_ACTIVE_TENANT_API_KEYS}) reached"
+                "maximum active API keys limit ({max_keys}) reached"
             )));
         }
 

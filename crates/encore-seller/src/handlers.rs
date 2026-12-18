@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
 use encore_db::{
     DbError, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord, TenantRecord,
+    is_demo_wallet_provider, max_active_api_keys_for_provider,
 };
 use encore_receipt::{
     OwnershipChallenge, ReceiptStatus, canonical_challenge_message, compute_request_fingerprint,
@@ -141,6 +142,8 @@ struct PublicTenantResponse {
     tenant_id: String,
     wallet_address: String,
     wallet_provider: String,
+    is_demo_user: bool,
+    max_active_api_keys: i64,
     display_name: String,
     seller_pay_to: String,
     payload_retention_seconds: i64,
@@ -1170,11 +1173,14 @@ pub async fn auth_verify(
         "freighter" => "freighter",
         "albedo" => "albedo",
         "xbull" => "xbull",
+        "lobstr" => "lobstr",
+        "rabet" => "rabet",
+        "hana" => "hana",
         "other" => "other",
         _ => {
             return bad_request_response(
                 "invalid_wallet_provider",
-                "wallet_provider must be one of: freighter, albedo, xbull, other",
+                "wallet_provider must be one of: freighter, albedo, xbull, lobstr, rabet, hana, other",
             );
         }
     };
@@ -1269,17 +1275,16 @@ pub async fn auth_guest(
         }
     };
 
-    if let Some(label) = custom_label {
-        match state
-            .db
-            .update_tenant_settings(&tenant.tenant_id, Some(&label), None, None)
-            .await
-        {
-            Ok(Some(updated)) => tenant = updated,
-            Ok(None) => {}
-            Err(err) => {
-                warn!(tenant_id = %tenant.tenant_id, error = %err, "failed to apply guest label");
-            }
+    let workspace_label = custom_label.unwrap_or_else(|| "Demo User".to_string());
+    match state
+        .db
+        .update_tenant_settings(&tenant.tenant_id, Some(&workspace_label), None, None)
+        .await
+    {
+        Ok(Some(updated)) => tenant = updated,
+        Ok(None) => {}
+        Err(err) => {
+            warn!(tenant_id = %tenant.tenant_id, error = %err, "failed to apply demo user label");
         }
     }
 
@@ -1478,13 +1483,19 @@ pub async fn tenant_list_api_keys(
         }
     };
 
+    let active_count = keys.iter().filter(|k| k.revoked_at.is_none()).count();
+    let is_demo = is_demo_wallet_provider(&tenant.wallet_provider);
+    let max_keys = max_active_api_keys_for_provider(&tenant.wallet_provider);
     let public_keys: Vec<PublicApiKeyResponse> =
         keys.into_iter().map(api_key_to_public_response).collect();
 
     let mut resp = (
         StatusCode::OK,
         Json(json!({
-            "api_keys": public_keys
+            "api_keys": public_keys,
+            "is_demo_user": is_demo,
+            "active_api_keys": active_count,
+            "max_active_api_keys": max_keys
         })),
     )
         .into_response();
@@ -1517,10 +1528,24 @@ pub async fn tenant_create_api_key(
     {
         Ok(rec) => rec,
         Err(DbError::InvalidState(msg)) => {
+            let is_demo = is_demo_wallet_provider(&tenant.wallet_provider);
+            let max_keys = max_active_api_keys_for_provider(&tenant.wallet_provider);
+            let status = if is_demo {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::CONFLICT
+            };
+            let err_code = if is_demo {
+                "demo_api_key_limit_reached"
+            } else {
+                "api_key_limit_reached"
+            };
             return (
-                StatusCode::CONFLICT,
+                status,
                 Json(json!({
-                    "error": "api_key_limit_reached",
+                    "error": err_code,
+                    "is_demo_user": is_demo,
+                    "max_active_api_keys": max_keys,
                     "message": msg
                 })),
             )
@@ -2079,10 +2104,14 @@ fn receipt_to_public_response(rec: ReceiptRecord) -> PublicReceiptResponse {
 }
 
 fn tenant_to_public_response(rec: TenantRecord) -> PublicTenantResponse {
+    let is_demo_user = is_demo_wallet_provider(&rec.wallet_provider);
+    let max_active_api_keys = max_active_api_keys_for_provider(&rec.wallet_provider);
     PublicTenantResponse {
         tenant_id: rec.tenant_id,
         wallet_address: rec.wallet_address,
         wallet_provider: rec.wallet_provider,
+        is_demo_user,
+        max_active_api_keys,
         display_name: rec.display_name,
         seller_pay_to: rec.seller_pay_to,
         payload_retention_seconds: rec.payload_retention_seconds,
@@ -2550,6 +2579,53 @@ mod tests {
         let guest_json: Value = guest_resp.json().await.unwrap();
         assert_eq!(guest_json["tenant"]["wallet_provider"], "guest_testnet");
         assert_eq!(guest_json["tenant"]["display_name"], "Guest Sandbox");
+        assert_eq!(guest_json["tenant"]["is_demo_user"], true);
+        assert_eq!(guest_json["tenant"]["max_active_api_keys"], 1);
+
+        // 5b. Demo User Tenant B is strictly rate-limited to 1 active API key (HTTP 429 on 2nd).
+        let demo_key_1 = client
+            .post(format!("{base}/api/tenant/api-keys"))
+            .header("cookie", &cookie_b)
+            .json(&json!({ "label": "Demo Key 1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(demo_key_1.status(), StatusCode::CREATED);
+        let demo_key_1_json: Value = demo_key_1.json().await.unwrap();
+        let demo_key_1_id = demo_key_1_json["api_key"]["key_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let demo_key_2 = client
+            .post(format!("{base}/api/tenant/api-keys"))
+            .header("cookie", &cookie_b)
+            .json(&json!({ "label": "Demo Key 2 (must 429)" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(demo_key_2.status(), StatusCode::TOO_MANY_REQUESTS);
+        let demo_key_2_json: Value = demo_key_2.json().await.unwrap();
+        assert_eq!(demo_key_2_json["error"], "demo_api_key_limit_reached");
+        assert_eq!(demo_key_2_json["max_active_api_keys"], 1);
+
+        // After revoking Demo Key 1, Demo User can mint a replacement key cleanly.
+        let revoke_demo_1 = client
+            .delete(format!("{base}/api/tenant/api-keys/{demo_key_1_id}"))
+            .header("cookie", &cookie_b)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoke_demo_1.status(), StatusCode::OK);
+
+        let demo_key_3 = client
+            .post(format!("{base}/api/tenant/api-keys"))
+            .header("cookie", &cookie_b)
+            .json(&json!({ "label": "Demo Replacement Key" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(demo_key_3.status(), StatusCode::CREATED);
 
         // 6. Tenant B cannot see or revoke Tenant A's API key!
         let keys_b: Value = client
@@ -2561,7 +2637,16 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(keys_b["api_keys"].as_array().unwrap().len(), 0);
+        assert_eq!(keys_b["is_demo_user"], true);
+        assert_eq!(keys_b["max_active_api_keys"], 1);
+        assert_eq!(keys_b["active_api_keys"], 1);
+        assert!(
+            keys_b["api_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|k| k["key_id"] != key_id_a)
+        );
 
         let cross_revoke = client
             .delete(format!("{base}/api/tenant/api-keys/{key_id_a}"))

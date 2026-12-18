@@ -59,11 +59,11 @@
           </p>
 
           <div class="auth-gate-actions">
-            <button type="button" class="btn-white" data-open-wallet-modal>
-              Connect Stellar Wallet
+            <button id="gate-guest-btn" type="button" class="btn-white">
+              ⚡ Continue as Demo User (1-Click)
             </button>
-            <button id="gate-guest-btn" type="button" class="btn-ghost">
-              ⚡ Instant Testnet Tenant Pass
+            <button type="button" class="btn-ghost" data-open-wallet-modal>
+              Connect Stellar Wallet
             </button>
           </div>
 
@@ -77,11 +77,11 @@
           ></div>
 
           <div class="auth-gate-features" aria-label="Tenant isolation guarantees">
-            <span>Freighter SEP-43 · xBull · Albedo</span>
+            <span>Demo User: 1 active API key limit</span>
+            <span aria-hidden="true">·</span>
+            <span>Freighter · Albedo · xBull · LOBSTR (20 API keys)</span>
             <span aria-hidden="true">·</span>
             <span>PostgreSQL 16 Tenant Isolation</span>
-            <span aria-hidden="true">·</span>
-            <span>HttpOnly Session Cookies</span>
           </div>
         </div>
       </section>
@@ -660,6 +660,25 @@
                       at rest; plaintext is shown once.
                     </p>
                   </div>
+                  <span id="apikey-quota-pill" class="pill-badge">0 / 20 active</span>
+                </div>
+
+                <!-- DEMO USER RATE-LIMIT / QUOTA NOTICE -->
+                <div id="apikey-quota-banner" class="apikey-quota-banner" hidden>
+                  <div class="apikey-quota-copy">
+                    <div id="apikey-quota-title" class="apikey-quota-title">
+                      Demo User Rate Limit · Max 1 Active API Key
+                    </div>
+                    <p id="apikey-quota-desc" class="apikey-quota-desc">
+                      Demo User workspaces are strictly rate-limited to 1 active API key at a time
+                      (enforced in PostgreSQL with HTTP 429). Revoke your current key to rotate it,
+                      or connect a Stellar wallet (Freighter, Albedo, xBull, LOBSTR) to unlock up to
+                      20 keys.
+                    </p>
+                  </div>
+                  <button type="button" class="btn-ghost btn-sm" data-open-wallet-modal>
+                    Connect Stellar Wallet →
+                  </button>
                 </div>
 
                 <form id="apikey-create-form" class="apikey-create-row" novalidate>
@@ -970,6 +989,31 @@
         <div class="wallet-option-list" role="list">
           <button
             type="button"
+            class="wallet-option-row is-recommended"
+            data-wallet-provider="guest"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">⚡</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Continue as Demo User</span>
+                <span class="pill-badge is-emerald">1-Click Demo</span>
+                <span class="pill-badge is-amber">Max 1 API Key</span>
+              </span>
+              <span class="wallet-option-desc">
+                No extension needed — instant isolated Stellar Testnet dashboard (rate-limited to 1
+                active API key)
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <div class="wallet-divider-label" role="separator">
+            Or sign in with Stellar Wallet · Unlock up to 20 API keys
+          </div>
+
+          <button
+            type="button"
             class="wallet-option-row"
             data-wallet-provider="freighter"
             role="listitem"
@@ -978,10 +1022,32 @@
             <span class="wallet-option-body">
               <span class="wallet-option-head">
                 <span class="wallet-option-title">Freighter</span>
-                <span class="pill-badge">SEP-43 SIWS</span>
+                <span class="pill-badge">Official SDK · SEP-43</span>
+                <span class="pill-badge is-emerald" data-wallet-detected="freighter" hidden
+                  >Detected</span
+                >
               </span>
               <span class="wallet-option-desc">
-                Official Stellar Browser Extension · Sign domain-bound Ed25519 challenge
+                Official Stellar Browser Extension (v5/v6+) · Domain-bound Ed25519 SIWS challenge
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="albedo"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">A</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Albedo</span>
+                <span class="pill-badge">Web Signer · No Extension</span>
+              </span>
+              <span class="wallet-option-desc">
+                Instant web-based Stellar signer — works on desktop &amp; mobile with zero install
               </span>
             </span>
             <span class="wallet-option-arrow" aria-hidden="true">→</span>
@@ -998,6 +1064,9 @@
               <span class="wallet-option-head">
                 <span class="wallet-option-title">xBull Wallet</span>
                 <span class="pill-badge">Extension</span>
+                <span class="pill-badge is-emerald" data-wallet-detected="xbull" hidden
+                  >Detected</span
+                >
               </span>
               <span class="wallet-option-desc">
                 Stellar Browser Extension · Connect public key &amp; verify SIWS signature
@@ -1009,37 +1078,20 @@
           <button
             type="button"
             class="wallet-option-row"
-            data-wallet-provider="albedo"
+            data-wallet-provider="lobstr"
             role="listitem"
           >
-            <span class="wallet-option-icon" aria-hidden="true">A</span>
+            <span class="wallet-option-icon" aria-hidden="true">L</span>
             <span class="wallet-option-body">
               <span class="wallet-option-head">
-                <span class="wallet-option-title">Albedo</span>
-                <span class="pill-badge">Web Signer</span>
+                <span class="wallet-option-title">LOBSTR Signer</span>
+                <span class="pill-badge">Extension</span>
+                <span class="pill-badge is-emerald" data-wallet-detected="lobstr" hidden
+                  >Detected</span
+                >
               </span>
               <span class="wallet-option-desc">
-                Web-based Stellar Signer — no browser extension required
-              </span>
-            </span>
-            <span class="wallet-option-arrow" aria-hidden="true">→</span>
-          </button>
-
-          <button
-            type="button"
-            class="wallet-option-row is-recommended"
-            data-wallet-provider="guest"
-            role="listitem"
-          >
-            <span class="wallet-option-icon" aria-hidden="true">⚡</span>
-            <span class="wallet-option-body">
-              <span class="wallet-option-head">
-                <span class="wallet-option-title">Instant Testnet Tenant Pass</span>
-                <span class="pill-badge is-emerald">Recommended for Judges</span>
-              </span>
-              <span class="wallet-option-desc">
-                No extension needed — provisions an isolated Stellar G... tenant in PostgreSQL 16 in
-                &lt;200ms
+                LOBSTR Signer Extension · Sign SEP-43 Stellar authentication message
               </span>
             </span>
             <span class="wallet-option-arrow" aria-hidden="true">→</span>

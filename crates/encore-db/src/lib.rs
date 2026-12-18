@@ -7,4 +7,7 @@ pub use models::{
     ChallengeRecord, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord,
     TenantAuthChallengeRecord, TenantRecord, TenantStats,
 };
-pub use repo::EncoreDb;
+pub use repo::{
+    EncoreDb, MAX_ACTIVE_DEMO_API_KEYS, MAX_ACTIVE_TENANT_API_KEYS, is_demo_wallet_provider,
+    max_active_api_keys_for_provider,
+};
