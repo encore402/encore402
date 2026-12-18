@@ -1601,12 +1601,12 @@ code {
   color: var(--text);
 }
 
-/* Split Technical Inspector (Strictly inside /dashboard) */
+/* Full-Width Stacked Technical Inspector (No cramped 2-column split inside /dashboard) */
 .inspector-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
 }
 
 .inspector-card {
@@ -1708,35 +1708,45 @@ code {
   margin: 0;
   color: var(--text);
   min-width: 0;
-  word-break: break-all;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.kv-row dd.hash {
   overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 /* 6-Row Cryptographic XDR Diff Table */
 .xdr-diff-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
 }
 
 .xdr-diff-table th {
-  padding: 8px 8px 8px 0;
+  padding: 10px 16px 10px 0;
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-strong);
   text-align: left;
+  white-space: nowrap;
 }
 
 .xdr-diff-table td {
-  padding: 9px 8px 9px 0;
+  padding: 11px 16px 11px 0;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
-  vertical-align: top;
-  word-break: break-all;
-  overflow-wrap: anywhere;
+  vertical-align: middle;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.xdr-diff-table td:first-child {
+  white-space: nowrap;
 }
 
 .xdr-diff-table tr.is-diff-row td {
