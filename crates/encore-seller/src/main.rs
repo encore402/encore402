@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use encore_seller::{SellerConfig, SellerState, build_router};
 use tokio::net::TcpListener;
 use tracing::info;
@@ -37,9 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "encore-seller listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

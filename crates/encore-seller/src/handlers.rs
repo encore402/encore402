@@ -1,14 +1,15 @@
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, RETRY_AFTER, SET_COOKIE,
 };
-use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -365,10 +366,12 @@ pub async fn demo_status(State(state): State<SellerState>) -> Response<Body> {
 
 pub async fn demo_run(
     State(state): State<SellerState>,
+    extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<DemoRunRequest>,
 ) -> Response<Body> {
-    let client_ip = extract_client_ip(&headers);
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let client_ip = extract_client_ip_with_peer(&headers, peer);
     if let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(&client_ip) {
         return rate_limit_exceeded_response("/api/demo/run", retry_after_seconds);
     }
@@ -1266,10 +1269,12 @@ pub async fn auth_verify(
 
 pub async fn auth_guest(
     State(state): State<SellerState>,
+    extensions: Extensions,
     headers: HeaderMap,
     body: Option<Json<AuthGuestRequest>>,
 ) -> Response<Body> {
-    let client_ip = extract_client_ip(&headers);
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let client_ip = extract_client_ip_with_peer(&headers, peer);
     if let Err(retry_after_seconds) = state.auth_guest_limiter.check_and_record(&client_ip) {
         return rate_limit_exceeded_response("/api/auth/guest", retry_after_seconds);
     }
@@ -2301,6 +2306,30 @@ fn sanitize_client_ip(raw: &str) -> Option<String> {
     Some(trimmed.to_ascii_lowercase())
 }
 
+fn is_trusted_proxy_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || ((v6.segments()[0] & 0xfe00) == 0xfc00) // RFC 4193 ULA
+        }
+    }
+}
+
+pub(crate) fn extract_client_ip_with_peer(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    if let Some(addr) = peer {
+        if !is_trusted_proxy_ip(addr.ip()) {
+            // Direct public peer: never trust client-spoofable forwarding headers (CWE-807).
+            return addr.ip().to_string();
+        }
+        let forwarded = extract_client_ip(headers);
+        if forwarded != "unknown" {
+            return forwarded;
+        }
+        return addr.ip().to_string();
+    }
+    extract_client_ip(headers)
+}
+
 pub(crate) fn extract_client_ip(headers: &HeaderMap) -> String {
     if let Some(ip) = headers
         .get("cf-connecting-ip")
@@ -2583,6 +2612,20 @@ mod tests {
             HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
         );
         assert_eq!(extract_client_ip(&both), "198.51.100.42");
+
+        // Direct public socket peer cannot spoof forwarding headers (CWE-807).
+        let public_peer: SocketAddr = "203.0.113.55:54321".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_peer(&both, Some(public_peer)),
+            "203.0.113.55"
+        );
+
+        // Trusted private reverse proxy (Docker/Traefik) honors CF-Connecting-IP.
+        let proxy_peer: SocketAddr = "172.18.0.1:44321".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_peer(&both, Some(proxy_peer)),
+            "198.51.100.42"
+        );
     }
 
     #[tokio::test]

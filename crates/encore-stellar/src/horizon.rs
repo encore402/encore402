@@ -137,8 +137,8 @@ pub async fn fund_testnet_account_with_usdc(
             source_account: None,
             body: OperationBody::PathPaymentStrictReceive(PathPaymentStrictReceiveOp {
                 send_asset: Asset::Native,
-                // Allow up to 500 Testnet XLM for the Testnet swap (Testnet DEX spreads can be wide)
-                send_max: 500 * 10_000_000,
+                // Allow up to 2,000 Testnet XLM for a 5.00 USDC Testnet swap (Testnet DEX spreads can be wide)
+                send_max: 2_000 * 10_000_000,
                 destination: MuxedAccount::Ed25519(Uint256(pk_bytes)),
                 dest_asset: usdc_asset,
                 dest_amount: swap_usdc_stroops,
