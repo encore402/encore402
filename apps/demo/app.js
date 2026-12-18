@@ -665,11 +665,8 @@
 
   const FREIGHTER_SDK_URL =
     "https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6.0.2/+esm";
-  const ALBEDO_SDK_URL =
-    "https://cdn.jsdelivr.net/npm/@albedo-link/intent@0.13.0/+esm";
 
   let cachedFreighterSdkPromise = null;
-  let cachedAlbedoSdkPromise = null;
 
   function loadFreighterSdk() {
     if (!cachedFreighterSdkPromise) {
@@ -678,15 +675,6 @@
         .catch(() => window.freighterApi || null);
     }
     return cachedFreighterSdkPromise;
-  }
-
-  function loadAlbedoSdk() {
-    if (!cachedAlbedoSdkPromise) {
-      cachedAlbedoSdkPromise = import(ALBEDO_SDK_URL)
-        .then((mod) => mod?.default || mod || null)
-        .catch(() => null);
-    }
-    return cachedAlbedoSdkPromise;
   }
 
   async function detectInstalledWallets() {
@@ -917,25 +905,8 @@
     setWalletButtonsBusy(true);
     let popup = null;
     try {
-      const albedoSdk = await loadAlbedoSdk();
-      if (
-        albedoSdk &&
-        typeof albedoSdk.publicKey === "function" &&
-        typeof albedoSdk.signMessage === "function"
-      ) {
-        setWalletModalStatus("", "Opening Albedo Web Signer for public key approval...");
-        const keyRes = await albedoSdk.publicKey({});
-        const pubkey = keyRes?.pubkey || "";
-        if (!pubkey) {
-          throw new Error("Albedo did not return a Stellar public key.");
-        }
-        await runSiwsChallengeAndVerify(pubkey, "albedo", async (message, addr) => {
-          const signRes = await albedoSdk.signMessage({ message, pubkey: addr });
-          return signRes?.message_signature || signRes?.signature || "";
-        });
-        return;
-      }
-
+      // Open a single popup synchronously inside the user click gesture and reuse it
+      // across public_key -> sign_message so browser popup blockers never block step 2.
       popup = window.open(
         "about:blank",
         "encore402_albedo",
@@ -2873,9 +2844,13 @@
     async function loadTenantApiKeys() {
       const tbody = el("tenant-apikeys-tbody");
       if (!tbody) return;
+      const reqTenantId = authState.tenant?.tenant_id || null;
 
       try {
         const res = await fetchJson("/api/tenant/api-keys");
+        if ((authState.tenant?.tenant_id || null) !== reqTenantId) {
+          return;
+        }
         if (!res.ok || !res.json) {
           tbody.replaceChildren();
           const tr = document.createElement("tr");
