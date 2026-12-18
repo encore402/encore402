@@ -5,7 +5,9 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, SET_COOKIE};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, RETRY_AFTER, SET_COOKIE,
+};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use base64::Engine;
@@ -31,9 +33,9 @@ use tracing::{error, info, warn};
 use crate::SellerState;
 use crate::tenant_auth::{
     SESSION_TTL_SECONDS, SessionClaims, build_logout_cookie, build_session_cookie,
-    canonical_siws_message, extract_session_cookie, generate_ephemeral_guest_wallet,
-    generate_tenant_api_key, sign_session_token, validate_stellar_g_address, verify_session_token,
-    verify_siws_signature,
+    canonical_siws_message, extract_api_key_header, extract_session_cookie,
+    generate_ephemeral_guest_wallet, generate_tenant_api_key, hash_api_key, sign_session_token,
+    validate_stellar_g_address, verify_session_token, verify_siws_signature,
 };
 
 const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
@@ -264,6 +266,18 @@ fn serve_embedded_static(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    resp.headers_mut().insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
     if let Ok(len_val) = HeaderValue::from_str(&contents.len().to_string()) {
         resp.headers_mut().insert(CONTENT_LENGTH, len_val);
     }
@@ -354,14 +368,19 @@ pub async fn demo_run(
     headers: HeaderMap,
     Json(req): Json<DemoRunRequest>,
 ) -> Response<Body> {
+    let client_ip = extract_client_ip(&headers);
+    if let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(&client_ip) {
+        return rate_limit_exceeded_response("/api/demo/run", retry_after_seconds);
+    }
+
     let base_url = match require_demo_buyer_url(&state) {
         Ok(url) => url,
         Err(resp) => return resp,
     };
 
-    // Resolve optional authenticated tenant session so live demo runs attach to the caller's private ledger.
-    let session_tenant_id = match resolve_authenticated_tenant(&state, &headers).await {
-        Ok(Some(tenant)) => Some(tenant.tenant_id),
+    // Resolve optional authenticated tenant session or API key so live demo runs attach to the caller's private ledger.
+    let session_tenant_id = match resolve_cookie_or_api_key_tenant(&state, &headers).await {
+        Ok(Some(auth)) => Some(auth.tenant.tenant_id),
         Ok(None) => None,
         Err(err) => {
             warn!(error = %err, "failed to resolve optional tenant session during /api/demo/run");
@@ -1247,8 +1266,14 @@ pub async fn auth_verify(
 
 pub async fn auth_guest(
     State(state): State<SellerState>,
+    headers: HeaderMap,
     body: Option<Json<AuthGuestRequest>>,
 ) -> Response<Body> {
+    let client_ip = extract_client_ip(&headers);
+    if let Err(retry_after_seconds) = state.auth_guest_limiter.check_and_record(&client_ip) {
+        return rate_limit_exceeded_response("/api/auth/guest", retry_after_seconds);
+    }
+
     let custom_label = match body.and_then(|Json(req)| req.label) {
         Some(raw) if !raw.trim().is_empty() => match validate_printable_label(&raw, "label") {
             Ok(valid) => Some(valid),
@@ -1292,8 +1317,8 @@ pub async fn auth_guest(
 }
 
 pub async fn auth_me(State(state): State<SellerState>, headers: HeaderMap) -> Response<Body> {
-    let tenant = match resolve_authenticated_tenant(&state, &headers).await {
-        Ok(Some(t)) => t,
+    let auth = match resolve_cookie_or_api_key_tenant(&state, &headers).await {
+        Ok(Some(a)) => a,
         Ok(None) => {
             let mut resp = (
                 StatusCode::OK,
@@ -1313,10 +1338,10 @@ pub async fn auth_me(State(state): State<SellerState>, headers: HeaderMap) -> Re
         }
     };
 
-    let stats = match state.db.get_tenant_stats(&tenant.tenant_id).await {
+    let stats = match state.db.get_tenant_stats(&auth.tenant.tenant_id).await {
         Ok(s) => s,
         Err(err) => {
-            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to load tenant stats");
+            error!(tenant_id = %auth.tenant.tenant_id, error = %err, "failed to load tenant stats");
             return internal_error_response("Failed to load tenant workspace statistics");
         }
     };
@@ -1325,7 +1350,8 @@ pub async fn auth_me(State(state): State<SellerState>, headers: HeaderMap) -> Re
         StatusCode::OK,
         Json(json!({
             "authenticated": true,
-            "tenant": tenant_to_public_response(tenant),
+            "auth_method": auth.auth_method.as_str(),
+            "tenant": tenant_to_public_response(auth.tenant),
             "stats": {
                 "total_receipts": stats.total_receipts,
                 "paid_receipts": stats.paid_receipts,
@@ -1361,10 +1387,11 @@ pub async fn tenant_receipts(
     State(state): State<SellerState>,
     headers: HeaderMap,
 ) -> Response<Body> {
-    let tenant = match require_authenticated_tenant(&state, &headers).await {
-        Ok(t) => t,
+    let auth = match require_cookie_or_api_key_tenant(&state, &headers).await {
+        Ok(a) => a,
         Err(resp) => return resp,
     };
+    let tenant = auth.tenant;
 
     let receipts = match state.db.list_tenant_receipts(&tenant.tenant_id, 100).await {
         Ok(rows) => rows,
@@ -1397,10 +1424,11 @@ pub async fn tenant_update_settings(
     headers: HeaderMap,
     Json(req): Json<UpdateTenantSettingsRequest>,
 ) -> Response<Body> {
-    let tenant = match require_authenticated_tenant(&state, &headers).await {
-        Ok(t) => t,
+    let auth = match require_cookie_or_api_key_tenant(&state, &headers).await {
+        Ok(a) => a,
         Err(resp) => return resp,
     };
+    let tenant = auth.tenant;
 
     let display_name = match req.display_name {
         Some(raw) => match validate_printable_label(&raw, "display_name") {
@@ -2160,6 +2188,26 @@ fn authenticated_tenant_response(state: &SellerState, tenant: TenantRecord) -> R
     resp
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TenantAuthMethod {
+    SessionCookie,
+    ApiKey,
+}
+
+impl TenantAuthMethod {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionCookie => "session_cookie",
+            Self::ApiKey => "api_key",
+        }
+    }
+}
+
+struct AuthenticatedTenant {
+    tenant: TenantRecord,
+    auth_method: TenantAuthMethod,
+}
+
 async fn resolve_authenticated_tenant(
     state: &SellerState,
     headers: &HeaderMap,
@@ -2178,6 +2226,26 @@ async fn resolve_authenticated_tenant(
         return Ok(None);
     }
     Ok(Some(tenant))
+}
+
+async fn resolve_cookie_or_api_key_tenant(
+    state: &SellerState,
+    headers: &HeaderMap,
+) -> Result<Option<AuthenticatedTenant>, DbError> {
+    if let Some(plaintext_key) = extract_api_key_header(headers) {
+        let key_hash = hash_api_key(&plaintext_key);
+        let tenant = state.db.find_tenant_by_api_key_hash(&key_hash).await?;
+        return Ok(tenant.map(|t| AuthenticatedTenant {
+            tenant: t,
+            auth_method: TenantAuthMethod::ApiKey,
+        }));
+    }
+
+    let tenant = resolve_authenticated_tenant(state, headers).await?;
+    Ok(tenant.map(|t| AuthenticatedTenant {
+        tenant: t,
+        auth_method: TenantAuthMethod::SessionCookie,
+    }))
 }
 
 async fn require_authenticated_tenant(
@@ -2199,6 +2267,77 @@ async fn require_authenticated_tenant(
             Err(internal_error_response("Failed to verify session"))
         }
     }
+}
+
+async fn require_cookie_or_api_key_tenant(
+    state: &SellerState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedTenant, Response<Body>> {
+    match resolve_cookie_or_api_key_tenant(state, headers).await {
+        Ok(Some(auth)) => Ok(auth),
+        Ok(None) => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "unauthorized",
+                "message": "Authentication required"
+            })),
+        )
+            .into_response()),
+        Err(err) => {
+            error!(error = %err, "failed to verify tenant authentication");
+            Err(internal_error_response("Failed to verify authentication"))
+        }
+    }
+}
+
+fn sanitize_client_ip(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+pub(crate) fn extract_client_ip(headers: &HeaderMap) -> String {
+    if let Some(ip) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_client_ip)
+    {
+        return ip;
+    }
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.split(',').next())
+        .and_then(sanitize_client_ip)
+    {
+        return ip;
+    }
+    "unknown".to_string()
+}
+
+fn rate_limit_exceeded_response(endpoint: &str, retry_after_seconds: u64) -> Response<Body> {
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "error": "rate_limit_exceeded",
+            "message": format!(
+                "Too many requests to {endpoint}. Please retry after {retry_after_seconds} seconds."
+            ),
+            "retry_after_seconds": retry_after_seconds
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after_seconds.to_string()) {
+        resp.headers_mut().insert(RETRY_AFTER, val);
+    }
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 fn validate_printable_label(raw: &str, field: &'static str) -> Result<String, String> {
@@ -2283,6 +2422,19 @@ mod tests {
             get_resp.headers().get(CONTENT_TYPE).unwrap(),
             "text/html; charset=utf-8"
         );
+        assert_eq!(
+            get_resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(get_resp.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            get_resp.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(
+            get_resp.headers().get("permissions-policy").unwrap(),
+            "camera=(), microphone=(), geolocation=()"
+        );
 
         for resp in [
             demo_dashboard(Method::GET).await,
@@ -2293,6 +2445,15 @@ mod tests {
             assert_eq!(
                 resp.headers().get(CONTENT_TYPE).unwrap(),
                 "text/html; charset=utf-8"
+            );
+            assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
+            assert_eq!(
+                resp.headers().get("referrer-policy").unwrap(),
+                "strict-origin-when-cross-origin"
+            );
+            assert_eq!(
+                resp.headers().get("permissions-policy").unwrap(),
+                "camera=(), microphone=(), geolocation=()"
             );
         }
 
@@ -2400,6 +2561,44 @@ mod tests {
         assert!(validate_printable_label("bad\nlabel", "label").is_err());
     }
 
+    #[test]
+    fn extract_client_ip_prefers_cf_connecting_ip_then_xff_then_unknown() {
+        let empty = HeaderMap::new();
+        assert_eq!(extract_client_ip(&empty), "unknown");
+
+        let mut xff_only = HeaderMap::new();
+        xff_only.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static(" 203.0.113.9, 10.0.0.1 "),
+        );
+        assert_eq!(extract_client_ip(&xff_only), "203.0.113.9");
+
+        let mut both = HeaderMap::new();
+        both.insert(
+            "cf-connecting-ip",
+            HeaderValue::from_static("198.51.100.42"),
+        );
+        both.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
+        );
+        assert_eq!(extract_client_ip(&both), "198.51.100.42");
+    }
+
+    #[tokio::test]
+    async fn rate_limit_exceeded_response_sets_429_retry_after_and_json() {
+        let resp = rate_limit_exceeded_response("/api/demo/run", 123);
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.headers().get(RETRY_AFTER).unwrap(), "123");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 16)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "rate_limit_exceeded");
+        assert_eq!(body["retry_after_seconds"], 123);
+        assert!(body["message"].as_str().unwrap().contains("/api/demo/run"));
+    }
+
     #[tokio::test]
     async fn tenant_auth_and_isolation_http_end_to_end() {
         let Ok(db_url) = std::env::var("DATABASE_URL") else {
@@ -2434,6 +2633,7 @@ mod tests {
         let state = crate::SellerState::from_config(config)
             .await
             .expect("build seller state");
+        let db_for_seed = state.db.clone();
         let app = crate::build_router(state);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -2446,6 +2646,19 @@ mod tests {
 
         let base = format!("http://{addr}");
         let client = reqwest::Client::new();
+
+        // 0. Embedded static HTML emits hardened security headers.
+        let index_resp = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        assert_eq!(index_resp.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            index_resp.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(
+            index_resp.headers().get("permissions-policy").unwrap(),
+            "camera=(), microphone=(), geolocation=()"
+        );
 
         // 1. Unauthenticated /api/auth/me returns 200 { authenticated: false, tenant: null }.
         let me_unauth: Value = client
@@ -2524,6 +2737,24 @@ mod tests {
         let verify_json: Value = verify_resp.json().await.unwrap();
         assert_eq!(verify_json["authenticated"], true);
         assert_eq!(verify_json["tenant"]["wallet_provider"], "freighter");
+        let tenant_id_a = verify_json["tenant"]["tenant_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // /api/auth/me reports auth_method = "session_cookie" for cookie auth.
+        let me_cookie_a: Value = client
+            .get(format!("{base}/api/auth/me"))
+            .header("cookie", &cookie_a)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me_cookie_a["authenticated"], true);
+        assert_eq!(me_cookie_a["auth_method"], "session_cookie");
+        assert_eq!(me_cookie_a["tenant"]["tenant_id"], tenant_id_a);
 
         // 4. Tenant A updates settings and creates an API key.
         let patch_resp = client
@@ -2551,12 +2782,8 @@ mod tests {
         assert_eq!(key_resp.status(), StatusCode::CREATED);
         let key_json: Value = key_resp.json().await.unwrap();
         let key_id_a = key_json["api_key"]["key_id"].as_str().unwrap().to_string();
-        assert!(
-            key_json["plaintext_key"]
-                .as_str()
-                .unwrap()
-                .starts_with("enc_live_")
-        );
+        let plaintext_key_a = key_json["plaintext_key"].as_str().unwrap().to_string();
+        assert!(plaintext_key_a.starts_with("enc_live_"));
 
         // 5. Guest Tenant B provisions an isolated workspace.
         let guest_resp = client
@@ -2577,10 +2804,164 @@ mod tests {
             .unwrap()
             .to_string();
         let guest_json: Value = guest_resp.json().await.unwrap();
+        let tenant_id_b = guest_json["tenant"]["tenant_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert_eq!(guest_json["tenant"]["wallet_provider"], "guest_testnet");
         assert_eq!(guest_json["tenant"]["display_name"], "Guest Sandbox");
         assert_eq!(guest_json["tenant"]["is_demo_user"], true);
         assert_eq!(guest_json["tenant"]["max_active_api_keys"], 1);
+
+        // Seed one receipt owned by Tenant A and one owned by Tenant B to prove API-key isolation.
+        let seed_receipt = |pid: &str, nonce_val: i64, entry_fp: &str| NewPendingReceipt {
+            payment_id: pid.to_string(),
+            payer_address: wallet_a.clone(),
+            recipient_address: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK"
+                .to_string(),
+            network: STELLAR_TESTNET_NETWORK.to_string(),
+            asset_contract: STELLAR_TESTNET_USDC_SAC.to_string(),
+            amount_stroops: 100_000,
+            request_fingerprint: format!("fp-{pid}"),
+            auth_nonce: nonce_val,
+            signature_expiration_ledger: 999_999,
+            auth_entry_fingerprint: entry_fp.to_string(),
+            auth_intent_fingerprint: format!("intent-{pid}"),
+            start_ledger: 100,
+            payload_ciphertext: vec![1, 2, 3],
+            payload_nonce: vec![0; 12],
+            payload_sha256: "00".repeat(32),
+            retention_seconds: 600,
+        };
+        let pid_a = format!("pay-ten-a-{}", uuid::Uuid::new_v4().simple());
+        let pid_b = format!("pay-ten-b-{}", uuid::Uuid::new_v4().simple());
+        db_for_seed
+            .lock_pending_receipt(&seed_receipt(&pid_a, 1001, &format!("entry-{pid_a}")))
+            .await
+            .expect("seed receipt A");
+        db_for_seed
+            .attach_receipt_to_tenant(&pid_a, &tenant_id_a)
+            .await
+            .expect("attach receipt A");
+        db_for_seed
+            .lock_pending_receipt(&seed_receipt(&pid_b, 1002, &format!("entry-{pid_b}")))
+            .await
+            .expect("seed receipt B");
+        db_for_seed
+            .attach_receipt_to_tenant(&pid_b, &tenant_id_b)
+            .await
+            .expect("attach receipt B");
+
+        // 5a. Active enc_live_... API key works with BOTH Authorization: Bearer and X-API-Key
+        // and returns ONLY the owning tenant's receipts.
+        let bearer_receipts_resp = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .header("authorization", format!("Bearer {plaintext_key_a}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bearer_receipts_resp.status(), StatusCode::OK);
+        let bearer_receipts: Value = bearer_receipts_resp.json().await.unwrap();
+        assert_eq!(bearer_receipts["tenant_id"], tenant_id_a);
+        let bearer_ids: Vec<&str> = bearer_receipts["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["payment_id"].as_str())
+            .collect();
+        assert!(bearer_ids.contains(&pid_a.as_str()));
+        assert!(!bearer_ids.contains(&pid_b.as_str()));
+
+        let x_api_key_receipts_resp = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .header("x-api-key", &plaintext_key_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(x_api_key_receipts_resp.status(), StatusCode::OK);
+        let x_api_key_receipts: Value = x_api_key_receipts_resp.json().await.unwrap();
+        assert_eq!(x_api_key_receipts["tenant_id"], tenant_id_a);
+        assert!(
+            x_api_key_receipts["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["payment_id"] == pid_a)
+        );
+        assert!(
+            x_api_key_receipts["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["payment_id"] != pid_b)
+        );
+
+        // /api/auth/me works with Bearer API key and returns auth_method = "api_key".
+        let me_api_key: Value = client
+            .get(format!("{base}/api/auth/me"))
+            .header("authorization", format!("bearer {plaintext_key_a}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me_api_key["authenticated"], true);
+        assert_eq!(me_api_key["auth_method"], "api_key");
+        assert_eq!(me_api_key["tenant"]["tenant_id"], tenant_id_a);
+
+        // PATCH /api/tenant/settings also accepts X-API-Key authentication.
+        let api_key_patch = client
+            .patch(format!("{base}/api/tenant/settings"))
+            .header("x-api-key", &plaintext_key_a)
+            .json(&json!({ "display_name": "Freighter API Desk" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_key_patch.status(), StatusCode::OK);
+        let api_key_patch_json: Value = api_key_patch.json().await.unwrap();
+        assert_eq!(
+            api_key_patch_json["tenant"]["display_name"],
+            "Freighter API Desk"
+        );
+
+        // Invalid API key returns 401 Unauthorized.
+        let invalid_key_resp = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .header(
+                "authorization",
+                format!("Bearer enc_live_{}", "ab".repeat(24)),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid_key_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Least privilege: API key CANNOT mint, list, or revoke API keys (cookie-only -> 401).
+        let api_key_create_denied = client
+            .post(format!("{base}/api/tenant/api-keys"))
+            .header("authorization", format!("Bearer {plaintext_key_a}"))
+            .json(&json!({ "label": "Escalation Attempt" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_key_create_denied.status(), StatusCode::UNAUTHORIZED);
+
+        let api_key_list_denied = client
+            .get(format!("{base}/api/tenant/api-keys"))
+            .header("x-api-key", &plaintext_key_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_key_list_denied.status(), StatusCode::UNAUTHORIZED);
+
+        let api_key_revoke_denied = client
+            .delete(format!("{base}/api/tenant/api-keys/{key_id_a}"))
+            .header("authorization", format!("Bearer {plaintext_key_a}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api_key_revoke_denied.status(), StatusCode::UNAUTHORIZED);
 
         // 5b. Demo User Tenant B is strictly rate-limited to 1 active API key (HTTP 429 on 2nd).
         let demo_key_1 = client
@@ -2656,7 +3037,7 @@ mod tests {
             .unwrap();
         assert_eq!(cross_revoke.status(), StatusCode::NOT_FOUND);
 
-        // 7. Tenant A revokes its own API key and logs out.
+        // 7. Tenant A revokes its own API key -> key immediately returns 401!
         let own_revoke = client
             .delete(format!("{base}/api/tenant/api-keys/{key_id_a}"))
             .header("cookie", &cookie_a)
@@ -2666,6 +3047,22 @@ mod tests {
         assert_eq!(own_revoke.status(), StatusCode::OK);
         let own_revoke_json: Value = own_revoke.json().await.unwrap();
         assert_eq!(own_revoke_json["revoked"], true);
+
+        let revoked_bearer_resp = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .header("authorization", format!("Bearer {plaintext_key_a}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked_bearer_resp.status(), StatusCode::UNAUTHORIZED);
+
+        let revoked_x_api_resp = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .header("x-api-key", &plaintext_key_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(revoked_x_api_resp.status(), StatusCode::UNAUTHORIZED);
 
         let logout_resp = client
             .post(format!("{base}/api/auth/logout"))
@@ -2682,6 +3079,60 @@ mod tests {
                 .to_str()
                 .unwrap()
                 .contains("Max-Age=0")
+        );
+
+        // 8. Per-IP rate limiter rejects request N+1 with 429 Too Many Requests + Retry-After.
+        let demo_ip = "203.0.113.55";
+        for _ in 0..crate::DEMO_RUN_RATE_LIMIT_MAX {
+            let resp = client
+                .post(format!("{base}/api/demo/run"))
+                .header("cf-connecting-ip", demo_ip)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let demo_throttled = client
+            .post(format!("{base}/api/demo/run"))
+            .header("cf-connecting-ip", demo_ip)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(demo_throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(demo_throttled.headers().get(RETRY_AFTER).is_some());
+        let demo_throttled_json: Value = demo_throttled.json().await.unwrap();
+        assert_eq!(demo_throttled_json["error"], "rate_limit_exceeded");
+        assert!(demo_throttled_json["retry_after_seconds"].as_u64().unwrap() >= 1);
+
+        let guest_ip = "198.51.100.88";
+        for _ in 0..crate::AUTH_GUEST_RATE_LIMIT_MAX {
+            let resp = client
+                .post(format!("{base}/api/auth/guest"))
+                .header("cf-connecting-ip", guest_ip)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        let guest_throttled = client
+            .post(format!("{base}/api/auth/guest"))
+            .header("cf-connecting-ip", guest_ip)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(guest_throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(guest_throttled.headers().get(RETRY_AFTER).is_some());
+        let guest_throttled_json: Value = guest_throttled.json().await.unwrap();
+        assert_eq!(guest_throttled_json["error"], "rate_limit_exceeded");
+        assert!(
+            guest_throttled_json["retry_after_seconds"]
+                .as_u64()
+                .unwrap()
+                >= 1
         );
 
         server.abort();

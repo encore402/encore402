@@ -87,73 +87,75 @@
           </div>
 
           <h3>What <span class="mono">./scripts/up.sh</span> Automates</h3>
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Step</th>
-                <th>Behavior</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>AES-256-GCM Key Generation</strong></td>
-                <td>
-                  Copies <span class="mono">.env.example</span> to <span class="mono">.env</span>
-                  (mode <span class="mono">0600</span>) and generates a fresh 64-hex-char
-                  <span class="mono">ENCORE_ENCRYPTION_KEY</span> locally via
-                  <span class="mono">openssl rand -hex 32</span> (with
-                  <span class="mono">python3</span> fallback). The secret is never printed to
-                  stdout.
-                </td>
-              </tr>
-              <tr>
-                <td><strong>5 Docker Services</strong></td>
-                <td>
-                  Builds and launches <span class="mono">postgres</span> (PostgreSQL 16 +
-                  migrations), <span class="mono">proxy</span> (fault-injection proxy on
-                  <span class="mono">:4021</span>), <span class="mono">seller</span> (x402 API +
-                  embedded UI on <span class="mono">:4020</span>), <span class="mono">worker</span>
-                  (pure public-RPC reconciler), and <span class="mono">buyer</span> (isolated
-                  Testnet signer on <span class="mono">:4022</span>).
-                </td>
-              </tr>
-              <tr>
-                <td><strong>Auto-Funded Testnet Demo Buyer</strong></td>
-                <td>
-                  When <span class="mono">DEMO_BUYER_SECRET</span> is left blank,
-                  <span class="mono">encore-buyer</span> generates an ephemeral Stellar Testnet
-                  Ed25519 keypair, funds XLM via Friendbot, adds the Testnet USDC trustline, and
-                  swaps XLM for Testnet USDC on the Testnet DEX automatically.
-                </td>
-              </tr>
-              <tr>
-                <td><strong>Manual Stellar Faucet Fallback</strong></td>
-                <td>
-                  If Friendbot or Testnet DEX liquidity is temporarily rate-limited, fund any
-                  Testnet account via the
-                  <a
-                    href="https://developers.stellar.org/docs/build/agentic-payments/x402/quickstart-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >Stellar x402 Quickstart Guide</a
-                  >,
-                  <a
-                    href="https://friendbot.stellar.org"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >Stellar Friendbot</a
-                  >, or
-                  <a
-                    href="https://faucet.circle.com/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >Circle Testnet USDC Faucet</a
-                  >, then set <span class="mono">DEMO_BUYER_SECRET</span> in
-                  <span class="mono">.env</span>.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Step</th>
+                  <th>Behavior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>AES-256-GCM Key Generation</strong></td>
+                  <td>
+                    Copies <span class="mono">.env.example</span> to <span class="mono">.env</span>
+                    (mode <span class="mono">0600</span>) and generates a fresh 64-hex-char
+                    <span class="mono">ENCORE_ENCRYPTION_KEY</span> locally via
+                    <span class="mono">openssl rand -hex 32</span> (with
+                    <span class="mono">python3</span> fallback). The secret is never printed to
+                    stdout.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>5 Docker Services</strong></td>
+                  <td>
+                    Builds and launches <span class="mono">postgres</span> (PostgreSQL 16 +
+                    migrations), <span class="mono">proxy</span> (fault-injection proxy on
+                    <span class="mono">:4021</span>), <span class="mono">seller</span> (x402 API +
+                    embedded UI on <span class="mono">:4020</span>), <span class="mono">worker</span>
+                    (pure public-RPC reconciler), and <span class="mono">buyer</span> (isolated
+                    Testnet signer on <span class="mono">:4022</span>).
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>Auto-Funded Testnet Demo Buyer</strong></td>
+                  <td>
+                    When <span class="mono">DEMO_BUYER_SECRET</span> is left blank,
+                    <span class="mono">encore-buyer</span> generates an ephemeral Stellar Testnet
+                    Ed25519 keypair, funds XLM via Friendbot, adds the Testnet USDC trustline, and
+                    swaps XLM for Testnet USDC on the Testnet DEX automatically.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>Manual Stellar Faucet Fallback</strong></td>
+                  <td>
+                    If Friendbot or Testnet DEX liquidity is temporarily rate-limited, fund any
+                    Testnet account via the
+                    <a
+                      href="https://developers.stellar.org/docs/build/agentic-payments/x402/quickstart-guide"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >Stellar x402 Quickstart Guide</a
+                    >,
+                    <a
+                      href="https://friendbot.stellar.org"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >Stellar Friendbot</a
+                    >, or
+                    <a
+                      href="https://faucet.circle.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >Circle Testnet USDC Faucet</a
+                    >, then set <span class="mono">DEMO_BUYER_SECRET</span> in
+                    <span class="mono">.env</span>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
           <p style="margin-top: 16px;">
             Once healthy, open <span class="mono">http://localhost:4020</span> (or visit
@@ -172,91 +174,93 @@
             <span class="mono">txHash</span> values or calling private facilitator status endpoints.
           </p>
 
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Step</th>
-                <th>Stage</th>
-                <th>Guarantee &amp; Mechanics</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="mono">01</td>
-                <td><strong>402 Offer</strong></td>
-                <td>
-                  An unauthenticated <span class="mono">GET</span> to a paid endpoint returns
-                  <span class="mono">402 Payment Required</span> with a base64-encoded
-                  <span class="mono">PAYMENT-REQUIRED</span> header specifying x402 v2
-                  <span class="mono">exact</span>, <span class="mono">0.01 USDC</span>
-                  (<span class="mono">100,000</span> stroops), USDC SAC contract, and
-                  <span class="mono">areFeesSponsored: true</span>.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">02</td>
-                <td>
-                  <strong>Verify + Compute 1× + Lock BEFORE <span class="mono">/settle</span></strong>
-                </td>
-                <td>
-                  The seller parses <span class="mono">PAYMENT-SIGNATURE</span> using
-                  <span class="mono">stellar-xdr 30.0.0</span>, verifies authorization via
-                  <span class="mono">/verify</span>, computes the upstream response
-                  <strong>exactly once</strong> (<span class="mono">compute_count = 1</span>),
-                  encrypts the payload with <strong>AES-256-GCM</strong>, computes its
-                  <strong>SHA-256</strong> digest, and commits the receipt
-                  (<span class="mono">auth_nonce</span>,
-                  <span class="mono">auth_entry_fingerprint</span>,
-                  <span class="mono">start_ledger</span>) to PostgreSQL
-                  <em>before</em> forwarding <span class="mono">/settle</span>.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">03</td>
-                <td><strong>Dropped Reply → <span class="mono">202 Accepted</span></strong></td>
-                <td>
-                  If <span class="mono">/settle</span> times out or returns
-                  <span class="mono">504</span> after upstream submission, the seller receives
-                  <strong>0 <span class="mono">txHash</span></strong>, transitions the receipt to
-                  <span class="mono">unknown_do_not_repay</span>, and replies
-                  <span class="mono">202 Accepted</span> ("Settlement status unknown — do not pay
-                  again") containing only the <span class="mono">payment_id</span> and
-                  <span class="mono">payload_sha256</span> digest — never plaintext bytes and never
-                  a second <span class="mono">402</span>.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">04</td>
-                <td><strong>Pure Public-RPC Reconciler</strong></td>
-                <td>
-                  <span class="mono">encore-worker</span> scans public Stellar RPC
-                  <span class="mono">getEvents</span> for the USDC SAC from
-                  <span class="mono">start_ledger</span>, fetches candidate transactions via
-                  <span class="mono">getTransaction</span>, unwraps
-                  <span class="mono">FeeBumpTransaction</span> envelopes, validates the single
-                  <span class="mono">InvokeHostFunction</span>
-                  <span class="mono">transfer</span>, and verifies an exact match on contract,
-                  payer, recipient, amount, <span class="mono">nonce</span>, expiry ledger, and
-                  canonical <span class="mono">SorobanAuthorizationEntry</span> XDR SHA-256
-                  fingerprint. PostgreSQL enforces atomic 1-to-1 binding on
-                  <span class="mono">(network, settled_tx_hash)</span>.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">05</td>
-                <td><strong>Single-Use Ed25519 Ownership Claim</strong></td>
-                <td>
-                  Once reconciled as <span class="mono">paid</span>, the buyer calls
-                  <span class="mono">POST /api/recovery/challenge</span>, signs the domain-bound
-                  challenge with their Stellar Ed25519 key (<strong>NOT a second transfer</strong>),
-                  and submits <span class="mono">POST /api/recovery/claim</span> to receive the
-                  byte-identical decrypted response with
-                  <span class="mono">digest_verified: true</span> and
-                  <span class="mono">compute_count = 1</span>.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Step</th>
+                  <th>Stage</th>
+                  <th>Guarantee &amp; Mechanics</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">01</td>
+                  <td><strong>402 Offer</strong></td>
+                  <td>
+                    An unauthenticated <span class="mono">GET</span> to a paid endpoint returns
+                    <span class="mono">402 Payment Required</span> with a base64-encoded
+                    <span class="mono">PAYMENT-REQUIRED</span> header specifying x402 v2
+                    <span class="mono">exact</span>, <span class="mono">0.01 USDC</span>
+                    (<span class="mono">100,000</span> stroops), USDC SAC contract, and
+                    <span class="mono">areFeesSponsored: true</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">02</td>
+                  <td>
+                    <strong>Verify + Compute 1× + Lock BEFORE <span class="mono">/settle</span></strong>
+                  </td>
+                  <td>
+                    The seller parses <span class="mono">PAYMENT-SIGNATURE</span> using
+                    <span class="mono">stellar-xdr 30.0.0</span>, verifies authorization via
+                    <span class="mono">/verify</span>, computes the upstream response
+                    <strong>exactly once</strong> (<span class="mono">compute_count = 1</span>),
+                    encrypts the payload with <strong>AES-256-GCM</strong>, computes its
+                    <strong>SHA-256</strong> digest, and commits the receipt
+                    (<span class="mono">auth_nonce</span>,
+                    <span class="mono">auth_entry_fingerprint</span>,
+                    <span class="mono">start_ledger</span>) to PostgreSQL
+                    <em>before</em> forwarding <span class="mono">/settle</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">03</td>
+                  <td><strong>Dropped Reply → <span class="mono">202 Accepted</span></strong></td>
+                  <td>
+                    If <span class="mono">/settle</span> times out or returns
+                    <span class="mono">504</span> after upstream submission, the seller receives
+                    <strong>0 <span class="mono">txHash</span></strong>, transitions the receipt to
+                    <span class="mono">unknown_do_not_repay</span>, and replies
+                    <span class="mono">202 Accepted</span> ("Settlement status unknown — do not pay
+                    again") containing only the <span class="mono">payment_id</span> and
+                    <span class="mono">payload_sha256</span> digest — never plaintext bytes and never
+                    a second <span class="mono">402</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">04</td>
+                  <td><strong>Pure Public-RPC Reconciler</strong></td>
+                  <td>
+                    <span class="mono">encore-worker</span> scans public Stellar RPC
+                    <span class="mono">getEvents</span> for the USDC SAC from
+                    <span class="mono">start_ledger</span>, fetches candidate transactions via
+                    <span class="mono">getTransaction</span>, unwraps
+                    <span class="mono">FeeBumpTransaction</span> envelopes, validates the single
+                    <span class="mono">InvokeHostFunction</span>
+                    <span class="mono">transfer</span>, and verifies an exact match on contract,
+                    payer, recipient, amount, <span class="mono">nonce</span>, expiry ledger, and
+                    canonical <span class="mono">SorobanAuthorizationEntry</span> XDR SHA-256
+                    fingerprint. PostgreSQL enforces atomic 1-to-1 binding on
+                    <span class="mono">(network, settled_tx_hash)</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">05</td>
+                  <td><strong>Single-Use Ed25519 Ownership Claim</strong></td>
+                  <td>
+                    Once reconciled as <span class="mono">paid</span>, the buyer calls
+                    <span class="mono">POST /api/recovery/challenge</span>, signs the domain-bound
+                    challenge with their Stellar Ed25519 key (<strong>NOT a second transfer</strong>),
+                    and submits <span class="mono">POST /api/recovery/claim</span> to receive the
+                    byte-identical decrypted response with
+                    <span class="mono">digest_verified: true</span> and
+                    <span class="mono">compute_count = 1</span>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <!-- 3. MIDDLEWARE INTEGRATION -->
@@ -345,67 +349,100 @@ pub async fn get_fee_stats(
             <span class="mono">http://localhost:4020</span> locally (or your deployed HTTPS origin).
           </p>
 
-          <table class="clean-table" style="margin-bottom: 28px;">
-            <thead>
-              <tr>
-                <th>Method</th>
-                <th>Endpoint</th>
-                <th>Purpose</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><span class="method-badge">GET</span></td>
-                <td class="mono">/api/fee-stats</td>
-                <td>
-                  x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>). Requires
-                  <span class="mono">X-Payment-Id</span> &amp;
-                  <span class="mono">PAYMENT-SIGNATURE</span>.
-                </td>
-              </tr>
-              <tr>
-                <td><span class="method-badge">GET</span></td>
-                <td class="mono">/api/ledger-head</td>
-                <td>
-                  Second x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>) returning
-                  live Stellar Testnet ledger head snapshot.
-                </td>
-              </tr>
-              <tr>
-                <td><span class="method-badge">GET</span></td>
-                <td class="mono">/api/receipts/{payment_id}</td>
-                <td>
-                  Public receipt state, <span class="mono">payload_sha256</span>, settled
-                  <span class="mono">tx_hash</span>, and ledger. Never leaks plaintext bytes.
-                </td>
-              </tr>
-              <tr>
-                <td><span class="method-badge is-post">POST</span></td>
-                <td class="mono">/api/recovery/challenge</td>
-                <td>
-                  Issues a 120-second single-use Ed25519 ownership challenge bound to domain,
-                  <span class="mono">payment_id</span>, and payer address.
-                </td>
-              </tr>
-              <tr>
-                <td><span class="method-badge is-post">POST</span></td>
-                <td class="mono">/api/recovery/claim</td>
-                <td>
-                  Verifies Ed25519 signature and returns byte-identical decrypted payload +
-                  <span class="mono">digest_verified: true</span> (<span class="mono">409</span> if
-                  unpaid, <span class="mono">410</span> after 10-min purge).
-                </td>
-              </tr>
-              <tr>
-                <td><span class="method-badge">GET</span></td>
-                <td class="mono">/api/evidence/manifest</td>
-                <td>
-                  Serves committed Testnet <span class="mono">manifest.json</span> plus 20× live
-                  regression summary and per-trial metrics.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll" style="margin-bottom: 28px;">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Endpoint</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/api/fee-stats</td>
+                  <td>
+                    x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>). Requires
+                    <span class="mono">X-Payment-Id</span> &amp;
+                    <span class="mono">PAYMENT-SIGNATURE</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/api/ledger-head</td>
+                  <td>
+                    Second x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>) returning
+                    live Stellar Testnet ledger head snapshot.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/api/receipts/{payment_id}</td>
+                  <td>
+                    Public receipt state, <span class="mono">payload_sha256</span>, settled
+                    <span class="mono">tx_hash</span>, and ledger. Never leaks plaintext bytes.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-post">POST</span></td>
+                  <td class="mono">/api/recovery/challenge</td>
+                  <td>
+                    Issues a 120-second single-use Ed25519 ownership challenge bound to domain,
+                    <span class="mono">payment_id</span>, and payer address.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-post">POST</span></td>
+                  <td class="mono">/api/recovery/claim</td>
+                  <td>
+                    Verifies Ed25519 signature and returns byte-identical decrypted payload +
+                    <span class="mono">digest_verified: true</span> (<span class="mono">409</span> if
+                    unpaid, <span class="mono">410</span> after 10-min purge).
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/api/evidence/manifest</td>
+                  <td>
+                    Serves committed Testnet <span class="mono">manifest.json</span> plus 20× live
+                    regression summary and per-trial metrics.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/api/tenant/receipts</td>
+                  <td>
+                    Isolated tenant receipt ledger. Accepts
+                    <span class="mono">Authorization: Bearer enc_live_...</span>,
+                    <span class="mono">X-API-Key</span>, or <span class="mono">encore_session</span>
+                    cookie.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-patch">PATCH</span></td>
+                  <td class="mono">/api/tenant/settings</td>
+                  <td>
+                    Updates tenant <span class="mono">display_name</span>,
+                    <span class="mono">seller_pay_to</span>, and
+                    <span class="mono">payload_retention_seconds</span> (<span class="mono">60–3600</span>).
+                    Accepts Bearer <span class="mono">enc_live_...</span>,
+                    <span class="mono">X-API-Key</span>, or session cookie.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-post">POST</span></td>
+                  <td class="mono">/api/tenant/api-keys</td>
+                  <td>
+                    Mints a scoped tenant API key (<span class="mono">enc_live_...</span>). Demo User
+                    workspaces are rate-limited to <strong>1 active key</strong>
+                    (<span class="mono">HTTP 429</span>); connected Stellar wallets unlock up to
+                    <strong>20 keys</strong>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
           <!-- Endpoint 1: Paid GET -->
           <div class="endpoint-row">
@@ -523,7 +560,7 @@ curl -i http://localhost:4020/api/fee-stats \
             (<span class="mono">regression_summary</span>), and all individual trial records
             (<span class="mono">regression_trials</span>).
           </p>
-          <div class="code-block">
+          <div class="code-block" style="margin-bottom: 24px;">
             <div class="code-block-header">
               <span>curl — committed Testnet manifest &amp; 20x regression metrics</span>
               <button type="button" class="code-copy-btn" data-copy-target="code-curl-manifest">
@@ -531,6 +568,51 @@ curl -i http://localhost:4020/api/fee-stats \
               </button>
             </div>
             <pre><code id="code-curl-manifest">curl -s http://localhost:4020/api/evidence/manifest | jq '.regression_summary'</code></pre>
+          </div>
+
+          <!-- Endpoint 6: Tenant API Key Authentication -->
+          <div class="endpoint-row">
+            <span class="method-badge">GET</span>
+            <span class="mono">/api/tenant/receipts</span>
+            <span style="color: var(--text-muted);">&amp;</span>
+            <span class="method-badge is-patch">PATCH</span>
+            <span class="mono">/api/tenant/settings</span>
+          </div>
+          <p style="margin-top: 12px;">
+            Tenant-isolated endpoints accept either the browser
+            <span class="mono">encore_session</span> cookie (minted via Stellar SIWS or 1-Click Demo
+            User) or a tenant API key generated in
+            <a href="/dashboard" style="text-decoration: underline; text-underline-offset: 3px;"
+              >/dashboard → API Keys &amp; Settings</a
+            >
+            passed via <span class="mono">Authorization: Bearer enc_live_...</span> or
+            <span class="mono">X-API-Key: enc_live_...</span>. Only SHA-256 key hashes are stored in
+            PostgreSQL; revoked keys immediately return <span class="mono">401 Unauthorized</span>.
+          </p>
+          <p>
+            <strong>Demo User Rate Limit (<span class="mono">HTTP 429</span>):</strong> Demo User
+            workspaces are strictly rate-limited in PostgreSQL to
+            <strong>1 active API key</strong> at a time — attempting to mint a second active key
+            returns <strong><span class="mono">HTTP 429 Too Many Requests</span></strong> until the
+            active key is revoked or the operator connects a Stellar wallet (Freighter, Albedo,
+            xBull, or LOBSTR) to unlock up to <strong>20 active API keys</strong>.
+          </p>
+          <div class="code-block">
+            <div class="code-block-header">
+              <span>curl — Bearer enc_live_... &amp; X-API-Key tenant authentication</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-curl-tenant">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-curl-tenant"># 1. List isolated tenant receipts using Authorization: Bearer
+curl -s -H "Authorization: Bearer enc_live_&lt;your_key&gt;" \
+  https://encore402.sieralabs.com/api/tenant/receipts | jq .
+
+# 2. Update tenant settings using X-API-Key header
+curl -s -X PATCH https://encore402.sieralabs.com/api/tenant/settings \
+  -H "X-API-Key: enc_live_&lt;your_key&gt;" \
+  -H "Content-Type: application/json" \
+  -d '{"display_name":"Production Seller","payload_retention_seconds":600}' | jq .</code></pre>
           </div>
         </section>
 
@@ -621,117 +703,121 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
           </ul>
 
           <h3>Honest Limitations (Non-Goals)</h3>
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Out of Scope</th>
-                <th>Rationale</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>No Mainnet yet</strong></td>
-                <td>Built, audited, and empirically verified exclusively on Stellar Testnet.</td>
-              </tr>
-              <tr>
-                <td><strong>No automatic refunds</strong></td>
-                <td>
-                  Encore402 guarantees delivery of the paid response bytes; it does not initiate
-                  reverse on-chain transfers.
-                </td>
-              </tr>
-              <tr>
-                <td><strong>No cross-chain support</strong></td>
-                <td>
-                  Purpose-built around Stellar Soroban SAC transfers,
-                  <span class="mono">FeeBumpTransaction</span> unwrapping, and
-                  <span class="mono">SorobanAuthorizationEntry</span> fingerprints.
-                </td>
-              </tr>
-              <tr>
-                <td><strong>No streaming responses</strong></td>
-                <td>
-                  Escrowed bodies are bounded and buffered for AES-256-GCM encryption and SHA-256
-                  verification; SSE/chunked streams are out of scope.
-                </td>
-              </tr>
-              <tr>
-                <td><strong>No private facilitator status APIs</strong></td>
-                <td>
-                  Reconciliation uses public Stellar RPC exclusively so recovery survives
-                  facilitator outages or black-box deployments.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Out of Scope</th>
+                  <th>Rationale</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>No Mainnet yet</strong></td>
+                  <td>Built, audited, and empirically verified exclusively on Stellar Testnet.</td>
+                </tr>
+                <tr>
+                  <td><strong>No automatic refunds</strong></td>
+                  <td>
+                    Encore402 guarantees delivery of the paid response bytes; it does not initiate
+                    reverse on-chain transfers.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>No cross-chain support</strong></td>
+                  <td>
+                    Purpose-built around Stellar Soroban SAC transfers,
+                    <span class="mono">FeeBumpTransaction</span> unwrapping, and
+                    <span class="mono">SorobanAuthorizationEntry</span> fingerprints.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>No streaming responses</strong></td>
+                  <td>
+                    Escrowed bodies are bounded and buffered for AES-256-GCM encryption and SHA-256
+                    verification; SSE/chunked streams are out of scope.
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>No private facilitator status APIs</strong></td>
+                  <td>
+                    Reconciliation uses public Stellar RPC exclusively so recovery survives
+                    facilitator outages or black-box deployments.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <!-- 7. PROTOCOL & SDK PROVENANCE -->
         <section class="docs-section" id="provenance">
           <span class="eyebrow-tag">07 · Dependencies &amp; Standards</span>
           <h2>Protocol &amp; SDK Provenance</h2>
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Component</th>
-                <th>Pinned Version / Canonical Identifier</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Network &amp; Protocol</strong></td>
-                <td>Stellar Testnet — <strong>Protocol 30</strong></td>
-              </tr>
-              <tr>
-                <td><strong>Stellar XDR &amp; StrKey</strong></td>
-                <td class="mono">stellar-xdr 30.0.0 · stellar-strkey 1.0.1</td>
-              </tr>
-              <tr>
-                <td><strong>Testnet USDC SAC</strong></td>
-                <td class="hash">CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA</td>
-              </tr>
-              <tr>
-                <td><strong>x402 Facilitator</strong></td>
-                <td>
-                  <strong>Rail402 Testnet</strong> —
-                  <a
-                    href="https://testnet.rail402.dev"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="mono"
-                    >https://testnet.rail402.dev</a
-                  >
-                </td>
-              </tr>
-              <tr>
-                <td><strong>Public Stellar RPC</strong></td>
-                <td class="mono">https://soroban-testnet.stellar.org</td>
-              </tr>
-              <tr>
-                <td><strong>Database &amp; Migrations</strong></td>
-                <td class="mono">PostgreSQL 16 · sqlx 0.8</td>
-              </tr>
-              <tr>
-                <td><strong>Cryptography</strong></td>
-                <td class="mono">aes-gcm 0.10 · ed25519-dalek 2.2 · sha2 0.10</td>
-              </tr>
-              <tr>
-                <td><strong>HTTP &amp; Runtime</strong></td>
-                <td class="mono">Rust Edition 2024 · axum 0.8 · tokio 1.45</td>
-              </tr>
-              <tr>
-                <td><strong>License</strong></td>
-                <td>
-                  <a
-                    href="https://github.com/encore402/encore402/blob/main/LICENSE"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >MIT License</a
-                  >
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Component</th>
+                  <th>Pinned Version / Canonical Identifier</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Network &amp; Protocol</strong></td>
+                  <td>Stellar Testnet — <strong>Protocol 30</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>Stellar XDR &amp; StrKey</strong></td>
+                  <td class="mono">stellar-xdr 30.0.0 · stellar-strkey 1.0.1</td>
+                </tr>
+                <tr>
+                  <td><strong>Testnet USDC SAC</strong></td>
+                  <td class="hash">CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA</td>
+                </tr>
+                <tr>
+                  <td><strong>x402 Facilitator</strong></td>
+                  <td>
+                    <strong>Rail402 Testnet</strong> —
+                    <a
+                      href="https://testnet.rail402.dev"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="mono"
+                      >https://testnet.rail402.dev</a
+                    >
+                  </td>
+                </tr>
+                <tr>
+                  <td><strong>Public Stellar RPC</strong></td>
+                  <td class="mono">https://soroban-testnet.stellar.org</td>
+                </tr>
+                <tr>
+                  <td><strong>Database &amp; Migrations</strong></td>
+                  <td class="mono">PostgreSQL 16 · sqlx 0.8</td>
+                </tr>
+                <tr>
+                  <td><strong>Cryptography</strong></td>
+                  <td class="mono">aes-gcm 0.10 · ed25519-dalek 2.2 · sha2 0.10</td>
+                </tr>
+                <tr>
+                  <td><strong>HTTP &amp; Runtime</strong></td>
+                  <td class="mono">Rust Edition 2024 · axum 0.8 · tokio 1.45</td>
+                </tr>
+                <tr>
+                  <td><strong>License</strong></td>
+                  <td>
+                    <a
+                      href="https://github.com/encore402/encore402/blob/main/LICENSE"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >MIT License</a
+                    >
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
       </main>
     </div>

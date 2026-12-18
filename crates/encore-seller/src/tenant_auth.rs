@@ -1,7 +1,7 @@
 use std::fmt;
 
 use axum::http::HeaderMap;
-use axum::http::header::COOKIE;
+use axum::http::header::{AUTHORIZATION, COOKIE};
 use base64::Engine;
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
@@ -336,13 +336,56 @@ pub fn generate_ephemeral_guest_wallet() -> String {
     PublicKey(pk_bytes).to_string().as_str().to_owned()
 }
 
+/// Computes the lowercase SHA-256 hex digest of a plaintext tenant API key.
+pub fn hash_api_key(plaintext: &str) -> String {
+    hex::encode(Sha256::digest(plaintext.as_bytes()))
+}
+
+fn parse_api_key_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let suffix = trimmed.strip_prefix("enc_live_")?;
+    if suffix.is_empty() || suffix.len() > 128 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Extracts a tenant API key (`enc_live_<hex>`) from either
+/// `Authorization: Bearer <key>` (case-insensitive `Bearer` scheme)
+/// or `X-API-Key: <key>`.
+pub fn extract_api_key_header(headers: &HeaderMap) -> Option<String> {
+    for header_val in headers.get_all(AUTHORIZATION) {
+        let Ok(raw) = header_val.to_str() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if let Some((scheme, rest)) = trimmed.split_once(char::is_whitespace)
+            && scheme.eq_ignore_ascii_case("bearer")
+            && let Some(key) = parse_api_key_candidate(rest)
+        {
+            return Some(key);
+        }
+    }
+
+    for header_val in headers.get_all("x-api-key") {
+        let Ok(raw) = header_val.to_str() else {
+            continue;
+        };
+        if let Some(key) = parse_api_key_candidate(raw) {
+            return Some(key);
+        }
+    }
+
+    None
+}
+
 /// Generates a new per-tenant API key: `(plaintext_key, key_prefix, key_hash)`.
 pub fn generate_tenant_api_key() -> (String, String, String) {
     let mut random_bytes = [0u8; 24];
     OsRng.fill_bytes(&mut random_bytes);
     let plaintext = format!("enc_live_{}", hex::encode(random_bytes));
     let key_prefix = plaintext[..17].to_string();
-    let key_hash = hex::encode(Sha256::digest(plaintext.as_bytes()));
+    let key_hash = hash_api_key(&plaintext);
     (plaintext, key_prefix, key_hash)
 }
 
@@ -574,5 +617,69 @@ mod tests {
         assert_eq!(plaintext.len(), 9 + 48);
         assert_eq!(prefix.len(), 17);
         assert_eq!(hash.len(), 64);
+        assert_eq!(hash_api_key(&plaintext), hash);
+    }
+
+    #[test]
+    fn extract_api_key_header_supports_bearer_and_x_api_key() {
+        let (key, _, _) = generate_tenant_api_key();
+
+        let mut bearer_headers = HeaderMap::new();
+        bearer_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {key}")).unwrap(),
+        );
+        assert_eq!(
+            extract_api_key_header(&bearer_headers).as_deref(),
+            Some(key.as_str())
+        );
+
+        let mut lower_bearer_headers = HeaderMap::new();
+        lower_bearer_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("bearer   {key}")).unwrap(),
+        );
+        assert_eq!(
+            extract_api_key_header(&lower_bearer_headers).as_deref(),
+            Some(key.as_str())
+        );
+
+        let mut upper_bearer_headers = HeaderMap::new();
+        upper_bearer_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("BEARER {key}")).unwrap(),
+        );
+        assert_eq!(
+            extract_api_key_header(&upper_bearer_headers).as_deref(),
+            Some(key.as_str())
+        );
+
+        let mut x_api_key_headers = HeaderMap::new();
+        x_api_key_headers.insert("x-api-key", HeaderValue::from_str(&key).unwrap());
+        assert_eq!(
+            extract_api_key_header(&x_api_key_headers).as_deref(),
+            Some(key.as_str())
+        );
+
+        // Reject invalid schemes, prefixes, non-hex suffixes, and empty headers.
+        let mut basic_headers = HeaderMap::new();
+        basic_headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Basic dXNlcjpwYXNz"),
+        );
+        assert!(extract_api_key_header(&basic_headers).is_none());
+
+        let mut bad_prefix = HeaderMap::new();
+        bad_prefix.insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer sk_live_0123456789abcdef"),
+        );
+        assert!(extract_api_key_header(&bad_prefix).is_none());
+
+        let mut non_hex = HeaderMap::new();
+        non_hex.insert("x-api-key", HeaderValue::from_static("enc_live_nothex!!"));
+        assert!(extract_api_key_header(&non_hex).is_none());
+
+        assert!(extract_api_key_header(&HeaderMap::new()).is_none());
     }
 }

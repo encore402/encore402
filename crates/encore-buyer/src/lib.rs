@@ -49,8 +49,8 @@ use uuid::Uuid;
 pub const DEFAULT_BUYER_BIND_ADDR: &str = "0.0.0.0:4022";
 pub const DEFAULT_SELLER_URL: &str = "http://127.0.0.1:4020";
 pub const MAX_RESPONSE_BODY_BYTES: usize = 2 * 1024 * 1024;
-pub const DEFAULT_TOPUP_USDC_STROOPS: i64 = 5_000_000; // 0.50 USDC (7 decimals)
-pub const MIN_USDC_BALANCE_STROOPS: i64 = 1_500_000; // 0.15 USDC threshold
+pub const DEFAULT_TOPUP_USDC_STROOPS: i64 = 50_000_000; // 5.00 USDC (7 decimals = 500 live runs)
+pub const MIN_USDC_BALANCE_STROOPS: i64 = 10_000_000; // 1.00 USDC threshold (100 live runs buffer)
 pub const TOPUP_CHECK_INTERVAL_SPENDS: u32 = 15;
 
 const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
@@ -615,7 +615,7 @@ async fn topup_existing_testnet_account_usdc(
         source_account: None,
         body: OperationBody::PathPaymentStrictReceive(PathPaymentStrictReceiveOp {
             send_asset: Asset::Native,
-            send_max: 500 * 10_000_000,
+            send_max: 2_000 * 10_000_000,
             destination: MuxedAccount::Ed25519(Uint256(pk_bytes)),
             dest_asset: usdc_asset,
             dest_amount: swap_usdc_stroops,
@@ -764,7 +764,7 @@ pub async fn ensure_funded(
                     info!(
                         buyer_address = %g_addr,
                         topup_tx = %tx_hash,
-                        "topped up existing Testnet demo buyer with 0.50 USDC"
+                        "topped up existing Testnet demo buyer with 5.00 USDC"
                     );
                     guard.funded = true;
                     guard.last_topup_check_spend = guard.successful_spends;

@@ -1,50 +1,99 @@
-# Encore402
+<p align="center">
+  <img src="docs/screenshots/cover-banner.jpg" alt="Encore402 — Paid. Reply Lost. Never Pay Twice. Zero-txHash Stellar x402 Exact Recovery Middleware" width="100%" />
+</p>
 
-[![Network: Stellar Testnet](https://img.shields.io/badge/Stellar-Testnet%20Protocol%2030-000000?logo=stellar)](https://stellar.expert/explorer/testnet)
-[![Rust 2024](https://img.shields.io/badge/Rust-Edition%202024-DEA584?logo=rust)](Cargo.toml)
-[![x402 Exact](https://img.shields.io/badge/x402-exact%20USDC%20SAC-2563EB)](https://developers.stellar.org/docs/build/agentic-payments/x402/quickstart-guide)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E)](LICENSE)
+<h1 align="center">Encore402</h1>
 
-### Paid. Response lost. Recover the exact bytes — never pay twice.
+<p align="center">
+  <strong>Paid. Response lost. Recover the exact bytes — never pay twice.</strong><br />
+  <em>Deterministic, zero-<code>txHash</code> recovery middleware for Stellar x402 v2 Exact paid APIs.</em>
+</p>
 
-**Recovery-first middleware for Stellar x402 v2 Exact paid APIs.**
+<p align="center">
+  <a href="https://stellar.expert/explorer/testnet"><img src="https://img.shields.io/badge/Stellar-Testnet%20Protocol%2030-000000?logo=stellar" alt="Stellar Testnet Protocol 30" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-Edition%202024-DEA584?logo=rust" alt="Rust Edition 2024" /></a>
+  <a href="https://developers.stellar.org/docs/build/agentic-payments/x402/quickstart-guide"><img src="https://img.shields.io/badge/x402-exact%20USDC%20SAC-2563EB" alt="x402 exact USDC SAC" /></a>
+  <a href="evidence/regression_20x.json"><img src="https://img.shields.io/badge/Live%20Testnet%20Regression-20%2F20%20PASS%20(3.67s%20median)-10B981" alt="20/20 Live Testnet Pass" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E" alt="License: MIT" /></a>
+</p>
 
-Encore402 is a deterministic recovery layer for **Stellar x402** paid HTTP APIs. When a paid request settles on Stellar Testnet via a facilitator (`Rail402 Testnet`), but the `/settle` response or HTTP reply drops in flight, Encore402 reconciles the settlement directly from **public Stellar RPC** (`getEvents` + `getTransaction`) using the cryptographic **Soroban authorization entry fingerprint** — with zero `txHash` hints and zero private facilitator status APIs — then lets the original payer prove Ed25519 key ownership and claim the exact AES-256-GCM escrowed response bytes without paying a second time.
+<p align="center">
+  <a href="https://encore402.sieralabs.com"><strong>Live Demo (/)</strong></a> ·
+  <a href="https://encore402.sieralabs.com/dashboard"><strong>Operator Dashboard (/dashboard)</strong></a> ·
+  <a href="https://encore402.sieralabs.com/docs"><strong>Developer Docs (/docs)</strong></a> ·
+  <a href="https://encore402.sieralabs.com/pitch"><strong>8-Slide Pitch Deck (/pitch)</strong></a> ·
+  <a href="#independently-verify-the-evidence-yourself"><strong>Verify On-Chain</strong></a>
+</p>
 
 ---
 
-## Live Demo & Quick Start
+**Encore402** solves the silent money-loss bug in agentic HTTP payments (**Stellar x402 `exact`**). When an AI agent or HTTP client pays `0.01 USDC` on Stellar Testnet via a facilitator (`Rail402 Testnet`), and the `/settle` reply or HTTP response drops in flight, naive clients retry and **double-pay** (`$0.02` for one call).
 
-- **Live HTTPS Demo:** [https://encore402.sieralabs.com](https://encore402.sieralabs.com) *(Stellar Testnet · live 1-click Order A dropped-reply recovery vs Negative Control Order B)*
-- **Local One-Command Start (Fresh Clone):**
+Encore402 computes and escrows the **AES-256-GCM encrypted** response *before* settlement, reconciles the on-chain `FeeBumpTransaction` directly from **public Stellar RPC** (`getEvents` + `getTransaction`) using the cryptographic **`SorobanAuthorizationEntry` XDR SHA-256 fingerprint** — with **zero `txHash` hints** and **zero private facilitator APIs** — and lets the original payer prove Ed25519 key ownership to claim the byte-identical response without paying a second time.
 
-```bash
-git clone https://github.com/encore402/encore402.git
-cd encore402
-./scripts/up.sh
-```
+---
 
-`./scripts/up.sh` copies `.env.example` to `.env`, generates a fresh 64-hex-char AES-256-GCM key locally (never printed), builds all five Rust binaries inside Docker, and starts `postgres`, `proxy`, `seller`, `worker`, and the isolated `buyer` service. Once healthy, open:
+## 60-Second Judge Walkthrough (Live on Stellar Testnet)
 
-- **Interactive Demo UI:** `http://localhost:4020`
+Every claim in this repository is live at **[https://encore402.sieralabs.com](https://encore402.sieralabs.com)** across four purpose-built pages:
 
-You can also run `docker compose up --build` directly after setting `ENCORE_ENCRYPTION_KEY` in `.env`.
+| Time | Live Page | What to Click & Verify |
+| :---: | :--- | :--- |
+| **0–15s** | **[`/` — Overview & Magic Stage](https://encore402.sieralabs.com/)** | View the 3D Stellar Orbital Vault and **Before/After** contrast strip (`$0.02` double-charge vs `$0.01` total at `3.7s` median). Click **Drop `/settle` & Recover** to fire a real `0.01 USDC` Testnet transfer whose `/settle` reply is dropped in flight (`HTTP 202`, `0 txHash`), watch pure public-RPC recovery unlock the exact Soroban Fee Market JSON, click **Re-Claim (0 New Tx)**, and inspect the clickable **Stellar Expert** / **Stellar Lab** links. Scroll down to explore the interactive **3D 20-Trial Telemetry Deck** (`30s` SLA ceiling, hover/drag orbit). |
+| **15–35s** | **[`/dashboard` — Multi-Tenant Operator Console](https://encore402.sieralabs.com/dashboard)** | Click **Connect Stellar Wallet** to sign in via **SIWS / SEP-43** (**Freighter v6 SDK**, **Albedo**, **xBull**, or **LOBSTR**) — or choose **Continue as Demo User** (1-click isolated PostgreSQL 16 tenant workspace, rate-limited to 1 active API key). Run the **Side-by-Side Order A / Order B Live Simulator** to watch paid Order A unlock with matching WebCrypto SHA-256 while identical unpaid twin Order B stays strictly locked (`HTTP 409 Conflict`). Inspect **My Receipts**, mint/revoke `enc_live_...` **API Keys**, trace raw frames in **Live Wire Trace**, and audit **20× Evidence & CLI**. |
+| **35–50s** | **[`/docs` — Developer Documentation](https://encore402.sieralabs.com/docs)** | Review the one-command `./scripts/up.sh` quickstart, 5-step cryptographic recovery invariant, Axum middleware integration snippet, full HTTP API reference, and `encore_verify` standalone RPC auditor CLI. |
+| **50–60s** | **[`/pitch` — Interactive Judge Pitch Deck](https://encore402.sieralabs.com/pitch)** | Step through the 8-slide narrative deck covering the x402 non-delivery problem, target builders, 7-crate Rust architecture, why a plain SQL table fails on Stellar Soroban, 20/20 live Testnet results, and the 0% take-rate open-core business model. |
+
+### Visual Product Tour
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/hero-contrast.jpg" alt="Encore402 Hero — 3D Stellar Orbital Vault and Before/After Value Contrast" />
+      <br />
+      <sub><strong>1. Overview Hero (<code>/</code>):</strong> 3D Orbital Vault &amp; instant Before/After cost contrast (<code>$0.02</code> blind retry vs <code>$0.01</code> public-RPC recovery).</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/magic-stage-recovered.png" alt="Encore402 Magic Stage — Live Stellar Testnet Dropped Reply Recovered" />
+      <br />
+      <sub><strong>2. 1-Click Magic Stage (<code>/</code>):</strong> Real Stellar Testnet <code>0.01 USDC</code> call with dropped <code>/settle</code> reply recovered byte-for-byte while twin unpaid order is blocked (<code>HTTP 409</code>).</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/benchmark-20-trials-3d.png" alt="Encore402 3D 20-Trial Live Testnet Telemetry Deck" />
+      <br />
+      <sub><strong>3. Interactive 3D Telemetry Deck (<code>/</code>):</strong> 20 consecutive live Testnet recoveries under the <code>30s</code> SLA ceiling (median <code>3.67s</code>, amber Trial #10 survived mid-flight restart).</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/wallet-connect-modal.png" alt="Encore402 Connect Stellar Wallet Modal — Freighter, Albedo, xBull, LOBSTR, and 1-Click Demo User" />
+      <br />
+      <sub><strong>4. SIWS / SEP-43 Wallet Connect (<code>/dashboard</code>):</strong> Freighter v6 SDK, Albedo, xBull, and LOBSTR (up to 20 API keys) plus instant 1-Click Demo User sandbox (max 1 API key).</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-side-by-side.png" alt="Encore402 Operator Dashboard — Side-by-Side Order A Paid vs Order B Twin Unpaid Negative Control" width="92%" />
+  <br />
+  <sub><strong>5. Side-by-Side Operator Simulator (<code>/dashboard</code>):</strong> Order A (paid, reply dropped) vs Order B (identical USDC SAC, payer, recipient, and <code>0.01 USDC</code> amount, distinct Soroban auth nonce &amp; XDR SHA-256 — guaranteed <code>HTTP 409 Conflict</code>).</sub>
+</p>
 
 ---
 
 ## Verified On-Chain Evidence (Stellar Testnet Protocol 30)
 
-Committed machine-readable proof lives in [evidence/manifest.json](evidence/manifest.json) and can be independently verified against live public Stellar Testnet RPC at any time using `encore_verify`.
+Committed machine-readable proof lives in [`evidence/manifest.json`](evidence/manifest.json) and [`evidence/regression_20x.json`](evidence/regression_20x.json), and can be independently verified against live public Stellar Testnet RPC at any time using `encore_verify`.
 
 | Evidence Item | Status | On-Chain Tx / Result | Ledger | Details |
 | :--- | :--- | :--- | :---: | :--- |
 | **Order A — Paid, `/settle` reply dropped** | `MATCHED` & Verified | [`4c585674613b...9a00366f`](https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f) | `6303643` | `FeeBumpTransaction`, `0.01 USDC` (`100000` stroops) on USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` via `Rail402 Testnet`. Exact `SorobanAuthorizationEntry` XDR SHA-256 match (`41942ea1...2ee97ac8`, nonce `7670650822481345963`). Recovered in `10,934 ms` with **zero `txHash` hints**. |
 | **Order B — Unpaid Negative Control** | `NOT_FOUND` (Zero False Unlock) | Rejected Order A tx (`4c585674...`) | `6303641–6303644` | Identical contract, payer (`GCRWBOHY...PNWER`), recipient (`GBOB7J5R...YJUNK`), and amount (`100000` stroops), but distinct Soroban auth nonce (`4884164706681414206`). Correctly rejected with `Soroban auth nonce mismatch`. |
-| **20x Live Dropped-Reply Regression + Mid-Flight Restart** | **20/20 PASS** (`100%`) | Trial #1: [`fa0bac92834c...5a43dd7`](https://stellar.expert/explorer/testnet/tx/fa0bac92834c94461d24e4d450ac252658a0ad07d7a1bd6faf20167df5a43dd7)<br>Trial #10 (Restart): [`7184c9ec38be...1d5208`](https://stellar.expert/explorer/testnet/tx/7184c9ec38beec8673e18dc10eb4c4472df69c8f29b333de8349f2fcf91d5208) | `6304929–6304970` | Full machine-readable log in [evidence/regression_20x.json](evidence/regression_20x.json): Normal `/api/fee-stats` & `/api/ledger-head` both `200 OK`; **20/20** dropped-reply recoveries (`median 3,666 ms`, `p95 13,039 ms`, `max 13,041 ms`, all `< 30s`); `compute_count=1` & `recovery_count=2` with zero second transfer; **5/5** Negative Control B locked (`409 Conflict`); Trial #10 survived live `encore-seller` + `encore-worker` restart right after `202 Accepted` (`3,319 ms`). |
+| **20× Live Dropped-Reply Regression + Mid-Flight Restart** | **20/20 PASS** (`100%`) | Trial #1: [`fa0bac92834c...5a43dd7`](https://stellar.expert/explorer/testnet/tx/fa0bac92834c94461d24e4d450ac252658a0ad07d7a1bd6faf20167df5a43dd7)<br>Trial #10 (Restart): [`7184c9ec38be...1d5208`](https://stellar.expert/explorer/testnet/tx/7184c9ec38beec8673e18dc10eb4c4472df69c8f29b333de8349f2fcf91d5208) | `6304929–6304970` | Full log in [`evidence/regression_20x.json`](evidence/regression_20x.json): Normal `/api/fee-stats` & `/api/ledger-head` both `200 OK`; **20/20** dropped-reply recoveries (`median 3,666 ms`, `p95 13,039 ms`, `max 13,041 ms`, all `< 30s`); `compute_count=1` & `recovery_count=2` with zero second transfer; **5/5** Negative Control B locked (`409 Conflict`); Trial #10 survived live `encore-seller` + `encore-worker` restart right after `202 Accepted` (`3,319 ms`). |
 
 ### Independently Verify the Evidence Yourself
 
-Anyone can verify [evidence/manifest.json](evidence/manifest.json) against live public Stellar Testnet RPC (`https://soroban-testnet.stellar.org`):
+Anyone can re-verify [`evidence/manifest.json`](evidence/manifest.json) against live public Stellar Testnet RPC (`https://soroban-testnet.stellar.org`):
 
 ```bash
 # With local Rust toolchain
@@ -58,87 +107,170 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
 
 The Demo UI intentionally separates historical committed evidence from live runs so judges can verify real-time execution at a glance:
 
-1. **Dedicated panels:** Historical committed evidence is shown inside the **Historical Verified Proof** card (sourced from `GET /api/evidence/manifest`, fixed at ledger `6303643` and tx `4c585674...9a00366f`). Triggering a live test updates the separate **Live Run** panel.
+1. **Dedicated panels:** Historical committed evidence is shown inside the **20× Evidence & CLI** / **Historical Verified Proof** panel (sourced from `GET /api/evidence/manifest`, fixed at ledger `6303643` and tx `4c585674...9a00366f`). Triggering a live test updates the separate **Live Run / Magic Stage** panel.
 2. **Fresh identifiers:** Every live run mints a brand-new `demo-a-<uuid>` payment ID and a new random 64-bit Soroban authorization `nonce`.
-3. **Fresh ledger & timestamps:** Live runs settle at a current Stellar Testnet ledger sequence strictly greater than historical ledger `6303643` and display live UTC timestamps alongside a clickable Stellar Expert link for the newly settled transaction.
+3. **Fresh ledger & timestamps:** Live runs settle at a current Stellar Testnet ledger sequence strictly greater than historical ledger `6303643` and display live UTC timestamps alongside clickable Stellar Expert & Stellar Lab links for the newly settled transaction.
+
+---
+
+## Local One-Command Quick Start
+
+```bash
+git clone https://github.com/encore402/encore402.git
+cd encore402
+./scripts/up.sh
+```
+
+`./scripts/up.sh` copies `.env.example` to `.env`, generates a fresh 64-hex-char AES-256-GCM key locally (never printed to stdout or logs), builds all five Rust service binaries inside Docker, runs PostgreSQL 16 migrations, and starts `postgres`, `proxy`, `seller`, `worker`, and the isolated `buyer` service. Once healthy, open:
+
+- **Overview & Magic Stage:** `http://localhost:4020/`
+- **Operator Dashboard:** `http://localhost:4020/dashboard`
+- **Developer Docs:** `http://localhost:4020/docs`
+- **Pitch Deck:** `http://localhost:4020/pitch`
+
+You can also run `docker compose up --build` directly after configuring `ENCORE_ENCRYPTION_KEY` in `.env`.
 
 ---
 
 ## Why Stellar Cannot Be Replaced by a Plain Payments Table
 
-A naive recovery system tries to match lost payments by saving `(txHash)` or scanning `(payer, recipient, amount)`. Both approaches fail on Stellar x402 `exact`:
+A naive recovery layer tries to reconcile lost payments by saving `(txHash)` or matching `(payer, recipient, amount)`. Both approaches break on Stellar x402 `exact`:
 
-1. **Client-computed `txHash` is unreliable under x402 facilitators:** In Stellar x402 `exact`, the buyer signs a Soroban authorization entry and sends a signed payment payload to the seller, who forwards it to a facilitator (such as `Rail402 Testnet`). The facilitator sponsors fees, may reconstruct the outer envelope, and submits a **`FeeBumpTransaction`** wrapping the inner `InvokeHostFunction` (`transfer`). Consequently, the final on-chain transaction hash cannot be trusted from the client — and when the `/settle` response drops in flight, the seller never receives the facilitator's `txHash` at all.
-2. **A plain `(payer, recipient, amount)` table suffers from cross-order collision:** If the same AI agent or buyer sends two `0.01 USDC` requests (Order A and Order B) to the same seller, and only Order A settles while Order B's signature is never submitted, a plain payments table cannot distinguish which order the on-chain transfer belongs to — risking a **false unlock** of unpaid Order B.
+1. **Client-computed `txHash` is unreliable under x402 facilitators:** In Stellar x402 `exact`, the buyer signs a Soroban authorization entry and sends a signed payment payload to the seller, who forwards it to a facilitator (`Rail402 Testnet`). The facilitator sponsors fees, may reconstruct the outer envelope, and submits a **`FeeBumpTransaction`** wrapping the inner `InvokeHostFunction` (`transfer`). When the `/settle` response drops in flight, the seller never receives the facilitator's final `txHash`.
+2. **A plain `(payer, recipient, amount)` table suffers from cross-order collision:** If the same AI agent sends two `0.01 USDC` requests (Order A and Order B) to the same seller, and only Order A settles while Order B's signature is never submitted, a plain SQL payments table cannot distinguish which order the on-chain transfer belongs to — risking a **false unlock** of unpaid Order B.
 3. **Stellar's `SorobanAuthorizationEntry` solves this cryptographically:** Before forwarding `/settle`, `encore-seller` parses the buyer's XDR payload (`stellar-xdr 30.0.0`), computes the SHA-256 fingerprint of the canonical `SorobanAuthorizationEntry` XDR bytes, and persists `(asset_contract, payer, recipient, amount_stroops, auth_nonce, signature_expiration_ledger, auth_entry_fingerprint, start_ledger)` alongside the AES-256-GCM encrypted response payload.
-4. **Pure public-RPC reconciliation:** `encore-worker` polls public Stellar RPC `getEvents` for the USDC SAC contract starting at `start_ledger`, fetches candidate transactions with `getTransaction`, unwraps `FeeBumpTransaction` envelopes, validates the single `InvokeHostFunction` `transfer` structure, and requires an **exact match** on contract, payer, recipient, amount, `nonce`, `signature_expiration_ledger`, and `auth_entry_fingerprint`. No private facilitator status endpoint is needed, and Order B (same payer/recipient/amount, different nonce) is mathematically guaranteed never to unlock on Order A's transaction.
+4. **Pure public-RPC reconciliation:** `encore-worker` polls public Stellar RPC `getEvents` for the USDC SAC contract starting at `start_ledger`, fetches candidate transactions with `getTransaction`, unwraps `FeeBumpTransaction` envelopes, validates the single `InvokeHostFunction` `transfer` structure, and requires an **exact match** on contract, payer, recipient, amount, `nonce`, `signature_expiration_ledger`, and `auth_entry_fingerprint`. No private facilitator status endpoint is needed, and Order B (identical payer/recipient/amount, different nonce) is mathematically guaranteed never to unlock on Order A's transaction.
 
 ---
 
-## Architecture
+## Architecture & Trust Isolation
 
 ```mermaid
 flowchart LR
-    UI["Demo UI (apps/demo)"] -->|"HTTP GET/POST"| Seller["encore-seller (:4020)"]
-    UI -->|"Trigger live demo"| Seller
+    UI["Web UI (/, /dashboard, /docs, /pitch)"] -->|"HTTP + SIWS / Bearer API Key"| Seller["encore-seller (:4020)"]
     Seller <-->|"Optional demo orchestration"| Buyer["encore-buyer (:4022, isolated Testnet signer)"]
     Buyer -->|"Signed x402 PAYMENT-SIGNATURE & Ed25519 claim"| Seller
-    Seller <-->|"Encrypted receipts + atomic tx claim"| PG[("PostgreSQL 16")]
+    Seller <-->|"Encrypted escrow, tenants, API keys & atomic tx claim"| PG[("PostgreSQL 16")]
     Seller -->|"/verify & /settle"| Proxy["encore-proxy (:4021, fault-injection proxy)"]
-    Proxy -->|"Forward (or drop /settle reply)"| Rail["Rail402 Testnet Facilitator"]
+    Proxy -->|"Forward (or drop /settle reply -> 504)"| Rail["Rail402 Testnet Facilitator"]
     Rail -->|"FeeBumpTransaction (USDC SAC transfer)"| Stellar["Stellar Testnet (Protocol 30)"]
     Worker["encore-worker (pure RPC-only, NO txHash hints)"] <-->|"Pending receipts -> PAID / ESCALATED"| PG
     Worker -->|"Public RPC getEvents + getTransaction ONLY"| Stellar
 ```
 
-**Strict isolation boundaries:**
+**Strict service isolation boundaries:**
 - **`encore-buyer`** is the only service holding the ephemeral demo buyer private key; `encore-seller`, `encore-proxy`, and `encore-worker` never see buyer private keys.
 - **`encore-worker`** connects only to PostgreSQL and public Stellar RPC (`getEvents` + `getTransaction`). It has zero access to the facilitator, zero `txHash` hints, and zero private keys.
 - **`encore-proxy`** forwards `/supported`, `/verify`, and `/settle` to `Rail402 Testnet` with redirects disabled and bounded reads. When fault injection is enabled (`ENCORE_DROP_SETTLE_REPLY=true` or per-request `x-encore-drop-settle-reply: true` when `ENCORE_ALLOW_DEMO_FAULT_HEADER=true`), it transmits `/settle` upstream so real settlement occurs on Stellar, then discards the reply & `txHash` and returns `504 Gateway Timeout`.
 
----
-
-## Crate Map & API Reference
-
-### Workspace Crates (7 Crates)
+### Workspace Crates (7 Rust Crates)
 
 | Crate | Role |
 | :--- | :--- |
 | `encore-stellar` | Stellar Protocol 30 XDR parsing (`FeeBumpTransaction` unwrapping, `SorobanAuthorizationEntry` fingerprinting), `Rail402` client, public Stellar RPC client (`getEvents`, `getTransaction`, `getLatestLedger`), `reconcile_without_hash`, and `encore_verify` CLI. |
 | `encore-receipt` | Receipt state machine (`PENDING_RECONCILE`, `PAID`, `RECOVERED`, `EXPIRED`, `ESCALATED`), AES-256-GCM payload encryption/decryption, and single-use Ed25519 recovery challenge signing/verification. |
-| `encore-db` | `sqlx` PostgreSQL 16 repository, migrations (`db/migrations`), atomic tx-hash uniqueness claims (`mark_paid_atomic`), single-use challenge consumption, and payload retention purging. |
+| `encore-db` | `sqlx` PostgreSQL 16 repository, migrations (`db/migrations`), atomic tx-hash uniqueness claims (`mark_paid_atomic`), multi-tenant workspaces, hashed API key lifecycle, single-use challenge consumption, and payload retention purging. |
 | `encore-proxy` | Transparent x402 facilitator proxy (`:4021`) with controlled `/settle` reply-drop fault injection and SSRF/redirect hardening. |
-| `encore-seller` | x402 protected API server (`:4020`), encrypted response escrow, recovery challenge/claim endpoints, embedded Demo UI (`apps/demo`), and committed evidence manifest endpoint. |
+| `encore-seller` | x402 protected API server (`:4020`), encrypted response escrow, recovery challenge/claim endpoints, SIWS/SEP-43 + API-key tenant auth, per-IP demo rate limiting, embedded 4-page web UI (`apps/demo`), and committed evidence manifest endpoint. |
 | `encore-worker` | Pure public-RPC reconciliation daemon polling pending receipts against Stellar RPC `getEvents` + `getTransaction`, plus expired payload cleanup. |
 | `encore-buyer` | Isolated Testnet buyer service (`:4022`) that auto-generates and auto-funds an ephemeral Stellar Testnet keypair (Friendbot + DEX USDC swap), signs x402 `PAYMENT-SIGNATURE` payloads, and signs Ed25519 recovery claims. |
 
-### Seller HTTP Endpoints (`:4020`)
+---
+
+## HTTP API Reference (`encore-seller` `:4020`)
+
+### 1. Public x402 Paid API & Recovery Endpoints (CORS-Enabled)
 
 | Method & Path | Description |
 | :--- | :--- |
-| `GET /` | Embedded interactive Demo UI (Live Run panel + Historical Verified Proof card). |
-| `GET /healthz` | Service health check. |
-| `GET /api/fee-stats` | x402-gated Stellar Testnet fee statistics (`0.01 USDC`). Returns `402 Payment Required` without valid `PAYMENT-SIGNATURE`; escrows encrypted bytes & returns `503`/`202` recovery receipt on dropped `/settle`. |
+| `GET /healthz` | Service liveness & database connectivity health check. |
+| `GET /api/fee-stats` | x402-gated Stellar Testnet Soroban fee statistics (`0.01 USDC`). Returns `402 Payment Required` without valid `PAYMENT-SIGNATURE`; escrows AES-256-GCM bytes and returns `202 Accepted` (`unknown_do_not_repay`) with recovery receipt on dropped `/settle`. |
 | `GET /api/ledger-head` | x402-gated latest Stellar Testnet ledger snapshot (`0.01 USDC`). |
-| `GET /api/receipts/{payment_id}` | Read current receipt status, reconciliation metadata, matched `tx_hash`, and settled ledger. |
+| `GET /api/receipts/{payment_id}` | Read current receipt status, reconciliation metadata, matched `settled_tx_hash`, `settled_ledger`, `compute_count`, and `recovery_count`. |
 | `POST /api/recovery/challenge` | Mint a short-lived, single-use Ed25519 ownership challenge bound to `payment_id`, domain, and payer address. |
-| `POST /api/recovery/claim` | Verify the payer's Ed25519 signature over the challenge and return the exact original paid response bytes (or `410 Gone` with settlement proof after payload retention expiry). |
-| `GET /api/evidence/manifest` | Serve the committed `evidence/manifest.json` proof bundle. |
+| `POST /api/recovery/claim` | Verify the payer's Ed25519 signature over the challenge and return the exact original paid response bytes (or `409 Conflict` if unpaid, or `410 Gone` with settlement proof after payload retention expiry). |
+| `GET /api/evidence/manifest` | Serve the committed [`evidence/manifest.json`](evidence/manifest.json) on-chain proof bundle. |
+
+### 2. Multi-Tenant Authentication (SIWS / SEP-43 & Guest Sandbox — Same-Origin)
+
+| Method & Path | Description |
+| :--- | :--- |
+| `POST /api/auth/challenge` | Issue a domain-bound, single-use **Sign-In With Stellar (SIWS / SEP-43)** challenge for a Stellar `G...` public key (Freighter v6 SDK, Albedo, xBull, LOBSTR). |
+| `POST /api/auth/verify` | Verify the wallet's Ed25519 signature over the SIWS challenge, provision/load the tenant's isolated PostgreSQL 16 workspace, and set an `HttpOnly` HMAC-signed session cookie. |
+| `POST /api/auth/guest` | 1-Click **Demo User** (`guest_testnet`) sign-in. Provisions an ephemeral isolated Stellar Testnet tenant workspace with zero wallet extension required (rate-limited to **1 active API key**). |
+| `GET /api/auth/me` | Return the authenticated tenant profile, wallet provider, `is_demo_user`, `max_active_api_keys`, and isolated workspace statistics. |
+| `POST /api/auth/logout` | Clear the active session cookie (`Set-Cookie` expiry). |
+
+### 3. Tenant Workspace & API Key Endpoints (Session Cookie or `enc_live_...` API Key)
+
+All `/api/tenant/*` endpoints accept either an authenticated browser session cookie **or** programmatic API-key authentication via:
+- `Authorization: Bearer enc_live_<hex>`
+- `X-API-Key: enc_live_<hex>`
+
+| Method & Path | Description |
+| :--- | :--- |
+| `GET /api/tenant/receipts` | List receipts strictly scoped to the authenticated tenant's isolated PostgreSQL ledger (never leaks cross-tenant receipts). |
+| `PATCH /api/tenant/settings` | Update tenant display name, webhook/recovery preferences, and workspace settings. |
+| `GET /api/tenant/api-keys` | List the tenant's API keys (prefix + metadata only — plaintext secrets are never stored), along with `active_api_keys` and `max_active_api_keys`. |
+| `POST /api/tenant/api-keys` | Mint a new `enc_live_...` key (`201 Created`, plaintext returned **once**; SHA-256 hash persisted in PostgreSQL). **Demo User (`guest_testnet`) quota:** strictly capped at **1 active key** — requesting a second active key returns **`HTTP 429 Too Many Requests`** (`demo_api_key_limit_reached`). SIWS wallet-authenticated tenants unlock up to **20 active keys** (`HTTP 409 Conflict` when full). |
+| `DELETE /api/tenant/api-keys/{key_id}` | Revoke an active API key immediately (revoked keys are rejected on subsequent Bearer / `X-API-Key` requests). |
+
+### 4. Interactive Demo Orchestration & Rate Limiting (Same-Origin)
+
+| Method & Path | Description |
+| :--- | :--- |
+| `GET /api/demo/status` | Report live Testnet demo buyer readiness, USDC SAC address, pricing (`0.01 USDC`), and service health. |
+| `POST /api/demo/run` | Orchestrate a real Stellar Testnet paid call (normal or dropped `/settle` Order A + twin unpaid negative control Order B), attaching receipts to the caller's tenant if signed in. **Per-IP rate limited (`HTTP 429 Too Many Requests`)** to protect the shared Testnet demo buyer's USDC balance. |
+| `POST /api/demo/recover` | Trigger Ed25519 challenge-response claim for a reconciled demo receipt without initiating any second on-chain transfer. Subject to per-IP rate limiting (`HTTP 429`). |
+
+Example programmatic tenant query with an `enc_live_...` key:
+
+```bash
+curl -sS https://encore402.sieralabs.com/api/tenant/receipts \
+  -H "Authorization: Bearer enc_live_your_key_here"
+# Also accepted via: -H "X-API-Key: enc_live_your_key_here"
+```
+
+---
+
+## What Was Built During Stellar Hacks: Full Orbit
+
+Everything in this repository was engineered from scratch during **Stellar Hacks: Full Orbit** into a reproducible, live-deployed production system:
+
+- **Zero-`txHash` Soroban Reconciliation Engine (`encore-stellar` + `encore-worker`):** Protocol 30 XDR parser that unwraps `FeeBumpTransaction` envelopes, validates single-op `InvokeHostFunction` (`transfer`) USDC SAC calls, and matches exact `SorobanAuthorizationEntry` SHA-256 fingerprints & 64-bit nonces via public Stellar RPC (`getEvents` + `getTransaction`) with zero facilitator status APIs.
+- **Encrypted Escrow & Payer-Bound Claim Protocol (`encore-receipt` + `encore-seller` + `encore-db`):** Pre-settlement AES-256-GCM response vault in PostgreSQL 16, atomic 1-to-1 `(network, tx_hash)` uniqueness enforcement, single-use domain-bound Ed25519 recovery challenges, and `410 Gone` retention proofs.
+- **Multi-Tenant Stellar Wallet Portal & Programmatic API Keys:** Full SIWS / SEP-43 sign-in supporting **Freighter v6 SDK**, **Albedo**, **xBull**, and **LOBSTR**, plus a zero-friction **1-Click Demo User** sandbox with strict PostgreSQL tenant isolation, `enc_live_...` Bearer / `X-API-Key` authentication, Demo User 1-active-key `HTTP 429` enforcement, and per-IP demo rate limiting.
+- **4-Page Interactive Web Application (`apps/demo`):** `/` (3D Stellar Orbital Vault, Before/After strip, 1-click live Testnet Magic Stage, interactive 3D 20-Trial Telemetry Deck), `/dashboard` (side-by-side Order A/B simulator with WebCrypto SHA-256 verification, My Receipts, API Keys, Live Wire Trace, 20× Evidence), `/docs`, and `/pitch` (8-slide deck).
+- **End-to-End Verification & Chaos Harness (`encore-proxy`, `encore-buyer`, `encore_verify`):** Controlled `/settle` reply-drop proxy, isolated auto-funding Testnet buyer, independent RPC verification CLI, and committed **20/20** live Testnet regression + mid-flight restart survival proof (`evidence/regression_20x.json`), live on HTTPS at **[https://encore402.sieralabs.com](https://encore402.sieralabs.com)**.
+
+---
+
+## Business Model & Post-Hackathon Distribution
+
+Encore402 follows an **Open-Core Reliability Infrastructure** model with a **0% per-transaction take rate**:
+
+- **Open-Source Middleware Core (`$0` · MIT License):** Self-hosted Rust crates, Docker Compose stack, PostgreSQL migrations, and the `encore_verify` RPC auditor CLI remain permanently free with zero percentage tax on USDC payment volume.
+- **Team Reliability Cloud (`$29–$99 / team / month`):** Managed operational reliability for production AI-agent and paid-API teams — scheduled drop-recovery regression CI against live networks, reconciliation SLA alerting (`<30s` monitors), multi-endpoint compliance audit trails, fleet operator dashboards, and enterprise KMS/HSM key management.
+- **Post-Hackathon Distribution:**
+  1. Ship drop-in middleware adapters alongside the Rust/Axum reference server (TypeScript/Node x402 middleware + reverse-proxy sidecar mode so *any* language stack gets Encore402 recovery without rewriting handlers).
+  2. Integrate into **Stellar x402** starter templates, facilitator partner docs (e.g., `Rail402` and Soroban agentic payment guides), and Stellar Developer Discord / Soroban hackathons.
+  3. Graduate from Stellar Testnet to **Stellar Mainnet** after external cryptography audit and KMS-backed envelope encryption.
 
 ---
 
 ## Security Invariants & Honest Limitations (Non-Goals)
 
-### Security Invariants
-- **Read-only `GET` endpoints only:** Encore402 guarantees exact-byte idempotent recovery only for side-effect-free `GET` API endpoints.
+### Enforced Security Invariants
+- **Read-only `GET` endpoints only:** Exact-byte idempotent recovery is guaranteed only for side-effect-free `GET` API endpoints.
 - **Zero-trust reconciliation:** `encore-worker` never trusts client-supplied `txHash` values and never polls private facilitator status endpoints; every unlock requires a verified on-chain `FeeBumpTransaction` / `InvokeHostFunction` `transfer` matching the exact `SorobanAuthorizationEntry` XDR SHA-256 fingerprint and nonce.
 - **Atomic 1-to-1 settlement binding:** PostgreSQL enforces a unique constraint on `(network, tx_hash)` so a single on-chain transaction can never unlock two receipts.
 - **Payer-authenticated claim:** Claiming escrowed bytes requires signing a single-use, domain-bound challenge with the payer's Stellar Ed25519 key (`ed25519-dalek 2.2`).
+- **Tenant & API key isolation:** Tenant receipts are strictly partitioned by `tenant_id` in PostgreSQL; `enc_live_...` API keys are stored only as SHA-256 hashes (never plaintext), demo workspaces are capped at 1 active key (`HTTP 429`), and public demo simulation endpoints enforce per-IP rate limiting.
 - **Bounded encrypted payload retention:** Escrowed response bodies are encrypted at rest with AES-256-GCM and purged after `PAYLOAD_RETENTION_SECONDS` (default **10 minutes / `600s`**). Claims after purge return **`410 Gone`** along with the verifiable on-chain settlement proof (`tx_hash`, ledger).
-- **Secret hygiene:** `PAYMENT-SIGNATURE`, `ENCORE_ENCRYPTION_KEY`, and `DEMO_BUYER_SECRET` are never written to logs, and `.gitleaks.toml` guards CI against accidental secret commits.
+- **Secret hygiene:** `PAYMENT-SIGNATURE`, `ENCORE_ENCRYPTION_KEY`, `DEMO_BUYER_SECRET`, and `enc_live_...` credentials are never written to logs, and `.gitleaks.toml` guards CI against accidental secret commits.
 
 ### Honest Limitations (Non-Goals)
-- **Testnet only (no Mainnet):** Built and verified exclusively for **Stellar Testnet**.
+- **Testnet only (no Mainnet yet):** Built and verified exclusively for **Stellar Testnet** during this hackathon.
 - **No automatic refunds:** Encore402 recovers the paid response bytes; it does not initiate on-chain refunds.
 - **No cross-chain support:** Purpose-built for Stellar Soroban SAC transfers and x402 `exact`.
 - **No streaming responses:** Escrowed payloads are buffered and bounded; chunked/SSE streaming APIs are out of scope.
@@ -155,6 +287,7 @@ flowchart LR
 | **XDR & StrKey** | `stellar-xdr 30.0.0`, `stellar-strkey 1.0.1` |
 | **Cryptography** | `ed25519-dalek 2.2`, `aes-gcm 0.10`, `sha2 0.10` |
 | **Web & Persistence** | `axum 0.8`, `sqlx 0.8`, PostgreSQL 16 |
+| **Wallet Authentication** | SIWS / SEP-43 (Freighter v6 SDK, Albedo, xBull, LOBSTR + Guest Sandbox) |
 | **x402 Facilitator** | `Rail402 Testnet` (`https://testnet.rail402.dev`) |
 | **Settlement Asset** | Testnet USDC SAC — `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
 | **License** | [MIT License](LICENSE) |

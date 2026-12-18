@@ -55,7 +55,8 @@
 
   function formatTimestamp(iso) {
     if (typeof iso !== "string" || !iso) return "—";
-    const d = new Date(iso);
+    const normalized = iso.replace(/(\.\d{3})\d+/, "$1");
+    const d = new Date(normalized);
     if (Number.isNaN(d.getTime())) return iso;
     return d.toLocaleString("en-US", {
       month: "short",
@@ -65,6 +66,29 @@
       second: "2-digit",
       hour12: false,
     });
+  }
+
+  function formatCapturedAtUtc(iso) {
+    if (typeof iso !== "string" || !iso) return "";
+    const normalized = iso.replace(/(\.\d{3})\d+/, "$1");
+    const d = new Date(normalized);
+    if (Number.isNaN(d.getTime())) return iso;
+    const mon = d.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    const day = d.getUTCDate();
+    const hh = String(d.getUTCHours()).padStart(2, "0");
+    const mm = String(d.getUTCMinutes()).padStart(2, "0");
+    const ss = String(d.getUTCSeconds()).padStart(2, "0");
+    return `${mon} ${day}, ${hh}:${mm}:${ss} UTC`;
+  }
+
+  function isNegativeControlLocked(trial) {
+    if (!trial || typeof trial !== "object") return false;
+    if (trial.negative_control_locked === true) return true;
+    const nc = trial.negative_control;
+    if (nc && typeof nc === "object") {
+      return nc.strictly_locked === true || nc.claim_http_status === 409;
+    }
+    return false;
   }
 
   function formatProviderLabel(provider) {
@@ -175,22 +199,18 @@
     }
   }
 
-  async function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch {
-        // fall through
-      }
-    }
+  function execCommandCopy(text) {
     const ta = document.createElement("textarea");
     ta.value = text;
-    ta.setAttribute("readonly", "");
+    ta.setAttribute("aria-hidden", "true");
     ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "-9999px";
     ta.style.opacity = "0";
     document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
     ta.select();
+    ta.setSelectionRange(0, ta.value.length);
     let ok = false;
     try {
       ok = document.execCommand("copy");
@@ -199,6 +219,18 @@
     }
     document.body.removeChild(ta);
     return ok;
+  }
+
+  async function copyText(text) {
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // fall through to textarea execCommand fallback
+      }
+    }
+    return execCommandCopy(text);
   }
 
   function pickField(obj, keys) {
@@ -323,7 +355,7 @@
           `Ledger #${formatNumber(fs.latestLedger)}`,
           `Tx count: ${formatNumber(dist.transactionCount ?? 0)}`,
           `Window: ${formatNumber(dist.ledgerCount ?? 0)} ledgers`,
-          payload.capturedAt ? `Captured ${payload.capturedAt}` : null,
+          payload.capturedAt ? `Captured ${formatCapturedAtUtc(payload.capturedAt)}` : null,
         ].filter(Boolean),
       };
     }
@@ -352,7 +384,7 @@
         submeta: [
           `Network: ${payload.network || "stellar:testnet"}`,
           lh.id ? `Full hash: ${shortStr(lh.id, 14, 12)}` : null,
-          payload.capturedAt ? `Captured ${payload.capturedAt}` : null,
+          payload.capturedAt ? `Captured ${formatCapturedAtUtc(payload.capturedAt)}` : null,
         ].filter(Boolean),
       };
     }
@@ -435,23 +467,50 @@
     }
   }
 
+  let copyButtonsWired = false;
+
   function wireCodeCopyButtons() {
-    document.querySelectorAll(".code-copy-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const targetId = btn.getAttribute("data-copy-target");
-        let sourceEl = targetId ? el(targetId) : null;
-        if (!sourceEl) {
-          const block = btn.closest(".code-block");
-          sourceEl = block ? block.querySelector("pre") : null;
-        }
-        if (!sourceEl) return;
-        const orig = btn.textContent;
-        const ok = await copyText(sourceEl.textContent || "");
-        btn.textContent = ok ? "Copied" : "Failed";
-        window.setTimeout(() => {
-          btn.textContent = orig;
-        }, 1800);
-      });
+    if (copyButtonsWired) return;
+    copyButtonsWired = true;
+
+    document.addEventListener("click", async (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const btn = target.closest("[data-copy-target], .code-copy-btn");
+      if (!(btn instanceof HTMLButtonElement)) return;
+
+      const targetId = btn.getAttribute("data-copy-target");
+      let sourceEl = targetId ? el(targetId) : null;
+      if (!sourceEl) {
+        const block = btn.closest(".code-block");
+        sourceEl = block ? block.querySelector("code") || block.querySelector("pre") : null;
+      }
+      if (!sourceEl) return;
+
+      if (!btn.dataset.copyOrigLabel) {
+        btn.dataset.copyOrigLabel = (btn.textContent || "Copy").trim() || "Copy";
+      }
+      const origLabel = btn.dataset.copyOrigLabel;
+      const textToCopy = (sourceEl.textContent || "").trim();
+      const ok = await copyText(textToCopy);
+
+      if (btn._copyResetTimer) {
+        window.clearTimeout(btn._copyResetTimer);
+      }
+
+      if (ok) {
+        btn.textContent = "✓ Copied!";
+        btn.classList.add("is-copied");
+      } else {
+        btn.textContent = "Copy failed";
+        btn.classList.remove("is-copied");
+      }
+
+      btn._copyResetTimer = window.setTimeout(() => {
+        btn.textContent = origLabel;
+        btn.classList.remove("is-copied");
+        btn._copyResetTimer = null;
+      }, 1800);
     });
   }
 
@@ -473,8 +532,16 @@
     if (authState.loaded) fn(authState);
   }
 
+  function renderPrefooterCta() {
+    const isAuthed = Boolean(authState.authenticated && authState.tenant);
+    document.querySelectorAll("[data-prefooter-cta]").forEach((btn) => {
+      btn.textContent = isAuthed ? "Open My Dashboard →" : "Connect Stellar Wallet →";
+    });
+  }
+
   function notifyAuthListeners() {
     renderNavWalletButton();
+    renderPrefooterCta();
     renderWalletModalConnectedPanel();
     authListeners.forEach((fn) => {
       try {
@@ -1005,7 +1072,17 @@
     }
 
     document.querySelectorAll("[data-open-wallet-modal]").forEach((trigger) => {
-      trigger.addEventListener("click", () => openWalletModal());
+      trigger.addEventListener("click", () => {
+        if (
+          trigger.hasAttribute("data-prefooter-cta") &&
+          authState.authenticated &&
+          authState.tenant
+        ) {
+          window.location.href = "/dashboard";
+          return;
+        }
+        openWalletModal();
+      });
     });
 
     const modal = el("wallet-modal");
@@ -1086,10 +1163,10 @@
     }
 
     const width = 920;
-    const height = 240;
+    const height = 252;
     const padLeft = 52;
     const padRight = 22;
-    const padTop = 30;
+    const padTop = 42;
     const padBottom = 34;
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
@@ -1171,7 +1248,7 @@
         `tx ${txShort}`,
       ];
       if (isRestart) parts.push("Mid-flight restart survived");
-      if (t.negative_control_locked === true) parts.push("Order B locked (409)");
+      if (isNegativeControlLocked(t)) parts.push("Order B locked (409)");
       title.textContent = parts.join(" · ");
       g.appendChild(title);
 
@@ -1187,36 +1264,46 @@
         }),
       );
 
-      // Clean elevated pill badge + leader line above restart bar (prevents neighbor overlap)
+      // Clean elevated pill badge in top headroom (y = 14) + vertical dashed leader down to bar #10
       if (isRestart) {
         const cx = x + barW / 2;
-        const badgeY = Math.max(24, y - 34);
+        const badgeCenterY = 14;
+        const badgeTopY = badgeCenterY - 9;
+        const badgeBottomY = badgeCenterY + 9;
         g.appendChild(
           svgEl("line", {
             x1: cx.toFixed(1),
-            y1: (badgeY + 9).toFixed(1),
+            y1: badgeBottomY.toFixed(1),
             x2: cx.toFixed(1),
-            y2: Math.max(badgeY + 12, y - 3).toFixed(1),
-            stroke: "rgba(251, 191, 36, 0.55)",
-            "stroke-width": "1",
-            "stroke-dasharray": "2 2",
+            y2: Math.max(badgeBottomY + 4, y - 4).toFixed(1),
+            stroke: "rgba(251, 191, 36, 0.6)",
+            "stroke-width": "1.1",
+            "stroke-dasharray": "3 3",
+          }),
+        );
+        g.appendChild(
+          svgEl("circle", {
+            cx: cx.toFixed(1),
+            cy: Math.max(badgeBottomY + 4, y - 3).toFixed(1),
+            r: "2.2",
+            fill: "#fbbf24",
           }),
         );
         g.appendChild(
           svgEl("rect", {
-            x: (cx - 58).toFixed(1),
-            y: (badgeY - 10).toFixed(1),
-            width: "116",
+            x: (cx - 60).toFixed(1),
+            y: badgeTopY.toFixed(1),
+            width: "120",
             height: "18",
             rx: "9",
-            fill: "rgba(24, 24, 27, 0.94)",
-            stroke: "rgba(251, 191, 36, 0.45)",
+            fill: "rgba(24, 24, 27, 0.96)",
+            stroke: "rgba(251, 191, 36, 0.55)",
             "stroke-width": "1",
           }),
         );
         const badgeTxt = svgEl("text", {
           x: cx.toFixed(1),
-          y: (badgeY + 2).toFixed(1),
+          y: (badgeCenterY + 3.2).toFixed(1),
           "text-anchor": "middle",
           fill: "#fbbf24",
           "font-size": "9",
@@ -1925,23 +2012,28 @@
       const fpA = a.auth_entry_fingerprint || "—";
       const fpB = b.auth_entry_fingerprint || "—";
 
-      const setTxt = (id, v) => {
+      const setTxt = (id, v, titleVal) => {
         const n = el(id);
-        if (n) n.textContent = v;
+        if (n) {
+          n.textContent = v;
+          if (titleVal !== undefined) n.title = String(titleVal);
+        }
       };
 
-      setTxt("diff-sac-a", shortStr(String(sacA), 6, 5));
-      setTxt("diff-sac-b", shortStr(String(sacB), 6, 5));
-      setTxt("diff-payer-a", shortStr(String(payerA), 6, 4));
-      setTxt("diff-payer-b", shortStr(String(payerB), 6, 4));
-      setTxt("diff-recip-a", shortStr(String(recipA), 6, 4));
-      setTxt("diff-recip-b", shortStr(String(recipB), 6, 4));
+      const nonceAStr = String(nonceA);
+      const nonceBStr = String(nonceB);
+      setTxt("diff-sac-a", shortStr(String(sacA), 5, 4), sacA);
+      setTxt("diff-sac-b", shortStr(String(sacB), 5, 4), sacB);
+      setTxt("diff-payer-a", shortStr(String(payerA), 5, 4), payerA);
+      setTxt("diff-payer-b", shortStr(String(payerB), 5, 4), payerB);
+      setTxt("diff-recip-a", shortStr(String(recipA), 5, 4), recipA);
+      setTxt("diff-recip-b", shortStr(String(recipB), 5, 4), recipB);
       setTxt("diff-amt-a", amtA);
       setTxt("diff-amt-b", amtB);
-      setTxt("diff-nonce-a", String(nonceA));
-      setTxt("diff-nonce-b", String(nonceB));
-      setTxt("diff-fp-a", fpA !== "—" ? shortStr(String(fpA), 10, 6) : "—");
-      setTxt("diff-fp-b", fpB !== "—" ? shortStr(String(fpB), 10, 6) : "—");
+      setTxt("diff-nonce-a", nonceAStr.length > 14 ? shortStr(nonceAStr, 6, 4) : nonceAStr, nonceAStr);
+      setTxt("diff-nonce-b", nonceBStr.length > 14 ? shortStr(nonceBStr, 6, 4) : nonceBStr, nonceBStr);
+      setTxt("diff-fp-a", fpA !== "—" ? shortStr(String(fpA), 7, 4) : "—", fpA);
+      setTxt("diff-fp-b", fpB !== "—" ? shortStr(String(fpB), 7, 4) : "—", fpB);
     }
 
     function renderOrderACard() {
@@ -2558,14 +2650,14 @@
               }
 
               const tdNeg = document.createElement("td");
-              if (t.negative_control_locked === true) {
+              if (isNegativeControlLocked(t)) {
                 const pill = document.createElement("span");
                 pill.className = "pill-badge is-rose";
-                pill.textContent = "🔒 409 LOCKED";
+                pill.textContent = "🔒 409 Locked";
                 tdNeg.appendChild(pill);
               } else {
                 tdNeg.className = "cell-muted mono";
-                tdNeg.textContent = "—";
+                tdNeg.textContent = "Single-order";
               }
 
               const tdLedger = document.createElement("td");
@@ -3052,6 +3144,14 @@
 
         state.lastPlaintextKey = String(res.json.plaintext_key);
         if (keyCode) keyCode.textContent = state.lastPlaintextKey;
+        const curlCode = el("apikey-curl-command");
+        if (curlCode) {
+          const origin =
+            window.location.origin && window.location.origin.startsWith("http")
+              ? window.location.origin
+              : "https://encore402.sieralabs.com";
+          curlCode.textContent = `curl -s -H "Authorization: Bearer ${state.lastPlaintextKey}" ${origin}/api/tenant/receipts`;
+        }
         if (banner) banner.hidden = false;
         if (input) input.value = "";
 
@@ -3196,10 +3296,14 @@
       const btn = el("apikey-copy-btn");
       const ok = await copyText(state.lastPlaintextKey);
       if (btn) {
-        const orig = btn.textContent;
+        if (!btn.dataset.copyOrigLabel) {
+          btn.dataset.copyOrigLabel = (btn.textContent || "Copy Key").trim() || "Copy Key";
+        }
+        if (btn._copyResetTimer) window.clearTimeout(btn._copyResetTimer);
         btn.textContent = ok ? "✓ Copied!" : "Copy Failed";
-        window.setTimeout(() => {
-          btn.textContent = orig;
+        btn._copyResetTimer = window.setTimeout(() => {
+          btn.textContent = btn.dataset.copyOrigLabel;
+          btn._copyResetTimer = null;
         }, 1800);
       }
     });
@@ -3207,6 +3311,8 @@
       state.lastPlaintextKey = "";
       const keyCode = el("apikey-plaintext-value");
       if (keyCode) keyCode.textContent = "";
+      const curlCode = el("apikey-curl-command");
+      if (curlCode) curlCode.textContent = "";
       const banner = el("apikey-once-banner");
       if (banner) banner.hidden = true;
     });
@@ -3255,6 +3361,7 @@
         const active = i === currentIdx;
         slide.classList.toggle("is-active", active);
         slide.hidden = !active;
+        slide.style.opacity = active ? "1" : "";
       });
       prevBtns.forEach((b) => {
         b.disabled = currentIdx === 0;
@@ -3310,7 +3417,7 @@
      BOOTSTRAP
      ======================================================================== */
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function bootstrapEncoreApp() {
     wireWalletModal();
     wireCodeCopyButtons();
     void loadNavWalletStatus();
@@ -3327,5 +3434,11 @@
     }
 
     void refreshAuthMe();
-  });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrapEncoreApp);
+  } else {
+    bootstrapEncoreApp();
+  }
 })();

@@ -25,6 +25,10 @@ const TENANT_COLUMNS: &str = "\
     tenant_id, wallet_address, wallet_provider, display_name, seller_pay_to, \
     payload_retention_seconds, created_at, last_seen_at";
 
+const QUALIFIED_TENANT_COLUMNS: &str = "\
+    t.tenant_id, t.wallet_address, t.wallet_provider, t.display_name, t.seller_pay_to, \
+    t.payload_retention_seconds, t.created_at, t.last_seen_at";
+
 const TENANT_CHALLENGE_COLUMNS: &str = "\
     nonce, wallet_address, domain, expires_at, consumed_at, created_at";
 
@@ -703,6 +707,24 @@ impl EncoreDb {
         .await?;
 
         Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn find_tenant_by_api_key_hash(
+        &self,
+        key_hash: &str,
+    ) -> Result<Option<TenantRecord>, DbError> {
+        let sql = format!(
+            "SELECT {QUALIFIED_TENANT_COLUMNS}
+            FROM tenant_api_keys k
+            INNER JOIN tenants t ON t.tenant_id = k.tenant_id
+            WHERE k.key_hash = $1
+              AND k.revoked_at IS NULL"
+        );
+        let record = sqlx::query_as::<_, TenantRecord>(&sql)
+            .bind(key_hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(record)
     }
 
     pub async fn get_tenant_stats(&self, tenant_id: &str) -> Result<TenantStats, DbError> {

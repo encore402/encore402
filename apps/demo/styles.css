@@ -527,12 +527,20 @@ code {
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--text-secondary);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .code-copy-btn:hover {
   background: rgba(255, 255, 255, 0.1);
   color: var(--text);
+}
+
+.code-copy-btn.is-copied,
+.code-copy-btn.is-copied:hover {
+  border-color: var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald);
 }
 
 /* ==========================================================================
@@ -2348,7 +2356,8 @@ code {
   box-shadow: 0 28px 70px -28px rgba(0, 0, 0, 0.85);
 }
 
-.auth-gate-card h1 {
+.auth-gate-card h1,
+.auth-gate-card h2.auth-gate-heading {
   margin: 4px 0 0;
   font-size: clamp(1.7rem, 3.6vw, 2.35rem);
   font-weight: 700;
@@ -2577,6 +2586,36 @@ code {
   font-size: 0.82rem;
   color: var(--text);
   word-break: break-all;
+}
+
+.apikey-once-curl-block {
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(9, 9, 11, 0.85);
+  overflow: hidden;
+}
+
+.apikey-once-curl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.apikey-once-curl-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #e4e4e7;
+  white-space: pre;
 }
 
 .apikey-quota-banner {
@@ -2900,15 +2939,15 @@ code {
 .xdr-diff-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
 }
 
 .xdr-diff-table th {
-  padding: 8px 10px 8px 0;
+  padding: 8px 8px 8px 0;
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border-strong);
   text-align: left;
@@ -2916,12 +2955,17 @@ code {
 }
 
 .xdr-diff-table td {
-  padding: 9px 10px 9px 0;
+  padding: 8px 8px 8px 0;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   vertical-align: middle;
   white-space: nowrap;
   word-break: normal;
+}
+
+.xdr-diff-table th:last-child,
+.xdr-diff-table td:last-child {
+  padding-right: 0;
 }
 
 .xdr-diff-table td:first-child {
@@ -3158,6 +3202,12 @@ code {
   color: var(--indigo);
 }
 
+.method-badge.is-patch {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+
 /* ==========================================================================
    SHARED PITCH DECK CONTRACT (pitch.html)
    ========================================================================== */
@@ -3203,11 +3253,16 @@ code {
   display: none;
   flex-direction: column;
   gap: 22px;
-  animation: fadeSlideUp 0.24s ease;
+  opacity: 1;
+  transform: none;
+  animation: none;
 }
 
 .pitch-slide.is-active {
   display: flex;
+  opacity: 1;
+  transform: none;
+  animation: none;
 }
 
 .pitch-slide h1,
@@ -3285,19 +3340,27 @@ code {
   .workspace-sidebar {
     border-right: none;
     border-bottom: 1px solid var(--border);
-    padding: 12px 14px;
-    gap: 10px;
+    padding: 10px 12px;
+    gap: 8px;
   }
   .sidebar-nav {
     flex-direction: row;
     overflow-x: auto;
     gap: 6px;
-    padding-bottom: 2px;
+    padding: 2px 4px;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sidebar-nav::-webkit-scrollbar {
+    display: none;
   }
   .sidebar-tab {
     width: auto;
     white-space: nowrap;
     flex-shrink: 0;
+    padding: 7px 10px;
+    font-size: 0.8rem;
   }
   .sidebar-meta-box,
   .sidebar-section-label {

@@ -159,50 +159,60 @@
             Clean separation of duties across seven Rust Edition 2024 crates, PostgreSQL 16 partial
             unique indexes, and an isolated Testnet demo signer.
           </p>
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Crate</th>
-                <th>Responsibility &amp; Isolation Boundary</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="mono">encore-stellar</td>
-                <td>
-                  Protocol 30 XDR parsing (<span class="mono">stellar-xdr 30.0.0</span>),
-                  <span class="mono">FeeBumpTransaction</span> unwrap,
-                  <span class="mono">SorobanAuthorizationEntry</span> fingerprinting, public RPC
-                  reconciler, and <span class="mono">encore_verify</span> CLI.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">encore-receipt · encore-db</td>
-                <td>
-                  AES-256-GCM payload escrow, Ed25519 challenge verification, PostgreSQL 16
-                  migrations, atomic 1-to-1 <span class="mono">(network, settled_tx_hash)</span>
-                  unique claim, and 10-min payload purge.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">encore-seller · encore-proxy</td>
-                <td>
-                  Axum x402 API server (<span class="mono">:4020</span>) locking receipts before
-                  <span class="mono">/settle</span> + SSRF-hardened fault-injection proxy
-                  (<span class="mono">:4021</span>) that drops <span class="mono">/settle</span>
-                  replies after real Testnet submission.
-                </td>
-              </tr>
-              <tr>
-                <td class="mono">encore-worker · encore-buyer</td>
-                <td>
-                  Pure public-RPC worker (zero facilitator access, zero
-                  <span class="mono">txHash</span> hints, zero private keys) + isolated Testnet
-                  buyer (<span class="mono">:4022</span>) holding the ephemeral demo keypair.
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Layer / Crate</th>
+                  <th>Responsibility &amp; Isolation Boundary</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">encore-stellar</td>
+                  <td>
+                    Protocol 30 XDR parsing (<span class="mono">stellar-xdr 30.0.0</span>),
+                    <span class="mono">FeeBumpTransaction</span> unwrap,
+                    <span class="mono">SorobanAuthorizationEntry</span> fingerprinting, public RPC
+                    reconciler, and <span class="mono">encore_verify</span> CLI.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore-receipt · encore-db</td>
+                  <td>
+                    AES-256-GCM payload escrow, Ed25519 challenge verification, PostgreSQL 16
+                    migrations, atomic 1-to-1 <span class="mono">(network, settled_tx_hash)</span>
+                    unique claim, and 10-min payload purge.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore-seller · encore-proxy</td>
+                  <td>
+                    Axum x402 API server (<span class="mono">:4020</span>) locking receipts before
+                    <span class="mono">/settle</span> + SSRF-hardened fault-injection proxy
+                    (<span class="mono">:4021</span>) that drops <span class="mono">/settle</span>
+                    replies after real Testnet submission.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore-worker · encore-buyer</td>
+                  <td>
+                    Pure public-RPC worker (zero facilitator access, zero
+                    <span class="mono">txHash</span> hints, zero private keys) + isolated Testnet
+                    buyer (<span class="mono">:4022</span>) holding the ephemeral demo keypair.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">Tenant SIWS &amp; 3D UI</td>
+                  <td>
+                    <strong>1-User-1-Tenant Stellar Wallet Connect</strong> (Freighter v6, Albedo,
+                    xBull, LOBSTR + 1-Click Demo User + scoped <span class="mono">enc_live_...</span>
+                    Bearer API keys) and interactive <strong>3D Three.js Telemetry Deck</strong>.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <!-- SLIDE 5: WHY STELLAR IS IRREPLACEABLE -->
@@ -277,20 +287,23 @@
             </div>
           </div>
           <p style="font-size: 0.95rem;">
-            <strong>Crash Survival &amp; Independent CI:</strong> Trial <strong>#10</strong>
-            survived a live mid-flight restart of both <span class="mono">encore-seller</span> and
-            <span class="mono">encore-worker</span> right after <span class="mono">202 Accepted</span>
-            and still recovered in <strong><span class="mono">3.32s</span></strong> (tx
+            <strong>Crash Survival, 3D Telemetry &amp; Isolated Tenants:</strong> Trial
+            <strong>#10</strong> survived a live mid-flight restart of both
+            <span class="mono">encore-seller</span> and <span class="mono">encore-worker</span>
+            right after <span class="mono">202 Accepted</span> and still recovered in
+            <strong><span class="mono">3.32s</span></strong> (tx
             <span class="hash">7184c9ec...91d5208</span>, ledger <span class="mono">6304950</span>).
-            GitHub Actions independently re-verifies committed evidence via
-            <span class="mono">encore_verify</span> against live Stellar Testnet RPC.
+            Explore all 20 trials in our live <strong>3D Three.js Telemetry Deck</strong>, connect
+            with <strong>Freighter v6, Albedo, xBull, LOBSTR</strong> (or 1-Click Demo User) for
+            isolated tenant ledgers &amp; Bearer API keys, or re-verify independently via
+            <span class="mono">encore_verify</span>.
           </p>
         </section>
 
         <!-- SLIDE 7: BUSINESS MODEL & GTM -->
         <section class="pitch-slide" data-slide="6" aria-label="Slide 7: Business Model">
           <span class="eyebrow-tag">07 · Business Model &amp; Go-To-Market</span>
-          <h1>Open-Core Reliability Infrastructure — Zero % Take Rate</h1>
+          <h1>Open-Core Reliability Infrastructure — 0% Take Rate</h1>
           <p>
             Developers adopt payment safety middleware when it is MIT-licensed and free of
             predatory per-transaction rent. We monetize operational reliability for production

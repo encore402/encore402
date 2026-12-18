@@ -2,8 +2,9 @@ pub mod config;
 pub mod handlers;
 pub mod tenant_auth;
 
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::routing::{delete, get, patch, post};
@@ -16,6 +17,109 @@ use tower_http::cors::CorsLayer;
 
 pub use config::{ConfigError, SellerConfig};
 
+pub const RATE_LIMIT_WINDOW_SECONDS: u64 = 600;
+pub const DEMO_RUN_RATE_LIMIT_MAX: usize = 10;
+pub const AUTH_GUEST_RATE_LIMIT_MAX: usize = 20;
+pub const RATE_LIMIT_MAX_TRACKED_IPS: usize = 4_096;
+
+#[derive(Debug, Clone)]
+pub struct IpRateLimiter {
+    max_requests: usize,
+    window: Duration,
+    max_entries: usize,
+    buckets: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+}
+
+impl IpRateLimiter {
+    pub fn new(max_requests: usize, window: Duration, max_entries: usize) -> Self {
+        Self {
+            max_requests,
+            window,
+            max_entries: max_entries.max(1),
+            buckets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn check_and_record(&self, key: &str) -> Result<(), u64> {
+        self.check_and_record_at(key, Instant::now())
+    }
+
+    pub fn check_and_record_at(&self, key: &str, now: Instant) -> Result<(), u64> {
+        if self.max_requests == 0 {
+            return Err(self.window.as_secs().max(1));
+        }
+
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(deque) = buckets.get_mut(key) {
+            prune_expired(deque, now, self.window);
+            if deque.len() >= self.max_requests {
+                let retry_after = retry_after_seconds(deque, now, self.window);
+                return Err(retry_after);
+            }
+            deque.push_back(now);
+            return Ok(());
+        }
+
+        if buckets.len() >= self.max_entries {
+            // First drop all expired buckets to reclaim space cleanly.
+            buckets.retain(|_, deque| {
+                prune_expired(deque, now, self.window);
+                !deque.is_empty()
+            });
+
+            // If still at capacity under active flood, evict the least-recently-active key
+            // to guarantee O(max_entries) memory bound (prevents CWE-770 exhaustion).
+            while buckets.len() >= self.max_entries {
+                let oldest_key = buckets
+                    .iter()
+                    .min_by_key(|(_, deque)| deque.back().copied())
+                    .map(|(k, _)| k.clone());
+                let Some(evict_key) = oldest_key else {
+                    break;
+                };
+                buckets.remove(&evict_key);
+            }
+        }
+
+        let mut deque = VecDeque::with_capacity(self.max_requests.min(32));
+        deque.push_back(now);
+        buckets.insert(key.to_owned(), deque);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tracked_ip_count(&self) -> usize {
+        self.buckets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+fn prune_expired(deque: &mut VecDeque<Instant>, now: Instant, window: Duration) {
+    while let Some(&front) = deque.front() {
+        if now.saturating_duration_since(front) >= window {
+            deque.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+fn retry_after_seconds(deque: &VecDeque<Instant>, now: Instant, window: Duration) -> u64 {
+    let oldest = deque.front().copied().unwrap_or(now);
+    let elapsed = now.saturating_duration_since(oldest);
+    let remaining = window.saturating_sub(elapsed);
+    let ceil_secs = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0));
+    ceil_secs.max(1)
+}
+
 #[derive(Clone)]
 pub struct SellerState {
     pub config: Arc<SellerConfig>,
@@ -25,6 +129,8 @@ pub struct SellerState {
     pub rpc: StellarRpcClient,
     pub facilitator: Rail402Client,
     pub http: Client,
+    pub demo_run_limiter: IpRateLimiter,
+    pub auth_guest_limiter: IpRateLimiter,
 }
 
 impl SellerState {
@@ -49,6 +155,16 @@ impl SellerState {
             rpc,
             facilitator,
             http,
+            demo_run_limiter: IpRateLimiter::new(
+                DEMO_RUN_RATE_LIMIT_MAX,
+                Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
+                RATE_LIMIT_MAX_TRACKED_IPS,
+            ),
+            auth_guest_limiter: IpRateLimiter::new(
+                AUTH_GUEST_RATE_LIMIT_MAX,
+                Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
+                RATE_LIMIT_MAX_TRACKED_IPS,
+            ),
         })
     }
 
@@ -72,7 +188,27 @@ impl SellerState {
             rpc,
             facilitator,
             http,
+            demo_run_limiter: IpRateLimiter::new(
+                DEMO_RUN_RATE_LIMIT_MAX,
+                Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
+                RATE_LIMIT_MAX_TRACKED_IPS,
+            ),
+            auth_guest_limiter: IpRateLimiter::new(
+                AUTH_GUEST_RATE_LIMIT_MAX,
+                Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
+                RATE_LIMIT_MAX_TRACKED_IPS,
+            ),
         }
+    }
+
+    pub fn with_rate_limiters(
+        mut self,
+        demo_run_limiter: IpRateLimiter,
+        auth_guest_limiter: IpRateLimiter,
+    ) -> Self {
+        self.demo_run_limiter = demo_run_limiter;
+        self.auth_guest_limiter = auth_guest_limiter;
+        self
     }
 }
 
@@ -126,4 +262,58 @@ pub fn build_router(state: SellerState) -> Router {
         );
 
     same_origin_ui.merge(public_api).with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ip_rate_limiter_enforces_sliding_window_and_memory_bound() {
+        let limiter = IpRateLimiter::new(3, Duration::from_secs(600), 4);
+        let t0 = Instant::now();
+
+        // First 3 requests for IP A succeed; 4th is rejected with Retry-After.
+        assert!(limiter.check_and_record_at("203.0.113.1", t0).is_ok());
+        assert!(
+            limiter
+                .check_and_record_at("203.0.113.1", t0 + Duration::from_secs(10))
+                .is_ok()
+        );
+        assert!(
+            limiter
+                .check_and_record_at("203.0.113.1", t0 + Duration::from_secs(20))
+                .is_ok()
+        );
+        let retry = limiter
+            .check_and_record_at("203.0.113.1", t0 + Duration::from_secs(25))
+            .expect_err("4th request within window must be rejected");
+        assert_eq!(retry, 575);
+
+        // Distinct IP B is isolated and still succeeds.
+        assert!(
+            limiter
+                .check_and_record_at("203.0.113.2", t0 + Duration::from_secs(25))
+                .is_ok()
+        );
+
+        // Once oldest entry for IP A expires at t0 + 600s, IP A is admitted again.
+        assert!(
+            limiter
+                .check_and_record_at("203.0.113.1", t0 + Duration::from_secs(600))
+                .is_ok()
+        );
+
+        // Flooding distinct IPs stays strictly bounded to max_entries (CWE-770 protection).
+        for idx in 0..50 {
+            let ip = format!("198.51.100.{idx}");
+            assert!(
+                limiter
+                    .check_and_record_at(&ip, t0 + Duration::from_secs(601 + idx))
+                    .is_ok()
+            );
+            assert!(limiter.tracked_ip_count() <= 4);
+        }
+        assert_eq!(limiter.tracked_ip_count(), 4);
+    }
 }

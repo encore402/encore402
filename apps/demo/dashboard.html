@@ -41,7 +41,7 @@
       <section id="dash-auth-loading" class="auth-gate-wrap" aria-live="polite">
         <div class="auth-gate-card">
           <span class="pill-badge">STELLAR SIWS SESSION</span>
-          <h1 style="font-size: 1.5rem">Checking isolated tenant session...</h1>
+          <h2 class="auth-gate-heading" style="font-size: 1.5rem">Checking isolated tenant session...</h2>
           <p class="mono" style="font-size: 0.82rem; color: var(--text-muted)">
             Verifying HttpOnly encore_session cookie via /api/auth/me
           </p>
@@ -52,7 +52,9 @@
       <section id="dash-auth-gate" class="auth-gate-wrap" aria-labelledby="auth-gate-title" hidden>
         <div class="auth-gate-card">
           <span class="pill-badge is-emerald">ISOLATED TENANT WORKSPACE · 1 WALLET = 1 DASHBOARD</span>
-          <h1 id="auth-gate-title">Connect your Stellar wallet to enter your workspace.</h1>
+          <h2 id="auth-gate-title" class="auth-gate-heading">
+            Connect your Stellar wallet to enter your workspace.
+          </h2>
           <p>
             Each Stellar address receives its own isolated PostgreSQL tenant, API keys, settlement
             settings, and private receipt ledger.
@@ -434,8 +436,8 @@
                       <thead>
                         <tr>
                           <th>Field</th>
-                          <th>Order A (Paid)</th>
-                          <th>Order B (Unpaid)</th>
+                          <th>Order A</th>
+                          <th>Order B</th>
                           <th>Match</th>
                         </tr>
                       </thead>
@@ -711,6 +713,20 @@
                         Dismiss
                       </button>
                     </div>
+                  </div>
+                  <div class="apikey-once-curl-block">
+                    <div class="apikey-once-curl-head">
+                      <span class="mono">Verify live with curl (Bearer auth):</span>
+                      <button
+                        id="apikey-copy-curl-btn"
+                        type="button"
+                        class="code-copy-btn"
+                        data-copy-target="apikey-curl-command"
+                      >
+                        Copy curl
+                      </button>
+                    </div>
+                    <pre class="apikey-once-curl-pre"><code id="apikey-curl-command">curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/api/tenant/receipts</code></pre>
                   </div>
                 </div>
 
