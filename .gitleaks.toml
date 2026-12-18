@@ -44,4 +44,5 @@ regexes = [
   '''(ENCORE_ENCRYPTION_KEY|KEY_PLACEHOLDER)=["']?REPLACE_WITH_[A-Z0-9_]+["']?''',
   '''Authorization:\s*Bearer\s+enc_live_(\.\.\.|your_key_here|&lt;your_key&gt;|<hex>)''',
   '''HeaderValue::from_static\("Bearer sk_live_0123456789abcdef"\)''',
+  '''"X-API-Key",\s*"x402-Stellar-Exact"''',
 ]
