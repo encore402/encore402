@@ -2066,15 +2066,168 @@
       lastPlaintextKey: "",
     };
 
-    function switchView(viewName) {
+    const VALID_VIEWS = new Set([
+      "simulator",
+      "inspector",
+      "receipts",
+      "settings",
+      "trace",
+      "evidence",
+    ]);
+
+    function switchView(viewName, syncUrl = false) {
+      const target = VALID_VIEWS.has(viewName) ? viewName : "simulator";
       document.querySelectorAll("[data-view-tab]").forEach((btn) => {
-        const active = btn.getAttribute("data-view-tab") === viewName;
+        const active = btn.getAttribute("data-view-tab") === target;
         btn.classList.toggle("is-active", active);
         btn.setAttribute("aria-selected", String(active));
       });
       document.querySelectorAll("[data-view-panel]").forEach((panel) => {
-        panel.hidden = panel.getAttribute("data-view-panel") !== viewName;
+        panel.hidden = panel.getAttribute("data-view-panel") !== target;
       });
+      if (syncUrl && window.history && typeof window.history.replaceState === "function") {
+        const url = new URL(window.location.href);
+        if (target === "simulator") {
+          url.searchParams.delete("view");
+        } else {
+          url.searchParams.set("view", target);
+        }
+        window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      }
+    }
+
+    function renderDedicatedXdrInspector(manifest) {
+      if (!manifest || typeof manifest !== "object") return;
+      state.committedManifest = manifest;
+
+      const expA = manifest.order_a_expectation || {};
+      const recA = manifest.order_a_reconcile || {};
+      const outA = recA.outcome || {};
+      const expB = manifest.order_b_negative_control_expectation || {};
+      const recB = manifest.order_b_negative_control_reconcile || {};
+
+      const setTxt = (id, val) => {
+        const node = el(id);
+        if (node && val !== undefined && val !== null) node.textContent = String(val);
+      };
+
+      setTxt(
+        "xdr-source-pill",
+        `COMMITTED TESTNET PROOF · LEDGER ${outA.ledger ?? manifest.start_ledger ?? "—"}`,
+      );
+      setTxt("xdr-sac-a", expA.contract_id || manifest.usdc_sac_contract || "—");
+      setTxt("xdr-sac-b", expB.contract_id || manifest.usdc_sac_contract || "—");
+      setTxt("xdr-payer-a", expA.payer || manifest.payer || "—");
+      setTxt("xdr-payer-b", expB.payer || manifest.payer || "—");
+      setTxt("xdr-recip-a", expA.recipient || manifest.recipient || "—");
+      setTxt("xdr-recip-b", expB.recipient || manifest.recipient || "—");
+      setTxt(
+        "xdr-amt-a",
+        `${formatNumber(expA.amount ?? manifest.amount_stroops ?? 100000)} stroops (${manifest.amount_usdc || "0.01"} USDC) · exp ${expA.signature_expiration_ledger ?? "—"}`,
+      );
+      setTxt(
+        "xdr-amt-b",
+        `${formatNumber(expB.amount ?? manifest.amount_stroops ?? 100000)} stroops (${manifest.amount_usdc || "0.01"} USDC) · exp ${expB.signature_expiration_ledger ?? "—"}`,
+      );
+      setTxt(
+        "xdr-feebump-a",
+        outA.is_fee_bump
+          ? "Unwrapped FeeBumpTransaction → inner V1 matched"
+          : "Direct V1 envelope matched",
+      );
+      setTxt(
+        "xdr-feebump-b",
+        `Not found across ${recB.unique_candidate_txs ?? 0} scanned candidate txs`,
+      );
+      setTxt("xdr-nonce-a", expA.nonce ?? "—");
+      setTxt("xdr-nonce-b", expB.nonce ?? "—");
+      setTxt("xdr-entry-a", expA.auth_entry_fingerprint || "—");
+      setTxt("xdr-entry-b", expB.auth_entry_fingerprint || "—");
+      setTxt("xdr-intent-a", expA.auth_intent_fingerprint || "—");
+      setTxt("xdr-intent-b", expB.auth_intent_fingerprint || "—");
+      setTxt(
+        "xdr-verdict-a",
+        outA.tx_hash
+          ? `MATCHED · Ledger ${outA.ledger ?? "—"} · tx ${outA.tx_hash}`
+          : "MATCHED",
+      );
+      setTxt(
+        "xdr-verdict-b",
+        `${recB.outcome?.status || "not_found"} · HTTP 409 Conflict (ciphertext strictly locked)`,
+      );
+
+      const links = safeTxLinks(outA.tx_hash);
+      const expLink = el("xdr-expert-link");
+      const labLink = el("xdr-lab-link");
+      if (links && expLink) expLink.href = links.expert;
+      if (links && labLink) labLink.href = links.lab;
+
+      const checks = Array.isArray(recA.candidate_checks) ? recA.candidate_checks : [];
+      setTxt(
+        "xdr-candidates-count",
+        `${checks.length} candidate txs scanned (ledgers ${recA.start_ledger ?? "—"}–${recA.latest_ledger ?? "—"})`,
+      );
+
+      const tbody = el("xdr-candidates-tbody");
+      if (tbody) {
+        tbody.replaceChildren();
+        checks.forEach((chk) => {
+          const tr = document.createElement("tr");
+          if (chk.matched) tr.className = "is-diff-row";
+
+          const tdLedger = document.createElement("td");
+          tdLedger.className = "mono";
+          tdLedger.textContent = String(chk.ledger ?? "—");
+
+          const tdTx = document.createElement("td");
+          tdTx.className = "mono";
+          const txLinks = safeTxLinks(chk.tx_hash);
+          if (txLinks) {
+            const a = document.createElement("a");
+            a.href = txLinks.expert;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.textContent = `${shortStr(chk.tx_hash, 10, 8)} ↗`;
+            tdTx.appendChild(a);
+          } else {
+            tdTx.textContent = shortStr(chk.tx_hash || "—", 10, 8);
+          }
+
+          const tdMatch = document.createElement("td");
+          const pill = document.createElement("span");
+          pill.className = chk.matched ? "pill-badge is-emerald" : "pill-badge";
+          pill.textContent = chk.matched ? "✓ EXACT XDR MATCH" : "✕ REJECTED";
+          tdMatch.appendChild(pill);
+
+          const tdReason = document.createElement("td");
+          tdReason.className = "mono";
+          tdReason.style.fontSize = "0.74rem";
+          tdReason.style.color = chk.matched ? "var(--emerald)" : "var(--text-secondary)";
+          const reasonStr = String(chk.reason || "—");
+          tdReason.textContent = reasonStr.length > 140 ? `${reasonStr.slice(0, 140)}…` : reasonStr;
+          tdReason.title = reasonStr;
+
+          tr.append(tdLedger, tdTx, tdMatch, tdReason);
+          tbody.appendChild(tr);
+        });
+      }
+
+      const rawPre = el("xdr-raw-pre");
+      if (rawPre) {
+        rawPre.textContent = JSON.stringify(
+          {
+            network: manifest.network,
+            usdc_sac_contract: manifest.usdc_sac_contract,
+            fee_stats_payload_sha256: manifest.fee_stats_payload_sha256,
+            order_a_expectation: expA,
+            order_a_outcome: outA,
+            order_b_negative_control_expectation: expB,
+            order_b_outcome: recB.outcome || { status: "not_found" },
+          },
+          null,
+          2,
+        );
+      }
     }
 
     function appendTrace(tag, message, tone = "") {
@@ -2746,6 +2899,8 @@
         const { manifest, regression_summary: summary, regression_trials: trials } = res.json;
         const list = Array.isArray(trials) ? trials : [];
 
+        renderDedicatedXdrInspector(manifest);
+
         if (countBadge) countBadge.textContent = String(list.length || 20);
         if (badge) {
           const passed = summary?.trials_passed ?? list.filter((t) => t.passed).length;
@@ -3397,7 +3552,7 @@
       btn.addEventListener("click", () => {
         const view = btn.getAttribute("data-view-tab");
         if (!view) return;
-        switchView(view);
+        switchView(view, true);
         if (view === "receipts" && authState.authenticated) {
           void loadTenantReceipts();
         } else if (view === "settings" && authState.authenticated) {
@@ -3405,6 +3560,31 @@
         }
       });
     });
+
+    // Dedicated XDR Inspector actions
+    el("xdr-run-live-btn")?.addEventListener("click", () => {
+      switchView("simulator", true);
+      void runDashDemo();
+    });
+    el("xdr-copy-json-btn")?.addEventListener("click", async () => {
+      const btn = el("xdr-copy-json-btn");
+      const rawPre = el("xdr-raw-pre");
+      const text = rawPre ? rawPre.textContent || "" : "";
+      const ok = await copyTextToClipboard(text);
+      if (btn) {
+        if (!btn.dataset.copyOrigLabel) btn.dataset.copyOrigLabel = btn.textContent;
+        btn.textContent = ok ? "✓ Copied!" : "Copy Failed";
+        window.setTimeout(() => {
+          btn.textContent = btn.dataset.copyOrigLabel || "Copy XDR JSON";
+        }, 1800);
+      }
+    });
+
+    // Honor deep-link ?view=inspector (or ?view=settings, ?view=evidence, etc.) immediately on load
+    const initialViewParam = new URLSearchParams(window.location.search).get("view");
+    if (initialViewParam && VALID_VIEWS.has(initialViewParam)) {
+      switchView(initialViewParam, false);
+    }
 
     // Endpoint & mode toggles
     document.querySelectorAll("[data-dash-endpoint]").forEach((btn) => {

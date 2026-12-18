@@ -161,6 +161,16 @@
                 <button
                   type="button"
                   class="sidebar-tab"
+                  data-view-tab="inspector"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  <span>Full XDR Inspector</span>
+                  <span class="sidebar-count">XDR</span>
+                </button>
+                <button
+                  type="button"
+                  class="sidebar-tab"
                   data-view-tab="receipts"
                   role="tab"
                   aria-selected="false"
@@ -512,6 +522,209 @@
                   </details>
                 </article>
               </div>
+            </section>
+
+            <!-- VIEW 1B: DEDICATED FULL SOROBAN XDR INSPECTOR (/dashboard?view=inspector) -->
+            <section class="workspace-view" data-view-panel="inspector" hidden>
+              <div class="dash-toolbar">
+                <div>
+                  <span class="eyebrow-tag">FULL SOROBAN XDR &amp; AUTH-ENTRY DIFF INSPECTOR</span>
+                  <h2 style="margin: 4px 0 0; font-size: 1.32rem; letter-spacing: -0.025em">
+                    Order A vs Twin Order B — Exact Cryptographic Proof
+                  </h2>
+                </div>
+                <div class="dash-toolbar-group">
+                  <span id="xdr-source-pill" class="pill-badge is-emerald">
+                    COMMITTED TESTNET PROOF · LEDGER 6303643
+                  </span>
+                  <button id="xdr-run-live-btn" type="button" class="btn-white btn-sm">
+                    ⚡ Run Fresh Live A/B Drop
+                  </button>
+                </div>
+              </div>
+
+              <article class="inspector-card">
+                <div class="inspector-card-head">
+                  <div>
+                    <h3 class="inspector-card-title">
+                      Soroban <code>AuthorizationEntry</code> Field-by-Field Diff
+                    </h3>
+                    <p class="inspector-card-sub">
+                      Identical USDC SAC, payer, recipient, and 0.01 USDC amount — Order B stays
+                      locked at HTTP 409 because its 64-bit Soroban auth nonce and full XDR SHA-256
+                      do not exist on-chain.
+                    </p>
+                  </div>
+                  <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+                    <a
+                      id="xdr-expert-link"
+                      href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-link-btn"
+                      >Stellar Expert ↗</a
+                    >
+                    <a
+                      id="xdr-lab-link"
+                      href="https://lab.stellar.org/transaction/dashboard"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-link-btn"
+                      >Stellar Lab ↗</a
+                    >
+                    <button id="xdr-copy-json-btn" type="button" class="code-copy-btn">
+                      Copy XDR JSON
+                    </button>
+                  </div>
+                </div>
+
+                <div class="table-scroll">
+                  <table class="xdr-diff-table" aria-label="Full Soroban XDR cryptographic comparison">
+                    <thead>
+                      <tr>
+                        <th>Cryptographic Field</th>
+                        <th>Order A (Paid · Recovered)</th>
+                        <th>Order B (Unpaid Negative Control)</th>
+                        <th>Verdict</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Network / Asset</td>
+                        <td id="xdr-sac-a" class="hash">CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA</td>
+                        <td id="xdr-sac-b" class="hash">CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Payer Address</td>
+                        <td id="xdr-payer-a" class="hash">GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER</td>
+                        <td id="xdr-payer-b" class="hash">GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Recipient (payTo)</td>
+                        <td id="xdr-recip-a" class="hash">GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK</td>
+                        <td id="xdr-recip-b" class="hash">GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Amount &amp; Expiry Ledger</td>
+                        <td id="xdr-amt-a" class="mono">100,000 stroops (0.01 USDC) · exp 6303653</td>
+                        <td id="xdr-amt-b" class="mono">100,000 stroops (0.01 USDC) · exp 6303653</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>FeeBump Envelope</td>
+                        <td id="xdr-feebump-a" class="mono" style="color: var(--emerald)">
+                          Unwrapped FeeBumpTransaction → inner V1 matched
+                        </td>
+                        <td id="xdr-feebump-b" class="mono" style="color: var(--text-muted)">
+                          Not found on-chain (0 matching envelopes)
+                        </td>
+                        <td><span class="diff-tag is-same">VERIFIED</span></td>
+                      </tr>
+                      <tr class="is-diff-row">
+                        <td>Soroban Auth Nonce (i64)</td>
+                        <td id="xdr-nonce-a" class="mono" style="color: var(--emerald)">7670650822481345963</td>
+                        <td id="xdr-nonce-b" class="mono" style="color: var(--rose)">4884164706681414206</td>
+                        <td><span class="diff-tag is-diff">DIFFERS</span></td>
+                      </tr>
+                      <tr class="is-diff-row">
+                        <td>Auth Entry XDR SHA-256</td>
+                        <td id="xdr-entry-a" class="hash" style="color: var(--emerald)">
+                          41942ea1d897a66f6abf9c30601f5cd50ff39cb09485fe0eef36a2192ee97ac8
+                        </td>
+                        <td id="xdr-entry-b" class="hash" style="color: var(--rose)">
+                          6bf7ea6ee6aa9874156d14b894ce67c922a216a1f2d3f04d753374fa41efc866
+                        </td>
+                        <td><span class="diff-tag is-diff">DIFFERS</span></td>
+                      </tr>
+                      <tr class="is-diff-row">
+                        <td>Auth Intent SHA-256</td>
+                        <td id="xdr-intent-a" class="hash" style="color: var(--emerald)">
+                          dafd3952e02826ea3fbd00605b33784128bc6591180cd567489463fbaeee9303
+                        </td>
+                        <td id="xdr-intent-b" class="hash" style="color: var(--rose)">
+                          9925146ddae228a971350613a0c44b45efef83cc86497ec22352449e9f410740
+                        </td>
+                        <td><span class="diff-tag is-diff">DIFFERS</span></td>
+                      </tr>
+                      <tr>
+                        <td>Settlement / Claim Verdict</td>
+                        <td id="xdr-verdict-a" class="hash" style="color: var(--emerald)">
+                          MATCHED · Ledger 6303643 · tx 4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f
+                        </td>
+                        <td id="xdr-verdict-b" class="mono" style="color: var(--rose)">
+                          not_found · HTTP 409 Conflict (ciphertext strictly locked)
+                        </td>
+                        <td><span class="diff-tag is-diff">ISOLATED</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="inspector-card">
+                <div class="inspector-card-head">
+                  <div>
+                    <h3 class="inspector-card-title">
+                      Public Soroban RPC Candidate Transaction Scan Log
+                    </h3>
+                    <p id="xdr-candidates-sub" class="inspector-card-sub">
+                      Every candidate transaction returned by <code>getEvents(USDC_SAC)</code> and
+                      inspected during deterministic reconciliation (no private facilitator APIs).
+                    </p>
+                  </div>
+                  <span id="xdr-candidates-count" class="pill-badge">6 candidates scanned</span>
+                </div>
+
+                <div class="table-scroll">
+                  <table class="clean-table">
+                    <thead>
+                      <tr>
+                        <th>Ledger</th>
+                        <th>Candidate Tx Hash</th>
+                        <th>Order A Check</th>
+                        <th>Reconciler Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody id="xdr-candidates-tbody">
+                      <tr>
+                        <td colspan="4" class="mono" style="color: var(--text-muted)">
+                          Loading public Soroban RPC candidate checks from /api/evidence/manifest...
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="inspector-card">
+                <div class="inspector-card-head">
+                  <div>
+                    <h3 class="inspector-card-title">Raw XDR Reconciliation Manifest JSON</h3>
+                    <p class="inspector-card-sub">
+                      Exact verifiable proof bundle audited by <code>cargo run --bin encore_verify</code>
+                    </p>
+                  </div>
+                </div>
+                <pre
+                  id="xdr-raw-pre"
+                  class="mono"
+                  style="
+                    margin: 0;
+                    padding: 14px 16px;
+                    max-height: 360px;
+                    overflow: auto;
+                    border-radius: var(--radius-md);
+                    border: 1px solid var(--border);
+                    background: rgba(5, 5, 7, 0.72);
+                    font-size: 0.75rem;
+                    line-height: 1.55;
+                    color: var(--text-secondary);
+                  "
+                >// Loading committed Soroban XDR manifest JSON...</pre>
+              </article>
             </section>
 
             <!-- VIEW 2: MY RECEIPTS (TENANT-ISOLATED LEDGER) -->
