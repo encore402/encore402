@@ -1233,44 +1233,75 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
       <section class="editorial-section" aria-labelledby="sec-biz-title">
         <div class="container">
           <div class="editorial-header">
-            <span class="eyebrow-tag">04 / BUSINESS &amp; DISTRIBUTION</span>
+            <span class="eyebrow-tag">04 / BUSINESS MODEL &amp; PRICING</span>
             <h2 id="sec-biz-title">
-              Open-source middleware today. Planned reliability cloud post-audit.
+              Pay per recovery via x402. Open-source core stays $0.
             </h2>
             <p>
-              Core receipt escrow and public-RPC recovery stay MIT-licensed forever. Managed team
-              tooling follows our post-hackathon roadmap: External Security Audit → Mainnet Launch →
-              Team Reliability Cloud.
+              x402 is pay-per-call with no accounts or subscriptions, so Encore402 matches the same
+              native economics: sellers pay a micro-fee only when Encore402 recovers a dropped reply
+              — no recovery, no fee. An optional hosted cloud layer sits second for teams that want
+              dashboards and alerting.
             </p>
           </div>
 
           <div class="tier-list">
             <div class="tier-row">
               <div>
-                <h3 class="tier-name">Open-Source Middleware</h3>
-                <div class="tier-price">$0 · MIT License · Live on Testnet</div>
+                <h3 class="tier-name">Pay-Per-Recovery via x402 (Headline · Post-Audit)</h3>
+                <div class="tier-price">$0.001–$0.01 USDC / successful recovery</div>
               </div>
               <p class="tier-desc">
-                Full Rust workspace, AES-256-GCM receipt escrow, public Stellar RPC reconciler with
-                <code>FeeBumpTransaction</code> unwrapping, <code>encore_verify</code> CI auditor,
-                and Docker Compose clean-clone stack.
+                Settled directly over Stellar x402 with zero accounts and zero monthly commitments —
+                <strong>no recovery, no fee</strong> (micro-fee per protected call available as an
+                alternative unit). Stellar's x402 market is still very small today: this pricing is
+                designed for when agent volume arrives, with zero fabricated revenue or customers.
               </p>
             </div>
 
             <div class="tier-row">
               <div>
-                <h3 class="tier-name">Team Reliability Cloud (Planned · Post-Audit)</h3>
-                <div class="tier-price">Target $29–$99 / team / mo · Roadmap</div>
+                <h3 class="tier-name">Open-Source Middleware Core</h3>
+                <div class="tier-price">$0 · MIT License · Self-Host Free</div>
               </div>
               <p class="tier-desc">
-                Planned post-audit managed offering: scheduled drop-recovery regression suites
-                across every release, non-delivery alerting, sanitized failure corpus, and
-                multi-endpoint audit history once Mainnet launches.
+                Full Rust workspace, AES-256-GCM receipt escrow, public Stellar RPC reconciler with
+                <code>FeeBumpTransaction</code> unwrapping, JS/TS SDK, MCP/A2A endpoints,
+                <code>encore_verify</code> CLI auditor, and Docker Compose stack — permanently free
+                to self-host.
+              </p>
+            </div>
+
+            <div class="tier-row">
+              <div>
+                <h3 class="tier-name">Team Reliability Cloud (Optional Layer 2 · Post-Audit)</h3>
+                <div class="tier-price">$29–$99 / team / mo · Optional Add-On</div>
+              </div>
+              <p class="tier-desc">
+                Secondary optional layer for teams that want hosted fleet dashboards, a facilitator
+                failure atlas, <code>&lt;30s</code> SLA monitoring, and incident alerts on top of
+                the pay-per-recovery core once audited for Mainnet.
               </p>
             </div>
           </div>
 
           <div class="faq-list">
+            <details class="faq-item">
+              <summary>How is Encore402 priced — why pay-per-recovery over x402 first?</summary>
+              <p>
+                x402 lets AI agents pay $0.01 USDC per API call with no accounts and no
+                subscriptions, so charging a mandatory monthly SaaS fee would fight the protocol.
+                Instead, self-hosting the MIT middleware is always <strong>$0</strong>, and hosted
+                recovery charges a <strong>$0.001–$0.01 USDC</strong> micro-fee settled via x402
+                only when a dropped reply is actually recovered (<strong>no recovery, no fee</strong>;
+                micro-fee per protected call as an alternative unit). The optional
+                <strong>$29–$99/team/month</strong> Team Reliability Cloud is strictly a second
+                layer for dashboards, a facilitator failure atlas, monitoring, and alerts. Stellar
+                x402 volume is still nascent today — Encore402 is an unaudited Testnet reference
+                implementation with zero customers or revenue, priced for when volume arrives.
+              </p>
+            </details>
+
             <details class="faq-item">
               <summary>Who needs Encore402 today?</summary>
               <p>
