@@ -476,22 +476,33 @@
     document.addEventListener("click", async (event) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
-      const btn = target.closest("[data-copy-target], .code-copy-btn");
+      const btn = target.closest("[data-copy-target], [data-copy-text], .code-copy-btn");
       if (!(btn instanceof HTMLButtonElement)) return;
 
-      const targetId = btn.getAttribute("data-copy-target");
-      let sourceEl = targetId ? el(targetId) : null;
-      if (!sourceEl) {
-        const block = btn.closest(".code-block");
-        sourceEl = block ? block.querySelector("code") || block.querySelector("pre") : null;
+      const literalText = btn.getAttribute("data-copy-text");
+      let textToCopy = "";
+      if (literalText !== null) {
+        textToCopy = literalText.trim();
+      } else {
+        const targetId = btn.getAttribute("data-copy-target");
+        let sourceEl = targetId ? el(targetId) : null;
+        if (!sourceEl) {
+          const block = btn.closest(".code-block");
+          sourceEl = block ? block.querySelector("code") || block.querySelector("pre") : null;
+        }
+        if (!sourceEl) return;
+        const raw =
+          sourceEl instanceof HTMLInputElement || sourceEl instanceof HTMLTextAreaElement
+            ? sourceEl.value
+            : sourceEl.textContent || "";
+        textToCopy = raw.trim();
       }
-      if (!sourceEl) return;
+      if (!textToCopy) return;
 
       if (!btn.dataset.copyOrigLabel) {
         btn.dataset.copyOrigLabel = (btn.textContent || "Copy").trim() || "Copy";
       }
       const origLabel = btn.dataset.copyOrigLabel;
-      const textToCopy = (sourceEl.textContent || "").trim();
       const ok = await copyText(textToCopy);
 
       if (btn._copyResetTimer) {
@@ -616,7 +627,7 @@
 
   function setWalletButtonsBusy(busy) {
     authState.busy = busy;
-    document.querySelectorAll("[data-wallet-provider]").forEach((btn) => {
+    document.querySelectorAll("[data-wallet-provider], [data-guest-signin]").forEach((btn) => {
       btn.disabled = busy;
     });
     const guestGate = el("gate-guest-btn");
@@ -1055,6 +1066,8 @@
     }
   }
 
+  const loginAsGuest = connectGuestTenant;
+
   function wireWalletModal() {
     const navBtn = el("nav-wallet-btn");
     if (navBtn) {
@@ -1172,7 +1185,7 @@
     const plotH = height - padTop - padBottom;
 
     const maxTrialMs = trials.reduce((acc, t) => Math.max(acc, Number(t.recovery_ms || 0)), 0);
-    const yMax = Math.max(30000, Math.ceil((maxTrialMs + 2000) / 5000) * 5000);
+    const yMax = Math.max(15000, Math.ceil((maxTrialMs + 1500) / 5000) * 5000);
 
     const svg = svgEl("svg", {
       viewBox: `0 0 ${width} ${height}`,
@@ -1180,21 +1193,23 @@
       "aria-label": `${trials.length}-trial Stellar Testnet recovery latency chart`,
     });
 
-    // Horizontal grid lines (0s, 10s, 20s, 30s)
-    const ticks = [0, 10000, 20000, 30000];
+    // Horizontal grid lines (0s, 5s, 10s, 15s active scale)
+    const ticks = [];
+    for (let tickMs = 0; tickMs <= yMax; tickMs += 5000) {
+      ticks.push(tickMs);
+    }
     for (const tickMs of ticks) {
-      if (tickMs > yMax) continue;
       const y = padTop + plotH - (tickMs / yMax) * plotH;
-      const isSla = tickMs === 30000;
+      const isCeiling = tickMs === yMax;
       svg.appendChild(
         svgEl("line", {
           x1: padLeft,
           y1: y,
           x2: width - padRight,
           y2: y,
-          stroke: isSla ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.06)",
-          "stroke-width": isSla ? "1.2" : "1",
-          ...(isSla ? { "stroke-dasharray": "5 5" } : {}),
+          stroke: isCeiling ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.06)",
+          "stroke-width": isCeiling ? "1.2" : "1",
+          ...(isCeiling ? { "stroke-dasharray": "5 5" } : {}),
         }),
       );
 
@@ -1202,14 +1217,14 @@
         x: padLeft - 10,
         y: y + 4,
         "text-anchor": "end",
-        fill: isSla ? "#a1a1aa" : "#71717a",
+        fill: isCeiling ? "#a1a1aa" : "#71717a",
         "font-size": "10.5",
         "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
       });
       lbl.textContent = `${tickMs / 1000}s`;
       svg.appendChild(lbl);
 
-      if (isSla) {
+      if (isCeiling) {
         const slaTag = svgEl("text", {
           x: width - padRight,
           y: y - 7,
@@ -1218,7 +1233,10 @@
           "font-size": "10",
           "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
         });
-        slaTag.textContent = "30s RECOVERY SLA";
+        slaTag.textContent =
+          yMax === 15000
+            ? "15s ACTIVE SCALE · 30s SLA (2× HEADROOM)"
+            : `${yMax / 1000}s ACTIVE SCALE · 30s SLA`;
         svg.appendChild(slaTag);
       }
     }
@@ -1232,7 +1250,7 @@
       const isRestart = Boolean(t.restart_triggered);
       const passed = t.passed !== false;
       const rawH = (ms / yMax) * plotH;
-      const barH = Math.max(4, rawH);
+      const barH = Math.min(plotH, Math.max(4, rawH));
       const x = padLeft + idx * slotW + (slotW - barW) / 2;
       const y = padTop + plotH - barH;
 
@@ -1349,6 +1367,7 @@
       orderA: null,
       orderB: null,
       receiptA: null,
+      receiptB: null,
       recoveryA: null,
       claimB: null,
       clientSha256A: null,
@@ -1509,9 +1528,9 @@
         timeNode.textContent = `✓ Recovered in ${formatShortSeconds(state.recoveryElapsedMs)}`;
       }
 
+      const bStatus = state.claimB?.http_status;
       const bNode = el("verdict-b-text");
       if (bNode) {
-        const bStatus = state.claimB?.http_status;
         bNode.textContent =
           bStatus === 409
             ? "🔒 Twin unpaid order blocked (HTTP 409)"
@@ -1537,6 +1556,90 @@
         if (expert) expert.hidden = true;
         if (lab) lab.hidden = true;
       }
+
+      // Explicit Side-by-Side Order A vs Twin Order B fields
+      const computeCount =
+        state.recoveryA?.compute_count ??
+        state.receiptA?.compute_count ??
+        state.orderA?.compute_count ??
+        1;
+      const recoveryCount =
+        state.recoveryA?.recovery_count ??
+        state.receiptA?.recovery_count ??
+        state.orderA?.recovery_count ??
+        1;
+      const setField = (id, value, titleVal) => {
+        const node = el(id);
+        if (!node) return;
+        node.textContent = value;
+        if (titleVal !== undefined) node.title = String(titleVal);
+      };
+
+      const pidA = state.receiptA?.payment_id || state.orderA?.payment_id || "—";
+      const pidB = state.orderB?.payment_id || state.receiptB?.payment_id || "—";
+      const nonceA = state.receiptA?.auth_nonce ?? state.orderA?.auth_nonce;
+      const nonceB = state.receiptB?.auth_nonce ?? state.orderB?.auth_nonce;
+      const xdrA =
+        state.receiptA?.auth_entry_fingerprint || state.orderA?.auth_entry_fingerprint || "";
+      const xdrB =
+        state.receiptB?.auth_entry_fingerprint || state.orderB?.auth_entry_fingerprint || "";
+
+      setField("rec-a-payment-id", String(pidA), pidA);
+      setField(
+        "rec-a-sha",
+        shaMatch ? `✓ ${shortStr(shaAfter, 10, 8)} (matched)` : "✓ verified",
+        shaAfter || undefined,
+      );
+      setField("rec-a-tx", txHash ? shortStr(txHash, 10, 8) : "—", txHash || undefined);
+      setField(
+        "rec-a-ledger",
+        String(state.recoveryA?.settled_ledger || state.receiptA?.settled_ledger || "—"),
+      );
+      setField(
+        "rec-a-counters",
+        `compute: ${computeCount} · recovery: ${recoveryCount} · paid once ($0.01)`,
+      );
+      setField("rec-a-latency", formatShortSeconds(state.recoveryElapsedMs));
+
+      setField(
+        "rec-b-status-badge",
+        bStatus === 409 ? "🔒 HTTP 409 CONFLICT · LOCKED" : "🔒 LOCKED",
+      );
+      setField("rec-b-payment-id", String(pidB), pidB);
+      setField(
+        "rec-b-nonce-a",
+        nonceA != null ? String(nonceA) : "Unique 64-bit",
+        nonceA != null ? String(nonceA) : undefined,
+      );
+      setField(
+        "rec-b-nonce-b",
+        nonceB != null ? String(nonceB) : "Distinct 64-bit",
+        nonceB != null ? String(nonceB) : undefined,
+      );
+      setField(
+        "rec-b-xdr-a",
+        xdrA ? shortStr(String(xdrA), 8, 6) : "Exact XDR hash",
+        xdrA || undefined,
+      );
+      setField(
+        "rec-b-xdr-b",
+        xdrB ? shortStr(String(xdrB), 8, 6) : "Distinct XDR hash",
+        xdrB || undefined,
+      );
+      setField(
+        "rec-b-verdict",
+        bStatus === 409
+          ? "HTTP 409 Conflict — encrypted payload strictly locked (0 USDC charged)"
+          : "Locked — unpaid order rejected",
+      );
+      setField(
+        "rec-b-raw-json",
+        JSON.stringify(
+          state.claimB?.raw || state.claimB || { status: 409, error: "receipt_not_paid" },
+          null,
+          2,
+        ),
+      );
 
       showStageView("recovered");
     }
@@ -1564,6 +1667,10 @@
             const rCount = norm.recovery_count ?? 2;
             const cCount = norm.compute_count ?? 1;
             fb.textContent = `✓ Re-claimed via fresh Ed25519 challenge — recovery #${rCount}, compute #${cCount}, 0 new transfers.`;
+            const countersNode = el("rec-a-counters");
+            if (countersNode) {
+              countersNode.textContent = `compute: ${cCount} · recovery: ${rCount} · paid once ($0.01)`;
+            }
           }
           return true;
         }
@@ -1594,6 +1701,12 @@
           body: JSON.stringify({ payment_id: pidB }),
         });
         state.claimB = normalizeRecoverResponse(res.status, res.json);
+        try {
+          const recRes = await fetchJson(`/api/receipts/${encodeURIComponent(pidB)}`);
+          if (recRes.ok && recRes.json) state.receiptB = recRes.json;
+        } catch {
+          // keep orderB fallback fields
+        }
         return state.claimB.http_status === 409;
       } catch {
         return false;
@@ -1689,6 +1802,7 @@
       state.orderA = null;
       state.orderB = null;
       state.receiptA = null;
+      state.receiptB = null;
       state.recoveryA = null;
       state.claimB = null;
       state.clientSha256A = null;
@@ -1822,13 +1936,33 @@
         if (manifest) {
           const txHash = manifest.order_a_reconcile?.outcome?.tx_hash;
           const ledger = manifest.order_a_reconcile?.outcome?.ledger;
+          const manifestSha =
+            manifest.order_a_reconcile?.payload_sha256 ||
+            manifest.fee_stats_payload_sha256 ||
+            manifest.order_a_expectation?.auth_entry_fingerprint ||
+            "";
           const txEl = el("landing-manifest-tx");
           const ledgerEl = el("landing-manifest-ledger");
           const expEl = el("landing-manifest-expert");
-          if (txEl && txHash) txEl.textContent = `tx ${shortStr(txHash, 8, 8)}`;
+          if (txEl && txHash) txEl.textContent = String(txHash);
           if (ledgerEl && ledger) ledgerEl.textContent = String(ledger);
           const links = safeTxLinks(txHash);
           if (expEl && links) expEl.href = links.expert;
+
+          const readyTxEl = el("ready-a-tx");
+          const readyLedgerEl = el("ready-a-ledger");
+          const readyShaEl = el("ready-a-sha");
+          if (readyTxEl && txHash) {
+            readyTxEl.textContent = shortStr(String(txHash), 10, 8);
+            readyTxEl.title = String(txHash);
+          }
+          if (readyLedgerEl && ledger !== undefined && ledger !== null) {
+            readyLedgerEl.textContent = String(ledger);
+          }
+          if (readyShaEl && manifestSha) {
+            readyShaEl.textContent = shortStr(String(manifestSha), 10, 8);
+            readyShaEl.title = String(manifestSha);
+          }
         }
       } catch {
         // Leave calm fallback text
@@ -3181,6 +3315,13 @@
       const loadingEl = el("dash-auth-loading");
       const gateEl = el("dash-auth-gate");
       const wsEl = el("dash-workspace");
+      const tenantHeaderBar = el("tenant-header-bar");
+      const publicBanner = el("dash-public-banner");
+      const receiptsPrompt = el("receipts-auth-prompt");
+      const receiptsPrivate = el("receipts-private-content");
+      const receiptsRefreshBtn = el("receipts-refresh-btn");
+      const settingsPrompt = el("settings-auth-prompt");
+      const settingsPrivate = el("settings-private-content");
 
       if (!auth.loaded) {
         if (loadingEl) loadingEl.hidden = false;
@@ -3190,19 +3331,38 @@
       }
 
       if (loadingEl) loadingEl.hidden = true;
+      if (gateEl) gateEl.hidden = true;
+      if (wsEl) wsEl.hidden = false;
 
-      if (!auth.authenticated || !auth.tenant) {
+      const isAuthed = Boolean(auth.authenticated && auth.tenant);
+
+      if (tenantHeaderBar) tenantHeaderBar.hidden = !isAuthed;
+      if (publicBanner) publicBanner.hidden = isAuthed;
+      if (receiptsPrompt) receiptsPrompt.hidden = isAuthed;
+      if (receiptsPrivate) receiptsPrivate.hidden = !isAuthed;
+      if (receiptsRefreshBtn) receiptsRefreshBtn.hidden = !isAuthed;
+      if (settingsPrompt) settingsPrompt.hidden = isAuthed;
+      if (settingsPrivate) settingsPrivate.hidden = !isAuthed;
+
+      if (!isAuthed) {
         state.loadedTenantId = null;
         state.lastPlaintextKey = "";
-        if (gateEl) gateEl.hidden = false;
-        if (wsEl) wsEl.hidden = true;
         const onceBanner = el("apikey-once-banner");
         if (onceBanner) onceBanner.hidden = true;
+        const sideRec = el("sidebar-receipts-count");
+        if (sideRec) sideRec.textContent = "—";
+        const sideKeys = el("sidebar-keys-count");
+        if (sideKeys) sideKeys.textContent = "—";
         return;
       }
 
-      if (gateEl) gateEl.hidden = true;
-      if (wsEl) wsEl.hidden = false;
+      ["gate-status-msg", "receipts-auth-status", "settings-auth-status"].forEach((id) => {
+        const statusNode = el(id);
+        if (statusNode) {
+          statusNode.hidden = true;
+          statusNode.textContent = "";
+        }
+      });
 
       renderTenantHeader(auth.tenant, auth.stats);
       populateSettingsForm(auth.tenant);
@@ -3277,9 +3437,13 @@
       }
     });
 
-    // Pre-dashboard Wallet Gate 1-click guest pass
-    el("gate-guest-btn")?.addEventListener("click", () => {
-      void connectGuestTenant(el("gate-status-msg"));
+    // Public Inspector Banner + Private Tab Prompts 1-click Demo Tenant sign-in
+    document.querySelectorAll("[data-guest-signin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const container = btn.closest(".dash-public-banner, .tab-auth-prompt");
+        const localStatus = container ? container.querySelector(".wallet-modal-status") : null;
+        void loginAsGuest(localStatus || el("gate-status-msg"));
+      });
     });
 
     // Tenant Header Disconnect

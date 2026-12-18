@@ -132,7 +132,7 @@ function initMotionChoreography() {
     );
   });
 
-  // Stat Strip staggered cells + live number count-up
+  // Stat Strip staggered cells (exact verified numbers shown immediately — no count-up from 0)
   const statStrip = document.querySelector(".stat-strip");
   if (statStrip) {
     inView(
@@ -145,40 +145,26 @@ function initMotionChoreography() {
             opacity: [0, 1],
             transform: ["translateY(16px)", "translateY(0px)"],
           },
-          { delay: stagger(0.1), duration: 0.6, ease: [0.22, 1, 0.36, 1] },
+          { delay: stagger(0.08), duration: 0.56, ease: [0.22, 1, 0.36, 1] },
         );
-
-        // Animate numeric counters inside stat-value
-        const vals = statStrip.querySelectorAll(".stat-value");
-        if (vals[0]) {
-          const targetNode = vals[0];
-          const startTs = performance.now();
-          const dur = 1100;
-          const tick = (now) => {
-            const p = clamp((now - startTs) / dur, 0, 1);
-            const eased = 1 - Math.pow(1 - p, 3);
-            const a = Math.round(1080 * eased).toLocaleString("en-US");
-            const b = Math.round(25011 * eased).toLocaleString("en-US");
-            targetNode.textContent = `${a} / ${b}`;
-            if (p < 1) requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
-        }
-        if (vals[1]) {
-          const targetNode = vals[1];
-          const startTs = performance.now();
-          const dur = 900;
-          const tick = (now) => {
-            const p = clamp((now - startTs) / dur, 0, 1);
-            const eased = 1 - Math.pow(1 - p, 3);
-            const a = Math.round(5 * eased);
-            targetNode.textContent = `${a} of 10`;
-            if (p < 1) requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
-        }
       },
       { amount: 0.25 },
+    );
+  }
+
+  // Plain-English micro-glossary strip
+  const glossaryStrip = document.querySelector(".glossary-strip");
+  if (glossaryStrip) {
+    inView(
+      glossaryStrip,
+      () => {
+        animate(
+          glossaryStrip.querySelectorAll(".glossary-item"),
+          { opacity: [0, 1], transform: ["translateY(12px)", "translateY(0px)"] },
+          { delay: stagger(0.06), duration: 0.48, ease: [0.22, 1, 0.36, 1] },
+        );
+      },
+      { amount: 0.2 },
     );
   }
 
@@ -251,14 +237,14 @@ function initMotionChoreography() {
     );
   }
 
-  // Animate wire steps when app.js updates stage state
+  // Animate recovered A/B panels when app.js updates stage state
   window.addEventListener("encore:stage-state", (ev) => {
     const phase = ev.detail?.state;
     if (phase === "recovered") {
       const recovered = document.getElementById("stage-state-recovered");
       if (recovered && !recovered.hidden) {
         animate(
-          recovered.querySelectorAll(".recovered-metric, .verdict-bar"),
+          recovered.querySelectorAll(".ab-panel, .verdict-bar"),
           { opacity: [0, 1], transform: ["translateY(12px)", "translateY(0px)"] },
           { delay: stagger(0.07), duration: 0.5, ease: [0.22, 1, 0.36, 1] },
         );
@@ -767,8 +753,8 @@ function initBenchmarkThreeDeck() {
   const camState = {
     yaw: 0,
     targetYaw: 0,
-    pitch: 0.25,
-    targetPitch: 0.25,
+    pitch: 0.19,
+    targetPitch: 0.19,
     dragging: false,
     pointerId: null,
     lastX: 0,
@@ -813,7 +799,7 @@ function initBenchmarkThreeDeck() {
       orbitBtn.setAttribute("aria-pressed", String(autoOrbit));
       if (!autoOrbit) {
         camState.targetYaw = 0;
-        camState.targetPitch = 0.24;
+        camState.targetPitch = 0.19;
       }
     });
   }
@@ -917,9 +903,9 @@ function initBenchmarkThreeDeck() {
     scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x09090b, 0.022);
 
-    camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
-    camera.position.set(0, 5.2, 18.6);
-    camera.lookAt(0, 1.85, 0);
+    camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    camera.position.set(0, 3.6, 15.6);
+    camera.lookAt(0, 2.35, 0);
 
     // Lighting — sleek dark architectural studio lighting
     const ambient = new THREE.AmbientLight(0xd4d4d8, 0.72);
@@ -947,10 +933,11 @@ function initBenchmarkThreeDeck() {
     const startX = -totalW / 2;
 
     const maxTrialMs = trialsData.reduce((acc, t) => Math.max(acc, safeMs(t.recovery_ms)), 0);
-    // Use the exact same 30s SLA scale as the 2D chart so bar heights match the 30s ceiling honestly
-    const yScaleMaxMs = Math.max(30000, Math.ceil((maxTrialMs + 2000) / 5000) * 5000);
-    const maxHeightUnits = 5.4;
-    const slaHeightUnits = (30000 / yScaleMaxMs) * maxHeightUnits;
+    // Honest 15s active visual scale (2x headroom below the 30s recovery SLA) so bars fill the deck cleanly
+    const SCALE_MAX_MS = 15000;
+    const yScaleMaxMs = Math.max(SCALE_MAX_MS, Math.ceil((maxTrialMs + 1000) / 2500) * 2500);
+    const maxHeightUnits = 5.6;
+    const slaHeightUnits = (SCALE_MAX_MS / yScaleMaxMs) * maxHeightUnits;
 
     // --- Perspective Floor Grid ---
     const floorGroup = new THREE.Group();
@@ -1312,11 +1299,11 @@ function initBenchmarkThreeDeck() {
       camState.pitch = lerp(camState.pitch, camState.targetPitch, 0.06);
 
       const baseRadius =
-        camera.aspect < 1.85 ? 19.2 * (1.88 / Math.max(camera.aspect, 0.95)) : 19.2;
+        camera.aspect < 2.25 ? 15.6 * (2.25 / Math.max(camera.aspect, 1.05)) : 15.6;
       camera.position.x = Math.sin(camState.yaw) * baseRadius;
       camera.position.z = Math.cos(camState.yaw) * baseRadius;
-      camera.position.y = 2.0 + Math.sin(camState.pitch) * (baseRadius * 0.64);
-      camera.lookAt(0, 1.85, 0);
+      camera.position.y = 1.65 + Math.sin(camState.pitch) * (baseRadius * 0.48);
+      camera.lookAt(0, 2.35, 0);
 
       // Raycast hover
       raycaster.setFromCamera(pointerNdc, camera);
@@ -1561,34 +1548,64 @@ function initBenchmarkThreeDeck() {
 }
 
 /* ============================================================================
-   4. MAGIC STAGE CURSOR-GUIDED 4-SCENE WALKTHROUGH (STOPS ON REAL TESTNET RUN)
+   4. HERO CURSOR-GUIDED 4-SCENE MOTION PLAYER & MANIFEST PROOF SYNC
    ============================================================================ */
 
 function initStagePreviewLoop() {
-  // Always sync dynamic median latency into Hero contrast pill (pre- & post-manifest)
-  const syncHeroMedian = (summary) => {
+  // Always sync dynamic median latency into Hero readout & full 64-char manifest proof
+  const syncHeroAndManifest = (summary, manifest) => {
     const medianMs = summary?.recovery_latency?.median_ms;
     const statEl = document.getElementById("hero-median-stat");
     if (statEl && typeof medianMs === "number" && Number.isFinite(medianMs)) {
       statEl.textContent = `${(medianMs / 1000).toFixed(1)}s median`;
     }
+
+    if (manifest && typeof manifest === "object") {
+      const txHash =
+        typeof manifest.order_a_reconcile?.outcome?.tx_hash === "string"
+          ? manifest.order_a_reconcile.outcome.tx_hash.trim()
+          : "";
+      const ledger = manifest.order_a_reconcile?.outcome?.ledger;
+
+      if (TX_HASH_RE.test(txHash)) {
+        const fullTxEl = document.getElementById("landing-manifest-tx");
+        if (fullTxEl) fullTxEl.textContent = txHash;
+
+        const readyTxEl = document.getElementById("ready-a-tx");
+        if (readyTxEl) readyTxEl.textContent = shortHash(txHash, 8, 8);
+
+        const expEl = document.getElementById("landing-manifest-expert");
+        if (expEl) expEl.href = `https://stellar.expert/explorer/testnet/tx/${txHash}`;
+      }
+
+      if (ledger !== undefined && ledger !== null && ledger !== "") {
+        const ledgerStr = String(ledger);
+        const manifestLedgerEl = document.getElementById("landing-manifest-ledger");
+        if (manifestLedgerEl) manifestLedgerEl.textContent = ledgerStr;
+        const readyLedgerEl = document.getElementById("ready-a-ledger");
+        if (readyLedgerEl) readyLedgerEl.textContent = ledgerStr;
+      }
+    }
   };
+
   window.addEventListener("encore:bench-data", (ev) => {
-    syncHeroMedian(ev.detail?.summary);
+    const { summary, manifest } = ev.detail || {};
+    // Schedule in microtask so full 64-char hash persists after any synchronous listener updates
+    queueMicrotask(() => syncHeroAndManifest(summary, manifest));
   });
   if (window.__ENCORE_BENCH_SUMMARY__) {
-    syncHeroMedian(window.__ENCORE_BENCH_SUMMARY__);
+    syncHeroAndManifest(window.__ENCORE_BENCH_SUMMARY__, null);
   }
 
-  const readyState = document.getElementById("stage-state-ready");
   const walkthrough = document.getElementById("stage-motion-walkthrough");
   const viewport = document.getElementById("stage-wt-viewport");
   const cursor = document.getElementById("stage-demo-cursor");
   const ripple = document.getElementById("stage-demo-ripple");
   const progressFill = document.getElementById("wt-progress-fill");
-  const wireSteps = Array.from(document.querySelectorAll(".wire-step[data-wire-step]"));
+  const statusText = document.getElementById("hero-motion-status-text");
+  const motionFrame = walkthrough ? walkthrough.closest(".hero-motion-frame") : null;
 
-  if (!readyState || !walkthrough || !viewport) return;
+  if (!walkthrough || !viewport) return;
 
   const pills = Array.from(walkthrough.querySelectorAll(".wt-pill[data-wt-scene]"));
   const panels = Array.from(walkthrough.querySelectorAll(".wt-scene[data-wt-panel]"));
@@ -1597,40 +1614,40 @@ function initStagePreviewLoop() {
   const scenes = [
     {
       id: 1,
-      duration: 2600,
+      duration: 2800,
       rippleTone: "",
       viewportFx: "",
-      wireMap: { 1: "active" },
     },
     {
       id: 2,
-      duration: 2600,
+      duration: 2800,
       rippleTone: "",
       viewportFx: "",
-      wireMap: { 1: "done", 2: "active" },
     },
     {
       id: 3,
-      duration: 2500,
+      duration: 2700,
       rippleTone: "is-amber",
       viewportFx: "is-drop-flash",
-      wireMap: { 1: "done", 2: "done", 3: "warning", 4: "active" },
     },
     {
       id: 4,
-      duration: 2800,
+      duration: 3000,
       rippleTone: "",
       viewportFx: "is-unlock-burst",
-      wireMap: { 1: "done", 2: "done", 3: "done", 4: "done", 5: "done" },
     },
   ];
 
   let currentIdx = REDUCED_MOTION ? 3 : 0;
-  let liveActive = false;
   let inViewport = true;
+  let isHovered = false;
   let seqToken = 0;
   let pendingTimers = [];
   let cursorInitialized = false;
+
+  function setStatusLabel(label) {
+    if (statusText) statusText.textContent = label;
+  }
 
   function scheduleTimer(fn, ms) {
     const id = window.setTimeout(fn, ms);
@@ -1645,33 +1662,11 @@ function initStagePreviewLoop() {
     pendingTimers = [];
   }
 
-  function clearPreviewWireAttrs() {
-    for (const stepEl of wireSteps) {
-      stepEl.removeAttribute("data-preview");
-    }
-  }
-
   function clearPressedStates() {
     viewport.querySelectorAll(".is-pressed").forEach((node) => {
       node.classList.remove("is-pressed");
     });
     if (cursor) cursor.classList.remove("is-clicking");
-  }
-
-  function applyWirePreview(wireMap) {
-    if (liveActive || readyState.hidden) {
-      clearPreviewWireAttrs();
-      return;
-    }
-    for (const stepEl of wireSteps) {
-      const n = Number(stepEl.getAttribute("data-wire-step"));
-      const tone = wireMap[n];
-      if (tone) {
-        stepEl.setAttribute("data-preview", tone);
-      } else {
-        stepEl.removeAttribute("data-preview");
-      }
-    }
   }
 
   function setSceneDOM(scene) {
@@ -1690,7 +1685,6 @@ function initStagePreviewLoop() {
       panel.classList.toggle("is-active", active);
     });
     viewport.classList.remove("is-drop-flash", "is-unlock-burst");
-    applyWirePreview(scene.wireMap);
   }
 
   function triggerReveal(scene) {
@@ -1700,8 +1694,7 @@ function initStagePreviewLoop() {
     if (scene.viewportFx) viewport.classList.add(scene.viewportFx);
   }
 
-  function playScene(idx, holdDurationOverride = null) {
-    if (liveActive || readyState.hidden) return;
+  function playScene(idx, holdDurationOverride = null, forceAnimate = false) {
     clearScheduled();
     clearPressedStates();
     seqToken += 1;
@@ -1711,7 +1704,6 @@ function initStagePreviewLoop() {
 
     setSceneDOM(scene);
 
-    // Reset reveal state unless reduced motion
     const revealEl = viewport.querySelector(`[data-wt-reveal="${scene.id}"]`);
     if (revealEl) {
       if (REDUCED_MOTION) {
@@ -1723,6 +1715,7 @@ function initStagePreviewLoop() {
 
     if (REDUCED_MOTION) {
       if (cursor) cursor.classList.remove("is-visible");
+      setStatusLabel("Static");
       triggerReveal(scene);
       return;
     }
@@ -1732,11 +1725,19 @@ function initStagePreviewLoop() {
       return;
     }
 
+    if (isHovered && !forceAnimate) {
+      setStatusLabel("Paused");
+      triggerReveal(scene);
+      return;
+    }
+
+    setStatusLabel("Auto-playing");
+
     // Animate SVG cursor to the scene's interactive target and trigger a click ripple
     const targetEl = viewport.querySelector(`[data-wt-target="${scene.id}"]`);
     if (cursor && targetEl) {
       scheduleTimer(() => {
-        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        if (seqToken !== myToken) return;
         const vpRect = viewport.getBoundingClientRect();
         const tRect = targetEl.getBoundingClientRect();
         if (vpRect.width <= 0 || tRect.width <= 0) {
@@ -1758,14 +1759,14 @@ function initStagePreviewLoop() {
 
         cursor.classList.add("is-visible");
         requestAnimationFrame(() => {
-          if (seqToken !== myToken || liveActive || readyState.hidden) return;
+          if (seqToken !== myToken) return;
           cursor.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
         });
       }, 60);
 
       // Fire click press + ripple when cursor arrives
       scheduleTimer(() => {
-        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        if (seqToken !== myToken) return;
         cursor.classList.add("is-clicking");
         targetEl.classList.add("is-pressed");
         if (ripple) {
@@ -1774,64 +1775,64 @@ function initStagePreviewLoop() {
           if (scene.rippleTone) ripple.classList.add(scene.rippleTone);
           ripple.classList.add("is-popping");
         }
-      }, 700);
+      }, 680);
 
       // Release click & reveal outcome
       scheduleTimer(() => {
-        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        if (seqToken !== myToken) return;
         cursor.classList.remove("is-clicking");
         targetEl.classList.remove("is-pressed");
         triggerReveal(scene);
-      }, 860);
+      }, 840);
     } else {
       scheduleTimer(() => {
-        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        if (seqToken !== myToken) return;
         triggerReveal(scene);
       }, 320);
     }
 
-    // Auto-advance to next scene
+    // Auto-advance to next scene (unless hovered)
     const nextDelay = holdDurationOverride ?? scene.duration;
     scheduleTimer(() => {
-      if (seqToken !== myToken || liveActive || readyState.hidden || !inViewport || document.hidden) {
+      if (seqToken !== myToken || !inViewport || document.hidden || isHovered) {
         return;
       }
       playScene((currentIdx + 1) % scenes.length);
     }, nextDelay);
   }
 
-  function stopWalkthrough() {
-    seqToken += 1;
-    clearScheduled();
-    clearPressedStates();
-    clearPreviewWireAttrs();
-    viewport.classList.remove("is-drop-flash", "is-unlock-burst");
-    if (cursor) cursor.classList.remove("is-visible");
-  }
-
   // Clickable scene pills for instant manual inspection
   pills.forEach((pill) => {
     pill.addEventListener("click", () => {
-      if (liveActive || readyState.hidden) return;
       const targetId = Number(pill.getAttribute("data-wt-scene"));
       const targetIdx = scenes.findIndex((s) => s.id === targetId);
       if (targetIdx >= 0) {
-        playScene(targetIdx, 6000);
+        playScene(targetIdx, 5600, true);
       }
     });
   });
 
-  // Instant handoff to real Testnet run
-  window.addEventListener("encore:stage-state", (ev) => {
-    const st = ev.detail?.state;
-    if (st === "idle") {
-      liveActive = false;
-      if (inViewport && !document.hidden) {
-        playScene(currentIdx);
-      }
-    } else {
-      liveActive = true;
-      stopWalkthrough();
+  // Gentle pause on hover so judges can read any scene without interruption
+  const hoverTarget = motionFrame || walkthrough;
+  hoverTarget.addEventListener("pointerenter", () => {
+    if (REDUCED_MOTION) return;
+    isHovered = true;
+    clearScheduled();
+    clearPressedStates();
+    triggerReveal(scenes[currentIdx]);
+    setStatusLabel("Paused");
+  });
+
+  hoverTarget.addEventListener("pointerleave", () => {
+    if (REDUCED_MOTION) return;
+    isHovered = false;
+    setStatusLabel("Auto-playing");
+    if (inViewport && !document.hidden) {
+      scheduleTimer(() => {
+        if (!isHovered && inViewport && !document.hidden) {
+          playScene((currentIdx + 1) % scenes.length);
+        }
+      }, 1100);
     }
   });
 
@@ -1845,7 +1846,7 @@ function initStagePreviewLoop() {
           seqToken += 1;
           clearScheduled();
           clearPressedStates();
-        } else if (!liveActive && !readyState.hidden && !REDUCED_MOTION && !document.hidden) {
+        } else if (!REDUCED_MOTION && !document.hidden && !isHovered) {
           playScene(currentIdx);
         }
       },
@@ -1859,7 +1860,7 @@ function initStagePreviewLoop() {
       seqToken += 1;
       clearScheduled();
       clearPressedStates();
-    } else if (!liveActive && !readyState.hidden && inViewport && !REDUCED_MOTION) {
+    } else if (inViewport && !REDUCED_MOTION && !isHovered) {
       playScene(currentIdx);
     }
   });

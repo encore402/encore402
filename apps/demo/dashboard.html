@@ -48,50 +48,18 @@
         </div>
       </section>
 
-      <!-- PRE-DASHBOARD WALLET GATE (SHOWN WHEN DISCONNECTED) -->
-      <section id="dash-auth-gate" class="auth-gate-wrap" aria-labelledby="auth-gate-title" hidden>
-        <div class="auth-gate-card">
-          <span class="pill-badge is-emerald">ISOLATED TENANT WORKSPACE · 1 WALLET = 1 DASHBOARD</span>
-          <h2 id="auth-gate-title" class="auth-gate-heading">
-            Connect your Stellar wallet to enter your workspace.
-          </h2>
-          <p>
-            Each Stellar address receives its own isolated PostgreSQL tenant, API keys, settlement
-            settings, and private receipt ledger.
-          </p>
+      <!-- DEPRECATED BLOCKING GATE KEPT PERMANENTLY HIDDEN -->
+      <section id="dash-auth-gate" hidden></section>
 
-          <div class="auth-gate-actions">
-            <button id="gate-guest-btn" type="button" class="btn-white">
-              ⚡ Continue as Demo User (1-Click)
-            </button>
-            <button type="button" class="btn-ghost" data-open-wallet-modal>
-              Connect Stellar Wallet
-            </button>
-          </div>
-
-          <div
-            id="gate-status-msg"
-            class="wallet-modal-status"
-            role="status"
-            aria-live="polite"
-            style="width: 100%; max-width: 520px; text-align: left"
-            hidden
-          ></div>
-
-          <div class="auth-gate-features" aria-label="Tenant isolation guarantees">
-            <span>Demo User: 1 active API key limit</span>
-            <span aria-hidden="true">·</span>
-            <span>Freighter · Albedo · xBull · LOBSTR (20 API keys)</span>
-            <span aria-hidden="true">·</span>
-            <span>PostgreSQL 16 Tenant Isolation</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- AUTHENTICATED 1-USER-1-TENANT WORKSPACE -->
+      <!-- ALWAYS-ACCESSIBLE WORKSPACE (PUBLIC INSPECTOR + PRIVATE TENANT TABS) -->
       <div id="dash-workspace" hidden>
-        <!-- TENANT HEADER BAR -->
-        <section class="tenant-header-bar" aria-label="Connected tenant overview">
+        <!-- TENANT HEADER BAR (SHOWN WHEN AUTHENTICATED) -->
+        <section
+          id="tenant-header-bar"
+          class="tenant-header-bar"
+          aria-label="Connected tenant overview"
+          hidden
+        >
           <div class="tenant-header-top">
             <div class="tenant-identity">
               <div class="tenant-identity-line">
@@ -132,6 +100,45 @@
               <span class="tenant-kpi-label">Active API Keys</span>
               <span id="tenant-stat-keys" class="tenant-kpi-val">0</span>
             </div>
+          </div>
+        </section>
+
+        <!-- PUBLIC INSPECTOR BANNER (SHOWN WHEN DISCONNECTED, NON-BLOCKING) -->
+        <section
+          id="dash-public-banner"
+          class="dash-public-banner"
+          aria-label="Public inspector mode"
+          hidden
+        >
+          <div class="dash-public-banner-copy">
+            <span class="pill-badge is-emerald">PUBLIC INSPECTOR MODE · NO SIGN-IN REQUIRED</span>
+            <p class="dash-public-banner-text">
+              Run live Stellar Testnet Order A vs Twin Order B drops, inspect full XDR diffs, wire
+              trace, and 20× evidence immediately. Sign in only to save private tenant receipts or
+              mint API keys.
+            </p>
+          </div>
+          <div class="dash-public-banner-actions">
+            <div class="dash-public-banner-btns">
+              <button
+                id="gate-guest-btn"
+                type="button"
+                class="btn-white btn-sm"
+                data-guest-signin
+              >
+                ⚡ Start Demo Tenant (1-Click)
+              </button>
+              <button type="button" class="btn-ghost btn-sm" data-open-wallet-modal>
+                Connect Stellar Wallet
+              </button>
+            </div>
+            <div
+              id="gate-status-msg"
+              class="wallet-modal-status"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></div>
           </div>
         </section>
 
@@ -323,8 +330,8 @@
               <!-- LIVE STATUS STRIP -->
               <div id="dash-status-strip" class="dash-status-strip">
                 <span id="dash-status-text">
-                  Ready for live Stellar Testnet execution. Every run automatically attaches Order A
-                  &amp; Order B to your isolated tenant receipt ledger.
+                  Ready for live Stellar Testnet execution. Run Order A vs Twin Order B immediately
+                  — sign in anytime to attach receipts to your isolated tenant ledger.
                 </span>
                 <span id="dash-elapsed-pill" class="mono" style="color: var(--text)">0.0s</span>
               </div>
@@ -530,42 +537,69 @@
                 </div>
               </div>
 
-              <div id="receipts-empty-state" class="empty-state-box" hidden>
-                <span class="pill-badge">0 RECEIPTS RECORDED</span>
-                <p style="margin: 0; max-width: 480px">
-                  No receipts yet — run a live Testnet simulation in Live Simulator to record your
-                  first encrypted receipt.
+              <div id="receipts-auth-prompt" class="tab-auth-prompt" hidden>
+                <span class="pill-badge is-emerald">PRIVATE POSTGRESQL 16 TENANT LEDGER</span>
+                <h3 class="tab-auth-prompt-title">Sign in to inspect your isolated receipt ledger</h3>
+                <p class="tab-auth-prompt-desc">
+                  Live Simulator, Full XDR Inspector, Wire Trace, and 20× Evidence work without
+                  sign-in. Start a 1-click Demo Tenant or connect a Stellar wallet to save and
+                  query private PostgreSQL receipts.
                 </p>
-                <button
-                  id="receipts-empty-sim-btn"
-                  type="button"
-                  class="btn-white btn-sm"
-                >
-                  Open Live Simulator →
-                </button>
+                <div class="tab-auth-prompt-actions">
+                  <button type="button" class="btn-white btn-sm" data-guest-signin>
+                    ⚡ Start Demo Tenant (1-Click)
+                  </button>
+                  <button type="button" class="btn-ghost btn-sm" data-open-wallet-modal>
+                    Connect Stellar Wallet
+                  </button>
+                </div>
+                <div
+                  id="receipts-auth-status"
+                  class="wallet-modal-status"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></div>
               </div>
 
-              <div id="receipts-table-wrap" class="table-scroll">
-                <table class="clean-table" aria-label="Isolated tenant receipts">
-                  <thead>
-                    <tr>
-                      <th>Payment ID</th>
-                      <th>Status</th>
-                      <th>Amount</th>
-                      <th>Settled Ledger</th>
-                      <th>Compute / Recovery</th>
-                      <th>On-Chain Proof</th>
-                      <th>Created</th>
-                    </tr>
-                  </thead>
-                  <tbody id="tenant-receipts-tbody">
-                    <tr>
-                      <td colspan="7" class="mono" style="color: var(--text-muted)">
-                        Loading tenant receipts...
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div id="receipts-private-content" hidden>
+                <div id="receipts-empty-state" class="empty-state-box" hidden>
+                  <span class="pill-badge">0 RECEIPTS RECORDED</span>
+                  <p style="margin: 0; max-width: 480px">
+                    No receipts yet — run a live Testnet simulation in Live Simulator to record your
+                    first encrypted receipt.
+                  </p>
+                  <button
+                    id="receipts-empty-sim-btn"
+                    type="button"
+                    class="btn-white btn-sm"
+                  >
+                    Open Live Simulator →
+                  </button>
+                </div>
+
+                <div id="receipts-table-wrap" class="table-scroll">
+                  <table class="clean-table" aria-label="Isolated tenant receipts">
+                    <thead>
+                      <tr>
+                        <th>Payment ID</th>
+                        <th>Status</th>
+                        <th>Amount</th>
+                        <th>Settled Ledger</th>
+                        <th>Compute / Recovery</th>
+                        <th>On-Chain Proof</th>
+                        <th>Created</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tenant-receipts-tbody">
+                      <tr>
+                        <td colspan="7" class="mono" style="color: var(--text-muted)">
+                          Loading tenant receipts...
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </section>
 
@@ -580,7 +614,39 @@
                 </div>
               </div>
 
-              <!-- PANEL A: TENANT SETTINGS FORM -->
+              <div id="settings-auth-prompt" class="tab-auth-prompt" hidden>
+                <span class="pill-badge is-emerald">PRIVATE TENANT API KEYS &amp; SETTINGS</span>
+                <h3 class="tab-auth-prompt-title">
+                  Sign in to mint scoped API keys and configure settlement settings
+                </h3>
+                <p class="tab-auth-prompt-desc">
+                  Start a 1-click Demo Tenant (1 active API key limit in PostgreSQL) or connect a
+                  Stellar wallet (Freighter, Albedo, xBull, LOBSTR) to unlock up to 20 active API
+                  keys and custom seller pay-to settings.
+                </p>
+                <div class="tab-auth-prompt-actions">
+                  <button type="button" class="btn-white btn-sm" data-guest-signin>
+                    ⚡ Start Demo Tenant (1-Click)
+                  </button>
+                  <button type="button" class="btn-ghost btn-sm" data-open-wallet-modal>
+                    Connect Stellar Wallet
+                  </button>
+                </div>
+                <div
+                  id="settings-auth-status"
+                  class="wallet-modal-status"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></div>
+              </div>
+
+              <div
+                id="settings-private-content"
+                style="display: flex; flex-direction: column; gap: 20px"
+                hidden
+              >
+                <!-- PANEL A: TENANT SETTINGS FORM -->
               <article class="inspector-card">
                 <div class="inspector-card-head">
                   <div>
@@ -753,6 +819,7 @@
                   </table>
                 </div>
               </article>
+              </div>
             </section>
 
             <!-- VIEW 4: LIVE WIRE TRACE -->
