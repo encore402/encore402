@@ -1134,6 +1134,7 @@ code {
     0 32px 84px -26px rgba(0, 0, 0, 0.9),
     0 0 90px -34px rgba(52, 211, 153, 0.22);
   overflow: hidden;
+  contain: layout style;
 }
 
 .hero-motion-chrome {
@@ -1195,17 +1196,27 @@ code {
 }
 
 .hero-motion-frame .wt-viewport {
-  min-height: 276px;
+  height: 344px;
+  min-height: 344px;
+  max-height: 344px;
   padding: 20px 20px 18px;
+  contain: layout style;
 }
 
 .hero-motion-frame .walkthrough-pills {
   width: 100%;
+  flex-wrap: nowrap;
   justify-content: space-between;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.hero-motion-frame .walkthrough-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .hero-motion-frame .wt-pill {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   text-align: center;
   padding: 6px 8px;
   font-size: 0.69rem;
@@ -1821,6 +1832,10 @@ code {
   width: 25%;
   background: linear-gradient(90deg, var(--indigo), var(--emerald));
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wt-scene[hidden] {
+  display: none !important;
 }
 
 .wt-scene {
@@ -2849,10 +2864,11 @@ code {
   color: var(--text-muted);
 }
 
-/* Live Active Trial Telemetry Bar */
+/* Live Active Trial Telemetry Bar — locked height & tabular widths prevent layout shift */
 .bench-telemetry-bar {
   margin-top: 14px;
   padding: 11px 15px;
+  min-height: 52px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.022);
@@ -2861,6 +2877,8 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
+  font-variant-numeric: tabular-nums;
+  contain: layout style;
 }
 
 .bench-tel-left {
@@ -2885,11 +2903,13 @@ code {
 .bench-tel-num {
   font-weight: 700;
   color: var(--text);
+  min-width: 76px;
 }
 
 .bench-tel-ms {
   font-weight: 600;
   color: var(--emerald);
+  min-width: 142px;
 }
 
 .bench-tel-ms.is-amber {
@@ -4436,8 +4456,16 @@ code {
     padding: 12px;
   }
   .hero-motion-frame .wt-viewport {
-    min-height: 245px;
+    height: 440px;
+    min-height: 440px;
+    max-height: 440px;
     padding: 16px 14px;
+  }
+  .hero-motion-frame .walkthrough-pills {
+    flex-wrap: wrap;
+  }
+  .hero-motion-frame .wt-pill {
+    flex: 1 1 46%;
   }
   .hero-contrast-readout {
     font-size: 0.72rem;
