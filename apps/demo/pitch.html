@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Judge Pitch Deck — Encore402</title>
+    <meta
+      name="description"
+      content="8-slide interactive pitch deck for Encore402: recovery-first middleware for Stellar x402 v2 Exact paid APIs."
+    />
+    <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body data-page="pitch">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="/" class="brand">
+          <img src="/encore402-icon.svg" alt="Encore402" width="28" height="28" />
+          <span class="brand-name">Encore402</span>
+        </a>
+        <nav class="nav-pill-group" aria-label="Primary">
+          <a href="/" class="nav-link">Overview</a>
+          <a href="/dashboard" class="nav-link">Dashboard</a>
+          <a href="/docs" class="nav-link">Docs</a>
+          <a href="/pitch" class="nav-link is-active">Pitch</a>
+        </nav>
+        <div class="topbar-right">
+          <span id="nav-wallet-pill" class="status-pill">● Stellar Testnet</span>
+          <a href="/dashboard" class="nav-cta">Dashboard</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="pitch-shell">
+      <div class="pitch-progress" aria-hidden="true">
+        <div class="pitch-progress-fill" id="pitch-progress-fill" style="width: 12.5%"></div>
+      </div>
+
+      <div class="pitch-stage" aria-live="polite">
+        <!-- SLIDE 1: THE PROBLEM -->
+        <section class="pitch-slide is-active" data-slide="0" aria-label="Slide 1: The Problem">
+          <span class="eyebrow-tag">01 · The Problem</span>
+          <h1>HTTP Drops. On-Chain USDC Does Not.</h1>
+          <p>
+            Autonomous AI agents pay per API call over HTTP <strong>x402</strong>, but network
+            connections are ephemeral while Stellar USDC settlement is irreversible. When a
+            <span class="mono">/settle</span> reply drops in flight, the buyer paid on-chain — yet
+            received zero bytes and zero <span class="mono">txHash</span>.
+          </p>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">4.3%</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                <strong>1,080 non-deliveries</strong> out of <strong>25,011 paid calls</strong> in
+                live x402 ecosystem telemetry (<span class="mono">x402#4367</span>).
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">5 of 10</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                x402 sellers <strong>double-charge buyers</strong> when the client retries after a
+                dropped response.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">0 txHash</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                When <span class="mono">/settle</span> times out, neither buyer nor seller knows
+                the facilitator's final <span class="mono">FeeBumpTransaction</span> hash.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 2: TARGET USERS -->
+        <section class="pitch-slide" data-slide="1" aria-label="Slide 2: Target Users">
+          <span class="eyebrow-tag">02 · Target Users</span>
+          <h1>Built for Autonomous Buyers &amp; Paid API Builders</h1>
+          <p>
+            Every party in the agentic commerce loop gets burned by lost HTTP replies today.
+          </p>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">1. AI Agent &amp; Bot Builders</h3>
+              <p style="font-size: 0.9rem;">
+                Autonomous agents execute thousands of <span class="mono">$0.01 USDC</span> API
+                calls without a human watching. They cannot tolerate silent non-delivery or
+                automated retry loops that drain treasury wallets through double-charges.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">2. Paid API Developers</h3>
+              <p style="font-size: 0.9rem;">
+                Today, sellers face a broken trilemma on retry: return
+                <span class="mono">402</span> (double-charge), serve data unconditionally (free
+                leak), or recompute expensive LLM/data pipelines (2× compute cost).
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">3. x402 Ecosystem &amp; Facilitators</h3>
+              <p style="font-size: 0.9rem;">
+                Protocol adopters need deterministic recovery that works over standard public
+                Stellar RPC — without building proprietary status APIs or manual refund support
+                desks.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 3: THE SOLUTION -->
+        <section class="pitch-slide" data-slide="2" aria-label="Slide 3: The Solution">
+          <span class="eyebrow-tag">03 · The Solution</span>
+          <h1>Encore402: Paid. Response Lost. Recover Exact Bytes.</h1>
+          <p>
+            Recovery-first middleware for <strong>Stellar x402 v2 Exact</strong>. Encore402 turns a
+            dropped <span class="mono">/settle</span> response from a lost payment into a
+            deterministic, cryptographically verified recovery — never paying twice.
+          </p>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">
+                Escrow Before <span class="mono">/settle</span>
+              </h3>
+              <p style="font-size: 0.9rem;">
+                Computes the paid response <strong>1×</strong>, encrypts with
+                <strong>AES-256-GCM</strong>, and locks <span class="mono">payload_sha256</span> +
+                Soroban auth fingerprint in PostgreSQL <em>before</em> calling the facilitator.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">
+                Safe <span class="mono">202 Accepted</span>
+              </h3>
+              <p style="font-size: 0.9rem;">
+                When <span class="mono">/settle</span> drops (0 <span class="mono">txHash</span>),
+                replies <strong><span class="mono">202 Accepted</span> — do not pay again</strong>
+                with digest only. Never leaks unpaid bytes and never asks for a second payment.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">Public-RPC + Ed25519 Claim</h3>
+              <p style="font-size: 0.9rem;">
+                Reconciles settlement purely via public Stellar RPC, then lets the original payer
+                sign a single-use Ed25519 challenge to decrypt and verify the exact original bytes.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 4: END-TO-END ARCHITECTURE -->
+        <section class="pitch-slide" data-slide="3" aria-label="Slide 4: Architecture">
+          <span class="eyebrow-tag">04 · How It Works</span>
+          <h1>7-Crate Rust Workspace with Strict Trust Isolation</h1>
+          <p>
+            Clean separation of duties across seven Rust Edition 2024 crates, PostgreSQL 16 partial
+            unique indexes, and an isolated Testnet demo signer.
+          </p>
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Crate</th>
+                <th>Responsibility &amp; Isolation Boundary</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="mono">encore-stellar</td>
+                <td>
+                  Protocol 30 XDR parsing (<span class="mono">stellar-xdr 30.0.0</span>),
+                  <span class="mono">FeeBumpTransaction</span> unwrap,
+                  <span class="mono">SorobanAuthorizationEntry</span> fingerprinting, public RPC
+                  reconciler, and <span class="mono">encore_verify</span> CLI.
+                </td>
+              </tr>
+              <tr>
+                <td class="mono">encore-receipt · encore-db</td>
+                <td>
+                  AES-256-GCM payload escrow, Ed25519 challenge verification, PostgreSQL 16
+                  migrations, atomic 1-to-1 <span class="mono">(network, settled_tx_hash)</span>
+                  unique claim, and 10-min payload purge.
+                </td>
+              </tr>
+              <tr>
+                <td class="mono">encore-seller · encore-proxy</td>
+                <td>
+                  Axum x402 API server (<span class="mono">:4020</span>) locking receipts before
+                  <span class="mono">/settle</span> + SSRF-hardened fault-injection proxy
+                  (<span class="mono">:4021</span>) that drops <span class="mono">/settle</span>
+                  replies after real Testnet submission.
+                </td>
+              </tr>
+              <tr>
+                <td class="mono">encore-worker · encore-buyer</td>
+                <td>
+                  Pure public-RPC worker (zero facilitator access, zero
+                  <span class="mono">txHash</span> hints, zero private keys) + isolated Testnet
+                  buyer (<span class="mono">:4022</span>) holding the ephemeral demo keypair.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+
+        <!-- SLIDE 5: WHY STELLAR IS IRREPLACEABLE -->
+        <section class="pitch-slide" data-slide="4" aria-label="Slide 5: Why Stellar">
+          <span class="eyebrow-tag">05 · Why Stellar Is Irreplaceable (The Moat)</span>
+          <h1>Why a Plain SQL Payments Table Fails on Stellar x402</h1>
+          <p>
+            In Stellar x402 Exact, facilitators sponsor fees and wrap the inner
+            <span class="mono">InvokeHostFunction</span> transfer inside a
+            <strong><span class="mono">FeeBumpTransaction</span></strong>. Client-side
+            <span class="mono">txHash</span> is unreliable — and naive amount matching breaks
+            security.
+          </p>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">Naive Table Collision</h3>
+              <p style="font-size: 0.9rem;">
+                If an agent sends two <span class="mono">$0.01 USDC</span> orders (Paid Order A +
+                Unpaid Twin Order B) to the same seller, scanning
+                <span class="mono">(payer, recipient, $0.01)</span> cannot tell them apart —
+                <strong>falsely unlocking unpaid Order B</strong>.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">Stellar Soroban Auth XDR</h3>
+              <p style="font-size: 0.9rem;">
+                Encore402 hashes the buyer's canonical
+                <strong><span class="mono">SorobanAuthorizationEntry</span> XDR</strong> + 64-bit
+                <span class="mono">nonce</span> before <span class="mono">/settle</span> and
+                matches it on-chain after unwrapping the facilitator's
+                <span class="mono">FeeBumpTransaction</span>.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <h3 style="margin: 0 0 8px; font-size: 1.05rem;">Zero Private APIs</h3>
+              <p style="font-size: 0.9rem;">
+                Reconciliation runs 100% on public Stellar RPC (<span class="mono">getEvents</span>
+                + <span class="mono">getTransaction</span>). Mathematically impossible to unlock
+                Negative Control B — verified on-chain.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 6: EMPIRICAL PROOF -->
+        <section class="pitch-slide" data-slide="5" aria-label="Slide 6: Empirical Proof">
+          <span class="eyebrow-tag">06 · Empirical Proof (Live Stellar Testnet Protocol 30)</span>
+          <h1>20 / 20 Consecutive Live Testnet Recoveries — Zero False Unlocks</h1>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">20 / 20</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                <strong>100% pass rate</strong> on consecutive dropped-reply live Testnet runs
+                across <strong>2 paid endpoints</strong> (<span class="mono">/api/fee-stats</span>
+                &amp; <span class="mono">/api/ledger-head</span>).
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">3.67s</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                <strong>Median recovery latency</strong> (<span class="mono">13.04s</span> max,
+                well under the <span class="mono">30s</span> SLA) with
+                <span class="mono">compute_count = 1</span> and zero second transfer.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 2rem; font-weight: 700;">5 / 5</div>
+              <p style="font-size: 0.9rem; margin-top: 8px;">
+                Twin unpaid <strong>Negative Control B</strong> orders strictly locked with
+                <strong><span class="mono">HTTP 409</span></strong> and zero plaintext leaked.
+              </p>
+            </div>
+          </div>
+          <p style="font-size: 0.95rem;">
+            <strong>Crash Survival &amp; Independent CI:</strong> Trial <strong>#10</strong>
+            survived a live mid-flight restart of both <span class="mono">encore-seller</span> and
+            <span class="mono">encore-worker</span> right after <span class="mono">202 Accepted</span>
+            and still recovered in <strong><span class="mono">3.32s</span></strong> (tx
+            <span class="hash">7184c9ec...91d5208</span>, ledger <span class="mono">6304950</span>).
+            GitHub Actions independently re-verifies committed evidence via
+            <span class="mono">encore_verify</span> against live Stellar Testnet RPC.
+          </p>
+        </section>
+
+        <!-- SLIDE 7: BUSINESS MODEL & GTM -->
+        <section class="pitch-slide" data-slide="6" aria-label="Slide 7: Business Model">
+          <span class="eyebrow-tag">07 · Business Model &amp; Go-To-Market</span>
+          <h1>Open-Core Reliability Infrastructure — Zero % Take Rate</h1>
+          <p>
+            Developers adopt payment safety middleware when it is MIT-licensed and free of
+            predatory per-transaction rent. We monetize operational reliability for production
+            teams.
+          </p>
+          <div class="pitch-grid-3">
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">$0 · MIT Core</div>
+              <h3 style="margin: 8px 0; font-size: 1rem;">Open-Source Middleware</h3>
+              <p style="font-size: 0.9rem;">
+                Self-hosted Rust middleware, PostgreSQL schema, and
+                <span class="mono">encore_verify</span> CLI distributed via Stellar x402 starter
+                templates, developer docs, and Soroban hackathons.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">
+                $29–$99 / team / mo
+              </div>
+              <h3 style="margin: 8px 0; font-size: 1rem;">Team Reliability Cloud</h3>
+              <p style="font-size: 0.9rem;">
+                Scheduled drop-recovery regression CI, real-time reconciliation SLA alerting,
+                multi-endpoint audit trails, and fleet dashboarding.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">0% Tx Fee</div>
+              <h3 style="margin: 8px 0; font-size: 1rem;">Aligned Incentives</h3>
+              <p style="font-size: 0.9rem;">
+                No percentage tax on USDC payment volume. Flat team SaaS pricing scales with API
+                reliability coverage and enterprise KMS/HSM compliance.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- SLIDE 8: TRY LIVE & VERIFY -->
+        <section class="pitch-slide" data-slide="7" aria-label="Slide 8: Try Live and Verify">
+          <span class="eyebrow-tag">08 · Try It Live &amp; Verify On-Chain</span>
+          <h1>Don't Take Our Word For It — Break It Live on Testnet</h1>
+          <p>
+            Trigger a real Stellar Testnet <span class="mono">0.01 USDC</span> payment with a
+            dropped <span class="mono">/settle</span> reply, watch pure public-RPC recovery unlock
+            Order A while keeping unpaid twin Order B strictly locked (<span class="mono">409</span>),
+            or verify our committed manifest independently.
+          </p>
+
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a href="/" class="btn-white">Launch Live Demo</a>
+            <a href="/dashboard" class="btn-ghost">Operator Dashboard</a>
+            <a href="/docs" class="btn-ghost">Developer Docs</a>
+            <a
+              href="https://github.com/encore402/encore402"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn-ghost"
+              >GitHub Repo</a
+            >
+            <a
+              href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn-ghost"
+              >Stellar Expert Tx (4c585674…9a00366f · Ledger 6303643)</a
+            >
+          </div>
+
+          <div class="code-block">
+            <div class="code-block-header">
+              <span>bash — independent public-RPC verification</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-pitch-verify">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-pitch-verify">cargo run --release --bin encore_verify -- --manifest evidence/manifest.json</code></pre>
+          </div>
+        </section>
+      </div>
+
+      <div class="pitch-controls" aria-label="Slide navigation">
+        <button type="button" id="pitch-prev" class="btn-ghost btn-sm" aria-label="Previous slide">
+          ← Prev
+        </button>
+        <span id="pitch-counter" class="pitch-counter">1 / 8</span>
+        <button type="button" id="pitch-next" class="btn-white btn-sm" aria-label="Next slide">
+          Next →
+        </button>
+      </div>
+    </main>
+
+    <footer class="page-footer">
+      <div class="page-footer-inner">
+        <div>
+          <strong>Encore402</strong> — Use <span class="mono">←</span> /
+          <span class="mono">→</span> arrow keys to navigate slides · Stellar Testnet Protocol 30
+        </div>
+        <div class="footer-links">
+          <a href="/">Overview</a>
+          <a href="/dashboard">Dashboard</a>
+          <a href="/docs">Docs</a>
+          <a href="/pitch">Pitch</a>
+          <a
+            href="https://github.com/encore402/encore402"
+            target="_blank"
+            rel="noopener noreferrer"
+            >GitHub</a
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

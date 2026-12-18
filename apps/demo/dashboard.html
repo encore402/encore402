@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Operator Dashboard — Encore402</title>
+    <meta
+      name="description"
+      content="Live Stellar Testnet A/B drop-recovery simulator, Soroban XDR diff inspector, real-time wire trace, and 20x regression evidence for Encore402."
+    />
+    <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-page="dashboard">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="/" class="brand">
+          <img src="/encore402-icon.svg" alt="Encore402" width="24" height="24" />
+          <span class="brand-name">Encore402</span>
+        </a>
+
+        <nav class="nav-pill-group" aria-label="Primary">
+          <a href="/" class="nav-link">Overview</a>
+          <a href="/dashboard" class="nav-link is-active" aria-current="page">Dashboard</a>
+          <a href="/docs" class="nav-link">Docs</a>
+          <a href="/pitch" class="nav-link">Pitch</a>
+        </nav>
+
+        <div class="topbar-right">
+          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet buyer status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="nav-status-text" class="mono">Testnet · Checking...</span>
+          </div>
+          <a href="/docs" class="nav-cta">Docs</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace-wrap">
+      <div class="workspace-shell">
+        <!-- SLIM OPERATOR SIDEBAR -->
+        <aside class="workspace-sidebar" aria-label="Dashboard views">
+          <div>
+            <div class="sidebar-section-label">Operator Views</div>
+            <div class="sidebar-nav" role="tablist" aria-label="Workspace sections">
+              <button
+                type="button"
+                class="sidebar-tab is-active"
+                data-view-tab="simulator"
+                role="tab"
+                aria-selected="true"
+              >
+                <span>Live Simulator</span>
+                <span class="sidebar-count">A/B</span>
+              </button>
+              <button
+                type="button"
+                class="sidebar-tab"
+                data-view-tab="trace"
+                role="tab"
+                aria-selected="false"
+              >
+                <span>Live Wire Trace</span>
+                <span id="sidebar-trace-count" class="sidebar-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="sidebar-tab"
+                data-view-tab="evidence"
+                role="tab"
+                aria-selected="false"
+              >
+                <span>20× Testnet Evidence</span>
+                <span id="sidebar-trials-count" class="sidebar-count">20</span>
+              </button>
+              <button
+                type="button"
+                class="sidebar-tab"
+                data-view-tab="cli"
+                role="tab"
+                aria-selected="false"
+              >
+                <span>Verify CLI</span>
+                <span class="sidebar-count">MIT</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sidebar-meta-box">
+            <div class="sidebar-meta-row">
+              <span>Network</span>
+              <span class="mono" style="color: var(--text)">stellar:testnet</span>
+            </div>
+            <div class="sidebar-meta-row">
+              <span>Price</span>
+              <span class="mono" style="color: var(--text)">0.01 USDC</span>
+            </div>
+            <div class="sidebar-meta-row">
+              <span>Buyer</span>
+              <span id="sidebar-buyer-addr" class="mono" style="color: var(--text-secondary)"
+                >checking...</span
+              >
+            </div>
+          </div>
+        </aside>
+
+        <!-- MAIN WORKSPACE PANEL -->
+        <div class="workspace-main">
+          <!-- VIEW 1: LIVE SIMULATOR -->
+          <section class="workspace-view" data-view-panel="simulator">
+            <div class="dash-toolbar">
+              <div class="dash-toolbar-group">
+                <div class="segmented-control" role="radiogroup" aria-label="Paid endpoint">
+                  <button
+                    type="button"
+                    class="segmented-btn is-active"
+                    data-dash-endpoint="/api/fee-stats"
+                    role="radio"
+                    aria-checked="true"
+                  >
+                    /api/fee-stats
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    data-dash-endpoint="/api/ledger-head"
+                    role="radio"
+                    aria-checked="false"
+                  >
+                    /api/ledger-head
+                  </button>
+                </div>
+
+                <div class="segmented-control" role="radiogroup" aria-label="Fault injection mode">
+                  <button
+                    type="button"
+                    class="segmented-btn is-active"
+                    data-dash-mode="drop_reply"
+                    role="radio"
+                    aria-checked="true"
+                  >
+                    Drop /settle Reply
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    data-dash-mode="normal"
+                    role="radio"
+                    aria-checked="false"
+                  >
+                    Normal 200 OK
+                  </button>
+                </div>
+              </div>
+
+              <div class="dash-toolbar-group">
+                <button id="dash-run-btn" type="button" class="btn-white btn-sm">
+                  ⚡ Run Live A/B Test (0.01 USDC)
+                </button>
+                <button id="dash-reclaim-btn" type="button" class="btn-ghost btn-sm" disabled>
+                  ↻ Re-Claim A (0 New Tx)
+                </button>
+                <button id="dash-attack-b-btn" type="button" class="btn-danger btn-sm" disabled>
+                  🛡 Attack Order B (409)
+                </button>
+                <button id="dash-copy-proof-btn" type="button" class="btn-ghost btn-sm" disabled>
+                  ⧉ Copy Proof JSON
+                </button>
+              </div>
+            </div>
+
+            <!-- 5-STEP LIVE WIRE BAR -->
+            <ol
+              class="wire-bar"
+              style="border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden"
+              aria-label="Live A/B test progress"
+            >
+              <li class="wire-step" data-dash-step="1" data-state="idle">
+                <span class="wire-num">1</span>
+                <div class="wire-text">
+                  <span class="wire-title">402 Offer</span>
+                  <span class="wire-sub" data-dash-sub>Waiting</span>
+                </div>
+              </li>
+              <li class="wire-step" data-dash-step="2" data-state="idle">
+                <span class="wire-num">2</span>
+                <div class="wire-text">
+                  <span class="wire-title">AES-256 Vault</span>
+                  <span class="wire-sub" data-dash-sub>Lock A &amp; B</span>
+                </div>
+              </li>
+              <li class="wire-step" data-dash-step="3" data-state="idle">
+                <span class="wire-num">3</span>
+                <div class="wire-text">
+                  <span class="wire-title">⚡ Reply Dropped</span>
+                  <span class="wire-sub" data-dash-sub>0 txHash</span>
+                </div>
+              </li>
+              <li class="wire-step" data-dash-step="4" data-state="idle">
+                <span class="wire-num">4</span>
+                <div class="wire-text">
+                  <span class="wire-title">Stellar RPC Scan</span>
+                  <span class="wire-sub" data-dash-sub>FeeBump XDR</span>
+                </div>
+              </li>
+              <li class="wire-step" data-dash-step="5" data-state="idle">
+                <span class="wire-num">5</span>
+                <div class="wire-text">
+                  <span class="wire-title">Claim A · Lock B</span>
+                  <span class="wire-sub" data-dash-sub>200 / 409</span>
+                </div>
+              </li>
+            </ol>
+
+            <!-- LIVE STATUS STRIP -->
+            <div id="dash-status-strip" class="dash-status-strip">
+              <span id="dash-status-text">
+                Ready for live Stellar Testnet execution. Launch an A/B test to drop a real
+                <code>/settle</code> reply on Order A while keeping twin unpaid Order B locked at
+                HTTP 409.
+              </span>
+              <span id="dash-elapsed-pill" class="mono" style="color: var(--text)">0.0s</span>
+            </div>
+
+            <!-- SPLIT TECHNICAL INSPECTOR (ORDER A vs ORDER B) -->
+            <div class="inspector-grid">
+              <!-- ORDER A: PAID & DROPPED -->
+              <article class="inspector-card">
+                <div class="inspector-card-head">
+                  <div>
+                    <h2 class="inspector-card-title">Order A — Paid · Reply Dropped</h2>
+                    <p class="inspector-card-sub">
+                      Real 0.01 USDC Soroban transfer recovered with zero txHash
+                    </p>
+                  </div>
+                  <span id="dash-a-badge" class="pill-badge">READY</span>
+                </div>
+
+                <div class="dash-kpi-strip" aria-label="Recovered payload summary">
+                  <div class="dash-kpi">
+                    <span id="dash-kpi-label-1" class="dash-kpi-label">Inclusion p50</span>
+                    <span id="dash-kpi-val-1" class="dash-kpi-val">Awaiting run</span>
+                  </div>
+                  <div class="dash-kpi">
+                    <span id="dash-kpi-label-2" class="dash-kpi-label">Inclusion p95</span>
+                    <span id="dash-kpi-val-2" class="dash-kpi-val">Awaiting run</span>
+                  </div>
+                  <div class="dash-kpi">
+                    <span id="dash-kpi-label-3" class="dash-kpi-label">Max / Ledger</span>
+                    <span id="dash-kpi-val-3" class="dash-kpi-val">Awaiting run</span>
+                  </div>
+                </div>
+
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+                  <span id="dash-a-digest-pill" class="pill-badge">WebCrypto SHA-256: Idle</span>
+                  <a
+                    id="dash-a-expert"
+                    href="https://stellar.expert/explorer/testnet"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-link-btn"
+                    hidden
+                    >Stellar Expert ↗</a
+                  >
+                  <a
+                    id="dash-a-lab"
+                    href="https://lab.stellar.org"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-link-btn"
+                    hidden
+                    >Stellar Lab ↗</a
+                  >
+                </div>
+
+                <div id="dash-a-feedback" class="stage-feedback" hidden></div>
+
+                <dl class="kv-list">
+                  <div class="kv-row">
+                    <dt>payment_id</dt>
+                    <dd id="dash-a-pid" class="hash">Awaiting live run</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>SHA-256 before</dt>
+                    <dd id="dash-a-sha-before" class="hash">Locked before /settle</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>SHA-256 after</dt>
+                    <dd id="dash-a-sha-after" class="hash">Verified on Ed25519 claim</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>Counters</dt>
+                    <dd id="dash-a-counts" class="mono">compute: 0 · recovery: 0</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>recovery_ms</dt>
+                    <dd id="dash-a-ms" class="mono">Pending</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>settled_tx_hash</dt>
+                    <dd id="dash-a-tx" class="hash">Discovered via public RPC</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>settled_ledger</dt>
+                    <dd id="dash-a-ledger" class="mono">Pending</dd>
+                  </div>
+                </dl>
+
+                <details id="dash-a-details" class="raw-json-details">
+                  <summary>Inspect raw recovered Order A JSON</summary>
+                  <pre id="dash-a-raw-pre">// Run a live A/B test to inspect Order A payload JSON.</pre>
+                </details>
+              </article>
+
+              <!-- ORDER B: TWIN UNPAID NEGATIVE CONTROL -->
+              <article class="inspector-card">
+                <div class="inspector-card-head">
+                  <div>
+                    <h2 class="inspector-card-title">Order B — Twin Unpaid Negative Control</h2>
+                    <p class="inspector-card-sub">
+                      Identical payer, recipient &amp; 0.01 USDC — must stay strictly locked
+                    </p>
+                  </div>
+                  <span id="dash-b-badge" class="pill-badge is-rose">LOCKED · 409</span>
+                </div>
+
+                <div class="table-scroll">
+                  <table class="xdr-diff-table" aria-label="Cryptographic XDR comparison">
+                    <thead>
+                      <tr>
+                        <th>Field</th>
+                        <th>Order A (Paid)</th>
+                        <th>Order B (Unpaid)</th>
+                        <th>Match</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>USDC SAC</td>
+                        <td id="diff-sac-a" class="mono">CBIEL...QDAMA</td>
+                        <td id="diff-sac-b" class="mono">CBIEL...QDAMA</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Payer</td>
+                        <td id="diff-payer-a" class="mono">Demo buyer</td>
+                        <td id="diff-payer-b" class="mono">Demo buyer</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Recipient</td>
+                        <td id="diff-recip-a" class="mono">Seller payTo</td>
+                        <td id="diff-recip-b" class="mono">Seller payTo</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr>
+                        <td>Amount</td>
+                        <td id="diff-amt-a" class="mono">0.01 USDC</td>
+                        <td id="diff-amt-b" class="mono">0.01 USDC</td>
+                        <td><span class="diff-tag is-same">SAME</span></td>
+                      </tr>
+                      <tr class="is-diff-row">
+                        <td>Soroban Auth Nonce</td>
+                        <td id="diff-nonce-a" class="mono">Unique 64-bit</td>
+                        <td id="diff-nonce-b" class="mono">Distinct 64-bit</td>
+                        <td><span id="diff-nonce-tag" class="diff-tag is-diff">DIFFERS</span></td>
+                      </tr>
+                      <tr class="is-diff-row">
+                        <td>Auth XDR SHA-256</td>
+                        <td id="diff-fp-a" class="mono">Exact XDR hash</td>
+                        <td id="diff-fp-b" class="mono">Distinct XDR hash</td>
+                        <td><span id="diff-fp-tag" class="diff-tag is-diff">DIFFERS</span></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <dl class="kv-list">
+                  <div class="kv-row">
+                    <dt>payment_id</dt>
+                    <dd id="dash-b-pid" class="hash">Awaiting live run</dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>settled_tx_hash</dt>
+                    <dd id="dash-b-tx" class="mono" style="color: var(--rose)">
+                      null (never credited)
+                    </dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>Claim Verdict</dt>
+                    <dd id="dash-b-verdict" class="mono">HTTP 409 Conflict expected</dd>
+                  </div>
+                </dl>
+
+                <details id="dash-b-details" class="raw-json-details">
+                  <summary>Inspect raw HTTP 409 Conflict JSON</summary>
+                  <pre id="dash-b-raw-pre">// Run a live A/B test or click Attack Order B to inspect HTTP 409 JSON.</pre>
+                </details>
+              </article>
+            </div>
+          </section>
+
+          <!-- VIEW 2: LIVE WIRE TRACE -->
+          <section class="workspace-view" data-view-panel="trace" hidden>
+            <div class="dash-toolbar">
+              <div>
+                <span class="eyebrow-tag">REAL-TIME PROTOCOL TELEMETRY</span>
+                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                  Live HTTP &amp; Stellar RPC Wire Trace
+                </h2>
+              </div>
+              <button id="dash-clear-trace-btn" type="button" class="btn-ghost btn-sm">
+                Clear Trace
+              </button>
+            </div>
+
+            <div id="dash-wire-trace" class="wire-trace-log" aria-live="polite">
+              <div class="trace-entry">
+                <span class="trace-time">READY</span>
+                <span class="trace-tag">SYSTEM</span>
+                <span class="trace-msg"
+                  >Start a live A/B test in Live Simulator to record every HTTP 402/202/409
+                  exchange, Stellar RPC scan poll, and Ed25519 recovery claim here.</span
+                >
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW 3: 20x TESTNET EVIDENCE -->
+          <section class="workspace-view" data-view-panel="evidence" hidden>
+            <div class="dash-toolbar">
+              <div>
+                <span class="eyebrow-tag">COMMITTED REGRESSION ARTIFACTS</span>
+                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                  20× Live Stellar Testnet Evidence
+                </h2>
+              </div>
+              <span id="dash-ev-badge" class="pill-badge is-emerald">LOADING...</span>
+            </div>
+
+            <div class="bench-chart-wrap" style="padding: 18px 0">
+              <div id="dash-bench-chart" class="bench-svg-host">
+                <p class="mono" style="color: var(--text-muted); font-size: 0.8rem">
+                  Loading 20-trial chart from /api/evidence/manifest...
+                </p>
+              </div>
+            </div>
+
+            <div id="dash-manifest-summary" class="dash-status-strip">
+              <span>Loading committed manifest summary...</span>
+            </div>
+
+            <div class="table-scroll">
+              <table class="clean-table" aria-label="20 live Stellar Testnet regression trials">
+                <thead>
+                  <tr>
+                    <th>Trial</th>
+                    <th>Status</th>
+                    <th>Recovery</th>
+                    <th>Mid-Flight Restart</th>
+                    <th>Order B (409)</th>
+                    <th>Settled Ledger</th>
+                    <th>Settled Tx Hash</th>
+                  </tr>
+                </thead>
+                <tbody id="dash-trials-tbody">
+                  <tr>
+                    <td colspan="7" class="mono" style="color: var(--text-muted)">
+                      Loading regression_trials...
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- VIEW 4: VERIFY CLI -->
+          <section class="workspace-view" data-view-panel="cli" hidden>
+            <div class="dash-toolbar">
+              <div>
+                <span class="eyebrow-tag">INDEPENDENT VERIFICATION</span>
+                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                  Verify Locally Against Public Stellar RPC
+                </h2>
+              </div>
+            </div>
+
+            <div class="code-block">
+              <div class="code-block-header">
+                <span>1. Re-verify committed Testnet proof independently (no secrets required)</span>
+                <button type="button" class="code-copy-btn" data-copy-target="cli-verify-code">
+                  Copy
+                </button>
+              </div>
+              <pre id="cli-verify-code">cargo run --bin encore_verify -- --manifest evidence/manifest.json</pre>
+            </div>
+
+            <div class="code-block">
+              <div class="code-block-header">
+                <span>2. Run the full clean-clone Encore402 stack locally via Docker Compose</span>
+                <button type="button" class="code-copy-btn" data-copy-target="cli-docker-code">
+                  Copy
+                </button>
+              </div>
+              <pre id="cli-docker-code">git clone https://github.com/sieralabs/encore402.git && cd encore402
+cp .env.example .env
+docker compose up --build</pre>
+            </div>
+
+            <div class="code-block">
+              <div class="code-block-header">
+                <span>Live /api/evidence/manifest snapshot</span>
+                <button type="button" class="code-copy-btn" data-copy-target="cli-manifest-json">
+                  Copy JSON
+                </button>
+              </div>
+              <pre id="cli-manifest-json" style="max-height: 360px">// Loading /api/evidence/manifest...</pre>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="page-footer">
+      <div class="page-footer-inner">
+        <div>Encore402 Operator Workspace · Stellar Testnet x402 Exact</div>
+        <div class="footer-links">
+          <a href="/">Overview</a>
+          <a href="/dashboard">Dashboard</a>
+          <a href="/docs">Docs</a>
+          <a href="/pitch">Pitch</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -86,6 +86,9 @@ pub fn build_router(state: SellerState) -> Router {
     // Keep demo UI & demo-buyer orchestration routes strictly same-origin (no wildcard CORS).
     let same_origin_ui = Router::new()
         .route("/", get(handlers::demo_index))
+        .route("/dashboard", get(handlers::demo_dashboard))
+        .route("/docs", get(handlers::demo_docs))
+        .route("/pitch", get(handlers::demo_pitch))
         .route("/styles.css", get(handlers::demo_styles))
         .route("/app.js", get(handlers::demo_app_js))
         .route("/encore402-icon.svg", get(handlers::demo_icon_svg))

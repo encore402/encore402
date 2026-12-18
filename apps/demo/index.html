@@ -1,492 +1,574 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Encore402 — Recovery-Safe x402 Middleware for Stellar</title>
     <meta
       name="description"
-      content="Encore402: Recovery-first x402 v2 Exact USDC payments on Stellar Testnet when /settle replies drop with zero txHash."
+      content="When an AI agent pays for an API on Stellar and the facilitator reply drops in flight, Encore402 recovers the exact original response via public Stellar RPC — zero txHash needed, zero double charges."
     />
-    <title>Encore402 — Paid. Response Lost. Recover It, Never Pay Twice.</title>
     <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body>
-    <div class="bg-ambient" aria-hidden="true"></div>
+  <body data-page="landing">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a href="/" class="brand">
+          <img src="/encore402-icon.svg" alt="Encore402" width="24" height="24" />
+          <span class="brand-name">Encore402</span>
+        </a>
 
-    <div class="page-shell">
-      <header class="topbar">
-        <div class="brand">
-          <img
-            src="/encore402-icon.svg"
-            alt="Encore402 Logo"
-            class="brand-icon"
-            width="36"
-            height="36"
-          />
-          <div class="brand-text">
-            <span class="brand-name">Encore402</span>
-            <span class="brand-sub">Recovery-First x402 Engine</span>
+        <nav class="nav-pill-group" aria-label="Primary">
+          <a href="/" class="nav-link is-active" aria-current="page">Overview</a>
+          <a href="/dashboard" class="nav-link">Dashboard</a>
+          <a href="/docs" class="nav-link">Docs</a>
+          <a href="/pitch" class="nav-link">Pitch</a>
+        </nav>
+
+        <div class="topbar-right">
+          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet buyer status">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="nav-status-text" class="mono">Testnet · Checking...</span>
           </div>
+          <a href="/dashboard" class="nav-cta">Dashboard</a>
         </div>
+      </div>
+    </header>
 
-        <div class="topbar-pills" aria-label="Network and wallet status">
-          <span class="pill pill-network">
-            <span class="pill-symbol" aria-hidden="true">◆</span>
-            <span>STELLAR TESTNET · x402 v2 EXACT</span>
-          </span>
-          <span
-            id="wallet-status-pill"
-            class="pill pill-wallet state-loading"
-            role="status"
-            aria-live="polite"
-          >
-            <span class="pill-symbol" id="wallet-status-symbol" aria-hidden="true">◌</span>
-            <span id="wallet-status-text">[LOADING] Checking demo wallet...</span>
-          </span>
-        </div>
-      </header>
-
-      <main class="main-content">
-        <!-- LIVE DEMO ZONE -->
-        <section class="hero-card" aria-labelledby="hero-title">
-          <div class="section-eyebrow-row">
-            <span class="zone-badge zone-live">
-              <span aria-hidden="true">●</span>
-              <span>LIVE TESTNET RUN</span>
-            </span>
-            <span id="live-elapsed-pill" class="elapsed-pill" hidden>
-              <span aria-hidden="true">⏱</span>
-              <span id="live-elapsed-text">0.0 s</span>
-            </span>
+    <main class="landing-main">
+      <!-- HERO -->
+      <section class="hero">
+        <div class="hero-inner">
+          <div class="hero-pill">
+            <span class="hero-pill-dot" aria-hidden="true"></span>
+            <span>STELLAR PROTOCOL 30 · x402 EXACT · 20/20 LIVE TESTNET VERIFIED</span>
           </div>
 
-          <h1 id="hero-title" class="hero-title">
-            Paid. Response lost. Recover it — never pay twice.
+          <h1>
+            Paid. Connection dropped.
+            <span class="hero-accent">Recover the response — never pay twice.</span>
           </h1>
-          <p class="hero-subtitle">
-            When a facilitator <code>/settle</code> reply drops in flight and zero
-            <code>txHash</code> reaches the server, Encore402 recovers the exact AES-256-GCM
-            encrypted response via public Stellar RPC (<code>SorobanAuthorizationEntry</code> XDR
-            fingerprint + nonce) with zero double charges.
+
+          <p class="hero-lead">
+            When an AI agent pays for an API on Stellar and the facilitator reply drops in flight,
+            Encore402 recovers the exact original response via public Stellar RPC — zero txHash
+            needed, zero double charges.
           </p>
 
-          <div class="cta-block">
-            <button id="primary-run-btn" type="button" class="btn-primary">
-              <span id="primary-btn-icon" class="btn-icon" aria-hidden="true">⚡</span>
-              <span id="primary-btn-label"
-                >Buy Fee Report &amp; Drop /settle Reply (0.01 USDC)</span
-              >
+          <div class="hero-actions">
+            <button id="hero-run-btn" type="button" class="btn-white">
+              Simulate Dropped Payment →
             </button>
+            <a href="/dashboard" class="btn-ghost">Open Operator Dashboard</a>
+          </div>
 
-            <div class="controls-row" role="group" aria-label="Demo test controls">
-              <div class="control-group">
-                <span class="control-label" id="endpoint-label">API Endpoint</span>
-                <div class="segmented" role="radiogroup" aria-labelledby="endpoint-label">
-                  <button
-                    type="button"
-                    class="seg-btn is-active"
-                    data-endpoint="/api/fee-stats"
-                    role="radio"
-                    aria-checked="true"
-                  >
-                    <code>/api/fee-stats</code>
-                    <span class="seg-hint">Soroban Fee Stats</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="seg-btn"
-                    data-endpoint="/api/ledger-head"
-                    role="radio"
-                    aria-checked="false"
-                  >
-                    <code>/api/ledger-head</code>
-                    <span class="seg-hint">2nd API: Ledger Head</span>
-                  </button>
-                </div>
+          <div class="hero-proof-strip" aria-label="Verified highlights">
+            <span>4.3% x402 non-delivery rate solved</span>
+            <span class="hero-proof-sep" aria-hidden="true">·</span>
+            <span>Zero private facilitator APIs</span>
+            <span class="hero-proof-sep" aria-hidden="true">·</span>
+            <span id="hero-median-stat">20/20 live Testnet recoveries (3.7s median)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- THE MAGIC STAGE: SINGLE UNIFIED macOS-FRAMED INTERACTIVE WINDOW -->
+      <section id="stage" class="stage-section" aria-label="Live dropped-reply recovery simulator">
+        <div class="window-frame">
+          <div class="window-chrome">
+            <div class="window-chrome-left">
+              <div class="window-dots" aria-hidden="true">
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
+              <div class="window-address" title="Paid x402 endpoint on Stellar Testnet">
+                <span class="window-method">GET</span>
+                <span id="stage-url-text"
+                  >https://encore402.sieralabs.com/api/fee-stats · 0.01 USDC</span
+                >
+              </div>
+            </div>
+
+            <div class="window-chrome-right">
+              <div class="segmented-control" role="radiogroup" aria-label="Paid endpoint">
+                <button
+                  type="button"
+                  class="segmented-btn is-active"
+                  data-stage-endpoint="/api/fee-stats"
+                  role="radio"
+                  aria-checked="true"
+                >
+                  Fee Stats
+                </button>
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  data-stage-endpoint="/api/ledger-head"
+                  role="radio"
+                  aria-checked="false"
+                >
+                  Ledger Head
+                </button>
               </div>
 
-              <div class="control-group">
-                <span class="control-label" id="mode-label">Fault Mode</span>
-                <div class="segmented" role="radiogroup" aria-labelledby="mode-label">
-                  <button
-                    type="button"
-                    class="seg-btn is-active"
-                    data-mode="drop_reply"
-                    role="radio"
-                    aria-checked="true"
-                  >
-                    <span>Drop /settle Reply (Demo)</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="seg-btn"
-                    data-mode="normal"
-                    role="radio"
-                    aria-checked="false"
-                  >
-                    <span>Normal (Direct 200 OK)</span>
-                  </button>
-                </div>
-              </div>
+              <button id="stage-run-btn" type="button" class="btn-white btn-sm">
+                ⚡ Drop /settle &amp; Recover
+              </button>
             </div>
           </div>
 
-          <div
-            id="run-banner"
-            class="run-banner state-idle"
-            role="status"
-            aria-live="polite"
-            hidden
-          >
-            <span id="run-banner-badge" class="status-badge state-idle">[READY]</span>
-            <p id="run-banner-message" class="run-banner-message"></p>
-          </div>
-        </section>
-
-        <!-- 5-STEP LIVE PIPELINE STRIP -->
-        <section class="pipeline-section" aria-label="Encore402 5-step recovery flow">
-          <ol class="pipeline-strip" id="pipeline-strip">
-            <li class="pipe-step" data-step="1" data-state="pending">
-              <div class="pipe-top">
-                <span class="pipe-num">1</span>
-                <span class="pipe-state-label" data-step-state>○ Waiting</span>
+          <!-- HORIZONTAL 5-STEP LIVE WIRE BAR -->
+          <ol class="wire-bar" aria-label="Live recovery steps">
+            <li class="wire-step" data-wire-step="1" data-state="idle">
+              <span class="wire-num">1</span>
+              <div class="wire-text">
+                <span class="wire-title">402 Offer</span>
+                <span class="wire-sub" data-wire-sub>0.01 USDC Exact</span>
               </div>
-              <div class="pipe-title">402 Offer</div>
-              <div class="pipe-desc">x402 v2 Exact negotiation (0.01 USDC)</div>
             </li>
-            <li class="pipe-step" data-step="2" data-state="pending">
-              <div class="pipe-top">
-                <span class="pipe-num">2</span>
-                <span class="pipe-state-label" data-step-state>○ Waiting</span>
+            <li class="wire-step" data-wire-step="2" data-state="idle">
+              <span class="wire-num">2</span>
+              <div class="wire-text">
+                <span class="wire-title">AES-256 Vault</span>
+                <span class="wire-sub" data-wire-sub>Compute once &amp; lock</span>
               </div>
-              <div class="pipe-title">Encrypt &amp; Lock</div>
-              <div class="pipe-desc">Compute once, lock AES-256-GCM + SHA-256</div>
             </li>
-            <li class="pipe-step" data-step="3" data-state="pending">
-              <div class="pipe-top">
-                <span class="pipe-num">3</span>
-                <span class="pipe-state-label" data-step-state>○ Waiting</span>
+            <li class="wire-step" data-wire-step="3" data-state="idle">
+              <span class="wire-num">3</span>
+              <div class="wire-text">
+                <span class="wire-title">⚡ Reply Dropped</span>
+                <span class="wire-sub" data-wire-sub>0 txHash returned</span>
               </div>
-              <div class="pipe-title">Reply Dropped (202)</div>
-              <div class="pipe-desc">Zero txHash — digest only, do not pay again</div>
             </li>
-            <li class="pipe-step" data-step="4" data-state="pending">
-              <div class="pipe-top">
-                <span class="pipe-num">4</span>
-                <span class="pipe-state-label" data-step-state>○ Waiting</span>
+            <li class="wire-step" data-wire-step="4" data-state="idle">
+              <span class="wire-num">4</span>
+              <div class="wire-text">
+                <span class="wire-title">Stellar RPC Scan</span>
+                <span class="wire-sub" data-wire-sub>Unwrap FeeBump XDR</span>
               </div>
-              <div class="pipe-title">RPC Scan (No Hash)</div>
-              <div class="pipe-desc">Match exact Soroban auth XDR &amp; nonce on-chain</div>
             </li>
-            <li class="pipe-step" data-step="5" data-state="pending">
-              <div class="pipe-top">
-                <span class="pipe-num">5</span>
-                <span class="pipe-state-label" data-step-state>○ Waiting</span>
+            <li class="wire-step" data-wire-step="5" data-state="idle">
+              <span class="wire-num">5</span>
+              <div class="wire-text">
+                <span class="wire-title">Delivered ($0.01)</span>
+                <span class="wire-sub" data-wire-sub>Ed25519 claim</span>
               </div>
-              <div class="pipe-title">A Recovered · B Locked</div>
-              <div class="pipe-desc">Ed25519 claim for A · 409 Conflict for B</div>
             </li>
           </ol>
-        </section>
 
-        <!-- LIVE A/B COMPARISON CARDS -->
-        <section class="ab-grid" aria-label="Live comparison of Order A and Negative Control B">
-          <!-- ORDER A CARD -->
-          <article class="order-card card-a" id="order-a-card" aria-labelledby="order-a-heading">
-            <header class="card-header">
-              <div class="card-title-group">
-                <span class="card-kicker">ORDER A · RECOVERY PROOF</span>
-                <h2 id="order-a-heading" class="card-title">
-                  Order A — Paid · <code>/settle</code> Reply Dropped
-                </h2>
+          <!-- SINGLE IN-PLACE STAGE CANVAS -->
+          <div class="stage-canvas">
+            <!-- STATE A: IDLE / READY -->
+            <div id="stage-state-ready" class="stage-ready">
+              <div class="stage-ready-head">
+                <div>
+                  <span class="eyebrow-tag">LIVE PAID RESOURCE PREVIEW · STELLAR TESTNET</span>
+                  <h2 id="ready-product-title" class="stage-product-title">
+                    Live Stellar Soroban Fee Market · 0.01 USDC
+                  </h2>
+                </div>
+                <span class="pill-badge">HTTP 402 · Ready for live run</span>
               </div>
-              <span id="order-a-badge" class="status-badge state-idle">○ [READY]</span>
-            </header>
 
-            <div class="digest-callout" id="order-a-digest-callout">
-              <span id="order-a-digest-badge" class="verify-pill state-idle"
-                >○ NOT RECOVERED YET</span
-              >
-              <span id="order-a-digest-note" class="digest-note"
-                >Start a live run to verify identical SHA-256 bytes before &amp; after
-                recovery.</span
-              >
+              <div class="preview-gauges" aria-hidden="true">
+                <div class="preview-gauge">
+                  <span id="preview-label-1" class="gauge-label">Inclusion Fee p50</span>
+                  <span id="preview-val-1" class="gauge-value"
+                    >100<span class="gauge-unit">stroops</span></span
+                  >
+                  <div class="gauge-bar-track">
+                    <div class="gauge-bar-fill" style="width: 24%"></div>
+                  </div>
+                </div>
+                <div class="preview-gauge">
+                  <span id="preview-label-2" class="gauge-label">Inclusion Fee p95</span>
+                  <span id="preview-val-2" class="gauge-value"
+                    >1,000<span class="gauge-unit">stroops</span></span
+                  >
+                  <div class="gauge-bar-track">
+                    <div class="gauge-bar-fill" style="width: 58%"></div>
+                  </div>
+                </div>
+                <div class="preview-gauge">
+                  <span id="preview-label-3" class="gauge-label">Max Inclusion Fee</span>
+                  <span id="preview-val-3" class="gauge-value"
+                    >5,000<span class="gauge-unit">stroops</span></span
+                  >
+                  <div class="gauge-bar-track">
+                    <div class="gauge-bar-fill" style="width: 88%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="stage-ready-callout">
+                <span>
+                  Real Stellar Testnet settlement · Real dropped <code>/settle</code> reply · Real
+                  twin unpaid order (Order B) locked at HTTP 409
+                </span>
+                <a href="/dashboard" class="inline-link-btn">Full XDR Inspector →</a>
+              </div>
             </div>
 
-            <dl class="kv-grid">
-              <div class="kv-item kv-wide">
-                <dt>Payment ID</dt>
-                <dd id="a-payment-id" class="mono">—</dd>
+            <!-- STATE B: DROPPED & SCANNING -->
+            <div id="stage-state-scanning" class="stage-scanning" hidden>
+              <div class="vault-ring" aria-hidden="true">🔒</div>
+              <span class="pill-badge is-amber">🔒 AES-256-GCM VAULT LOCKED</span>
+              <h3>Settlement status unknown — do not pay again</h3>
+              <p id="stage-scan-status" class="stage-scan-status">
+                Facilitator reply dropped. Pure RPC worker scanning Stellar Testnet
+                <code>getEvents</code> &amp; unwrapping <code>FeeBumpTransaction</code>...
+              </p>
+              <div class="stage-scan-meta">
+                <span>Elapsed: <strong id="stage-timer" class="stage-timer">0.0s</strong></span>
+                <span aria-hidden="true">·</span>
+                <span id="stage-locked-sha">Locked SHA-256: awaiting 202 receipt...</span>
               </div>
-              <div class="kv-item">
-                <dt>Amount</dt>
-                <dd id="a-amount" class="mono">0.01 USDC (100,000 stroops)</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Auth Nonce (Order A)</dt>
-                <dd id="a-nonce" class="mono highlight-cyan">—</dd>
-              </div>
-              <div class="kv-item kv-wide">
-                <dt>SHA-256 Digest Before (202)</dt>
-                <dd id="a-digest-before" class="mono hash">—</dd>
-              </div>
-              <div class="kv-item kv-wide">
-                <dt>SHA-256 Digest After (Recovered)</dt>
-                <dd id="a-digest-after" class="mono hash">—</dd>
-              </div>
-              <div class="kv-item">
-                <dt>compute_count / recovery_count</dt>
-                <dd id="a-counts" class="mono">compute: — · recovery: —</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Recovery Time</dt>
-                <dd id="a-elapsed" class="mono">—</dd>
-              </div>
-              <div class="kv-item kv-wide">
-                <dt>settled_tx_hash</dt>
-                <dd id="a-tx-hash" class="mono hash">—</dd>
-              </div>
-              <div class="kv-item">
-                <dt>settled_ledger</dt>
-                <dd id="a-ledger" class="mono">—</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Initial / Latest HTTP Status</dt>
-                <dd id="a-http-status" class="mono">—</dd>
-              </div>
-            </dl>
+            </div>
 
-            <div id="a-explorer-links" class="explorer-row" hidden>
+            <!-- STATE C: RECOVERED -->
+            <div id="stage-state-recovered" class="stage-recovered" hidden>
+              <div class="stage-recovered-head">
+                <div>
+                  <span class="eyebrow-tag">VAULT UNLOCKED · BYTE-IDENTICAL ORIGINAL RESPONSE</span>
+                  <h2 id="recovered-product-title" class="stage-product-title">
+                    Live Stellar Soroban Fee Market
+                  </h2>
+                </div>
+                <span class="pill-badge is-emerald">✓ PAID · RECOVERED ONCE</span>
+              </div>
+
+              <div class="recovered-metrics">
+                <div class="recovered-metric">
+                  <span id="rec-metric-label-1" class="gauge-label">Inclusion Fee p50</span>
+                  <span id="rec-metric-val-1" class="gauge-value">—</span>
+                  <div class="gauge-bar-track">
+                    <div id="rec-bar-1" class="gauge-bar-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="recovered-metric">
+                  <span id="rec-metric-label-2" class="gauge-label">Inclusion Fee p95</span>
+                  <span id="rec-metric-val-2" class="gauge-value">—</span>
+                  <div class="gauge-bar-track">
+                    <div id="rec-bar-2" class="gauge-bar-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+                <div class="recovered-metric">
+                  <span id="rec-metric-label-3" class="gauge-label">Max Inclusion Fee</span>
+                  <span id="rec-metric-val-3" class="gauge-value">—</span>
+                  <div class="gauge-bar-track">
+                    <div id="rec-bar-3" class="gauge-bar-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="recovered-submeta" class="recovered-submeta"></div>
+
+              <!-- SINGLE HORIZONTAL VERDICT BAR -->
+              <div class="verdict-bar">
+                <div class="verdict-items">
+                  <span class="verdict-ok">✓ Paid once ($0.01)</span>
+                  <span class="verdict-sep" aria-hidden="true">·</span>
+                  <span id="verdict-sha-text" class="verdict-ok">✓ Byte-identical SHA-256</span>
+                  <span class="verdict-sep" aria-hidden="true">·</span>
+                  <span id="verdict-time-text" class="verdict-ok">✓ Recovered in 0.0s</span>
+                  <span class="verdict-sep" aria-hidden="true">·</span>
+                  <span id="verdict-b-text" class="verdict-lock"
+                    >🔒 Twin unpaid order blocked (HTTP 409)</span
+                  >
+                </div>
+              </div>
+
+              <div class="stage-actions-row">
+                <div class="stage-links-group">
+                  <a
+                    id="stage-link-expert"
+                    href="https://stellar.expert/explorer/testnet"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-link-btn"
+                    hidden
+                  >
+                    Stellar Expert ↗
+                  </a>
+                  <a
+                    id="stage-link-lab"
+                    href="https://lab.stellar.org"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-link-btn"
+                    hidden
+                  >
+                    Stellar Lab ↗
+                  </a>
+                  <button id="stage-reclaim-btn" type="button" class="inline-link-btn">
+                    ↻ Re-Claim (0 New Tx)
+                  </button>
+                </div>
+
+                <a href="/dashboard" class="inline-link-btn"
+                  >Inspect full XDR diff in Dashboard →</a
+                >
+              </div>
+
+              <div id="stage-reclaim-feedback" class="stage-feedback" hidden></div>
+            </div>
+
+            <!-- ERROR STATE -->
+            <div id="stage-state-error" class="stage-error-box" hidden>
+              <span class="pill-badge is-rose">✕ RUN INTERRUPTED</span>
+              <h3 id="stage-error-title">Live Testnet run could not complete</h3>
+              <p id="stage-error-msg">
+                Check that the isolated demo buyer and Stellar Testnet RPC are reachable, then try
+                again.
+              </p>
+              <button id="stage-retry-btn" type="button" class="btn-white btn-sm">
+                Try Again
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- EDITORIAL BAND 01: THE PROBLEM & STELLAR MOAT -->
+      <section class="editorial-section" aria-labelledby="sec-problem-title">
+        <div class="container">
+          <div class="editorial-header">
+            <span class="eyebrow-tag">01 / THE PROBLEM &amp; STELLAR MOAT</span>
+            <h2 id="sec-problem-title">
+              Why x402 breaks in production — and why a payments table cannot fix it.
+            </h2>
+            <p>
+              HTTP transport drops between a seller and an x402 facilitator leave on-chain USDC
+              transfers finalized with no txHash returned to the seller. Naive retries pay twice,
+              and naive ledger scans unlock unpaid twin orders with identical payer, recipient, and
+              amount.
+            </p>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-cell">
+              <div class="stat-value">1,080 / 25,011</div>
+              <p class="stat-desc">
+                Non-delivery calls documented in <code>x402#4367</code> — a 4.3% paid-but-dropped
+                failure rate on live x402 endpoints.
+              </p>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-value">5 of 10</div>
+              <p class="stat-desc">
+                x402 sellers double-charged AI agents when retrying after an uncertain settlement
+                timeout.
+              </p>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-value">0 txHash</div>
+              <p class="stat-desc">
+                Required by Encore402's pure public-RPC reconciler. Matches exact Soroban
+                <code>AuthorizationEntry</code> XDR and nonce.
+              </p>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Capability</th>
+                  <th>Plain SQL Table</th>
+                  <th>Private Facilitator (Scopuly)</th>
+                  <th>Rail402 / verify402</th>
+                  <th class="col-highlight">Encore402</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="col-highlight">Recovers when /settle reply drops (0 txHash)</td>
+                  <td class="cell-no">✕</td>
+                  <td>✓ (private API)</td>
+                  <td class="cell-no">✕</td>
+                  <td class="cell-yes">✓ Public Stellar RPC</td>
+                </tr>
+                <tr>
+                  <td class="col-highlight">Unwraps FeeBumpTransaction envelopes</td>
+                  <td class="cell-no">✕</td>
+                  <td>✓ (internal)</td>
+                  <td class="cell-muted">—</td>
+                  <td class="cell-yes">✓ Exact XDR parser</td>
+                </tr>
+                <tr>
+                  <td class="col-highlight">Blocks twin unpaid orders (same amount &amp; payer)</td>
+                  <td class="cell-no">✕ False unlock</td>
+                  <td>✓</td>
+                  <td class="cell-muted">—</td>
+                  <td class="cell-yes">✓ Soroban Auth Nonce + SHA-256</td>
+                </tr>
+                <tr>
+                  <td class="col-highlight">Survives seller &amp; worker crash/restart</td>
+                  <td class="cell-muted">—</td>
+                  <td class="cell-muted">—</td>
+                  <td class="cell-no">✕</td>
+                  <td class="cell-yes">✓ Postgres 16 + AES-256-GCM</td>
+                </tr>
+                <tr>
+                  <td class="col-highlight">Drop-in open-source middleware for any seller</td>
+                  <td class="cell-muted">—</td>
+                  <td class="cell-no">✕ Closed</td>
+                  <td>Partial</td>
+                  <td class="cell-yes">✓ MIT · Rust Workspace</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- EDITORIAL BAND 02: 20/20 LIVE STELLAR TESTNET BENCHMARK -->
+      <section class="editorial-section" aria-labelledby="sec-bench-title">
+        <div class="container">
+          <div class="editorial-header">
+            <span class="eyebrow-tag">02 / EMPIRICAL VERIFICATION</span>
+            <h2 id="sec-bench-title">
+              20 consecutive dropped replies on live Stellar Testnet. 20 recovered.
+            </h2>
+            <p id="landing-bench-subtitle">
+              Median recovery 3.67s (&lt;30s SLA) · 5/5 twin unpaid orders strictly locked (409) ·
+              Trial #10 survived a mid-flight seller &amp; worker restart.
+            </p>
+          </div>
+
+          <div class="bench-chart-wrap">
+            <div class="bench-chart-legend">
+              <span>RECOVERY LATENCY ACROSS 20 LIVE STELLAR TESTNET TRIALS (MS)</span>
+              <div class="legend-items">
+                <span
+                  ><span class="legend-dot" style="background: #34d399"></span>Recovered
+                  (normal)</span
+                >
+                <span
+                  ><span class="legend-dot" style="background: #fbbf24"></span>Trial #10 · Restart
+                  Survived</span
+                >
+                <span
+                  ><span class="legend-dot" style="background: rgba(255, 255, 255, 0.35)"></span>30s
+                  SLA Reference</span
+                >
+              </div>
+            </div>
+
+            <div id="landing-bench-chart" class="bench-svg-host" role="img" aria-label="20-trial Stellar Testnet recovery latency bar chart">
+              <p class="mono" style="color: var(--text-muted); font-size: 0.8rem">
+                Loading verified Testnet regression trials from /api/evidence/manifest...
+              </p>
+            </div>
+          </div>
+
+          <div class="bench-footer">
+            <div>
+              Committed manifest proof:
+              <span id="landing-manifest-tx" class="mono">tx 4c585674...9a00366f</span>
+              · Ledger <span id="landing-manifest-ledger" class="mono">6303643</span> ·
               <a
-                id="a-link-expert"
-                class="explorer-link"
-                href="#"
+                id="landing-manifest-expert"
+                href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
                 target="_blank"
                 rel="noopener noreferrer"
+                >Stellar Expert ↗</a
               >
-                <span>Stellar Expert Testnet</span>
-                <span aria-hidden="true">↗</span>
-              </a>
-              <a
-                id="a-link-lab"
-                class="explorer-link"
-                href="#"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span>Stellar Lab</span>
-                <span aria-hidden="true">↗</span>
-              </a>
             </div>
-
-            <div class="card-actions">
-              <button id="btn-reclaim-a" type="button" class="btn-secondary" disabled>
-                <span aria-hidden="true">↻</span>
-                <span>Re-Claim Order A (0 New Transfers)</span>
-              </button>
-              <button id="btn-copy-proof" type="button" class="btn-ghost" disabled>
-                <span aria-hidden="true">⧉</span>
-                <span id="btn-copy-label">Copy Proof (JSON)</span>
-              </button>
+            <div>
+              Verify independently: <code>cargo run --bin encore_verify</code>
             </div>
+          </div>
+        </div>
+      </section>
 
-            <div
-              id="a-reclaim-feedback"
-              class="inline-feedback"
-              role="status"
-              aria-live="polite"
-              hidden
-            ></div>
+      <!-- EDITORIAL BAND 03: BUSINESS MODEL & HONEST FAQ -->
+      <section class="editorial-section" aria-labelledby="sec-biz-title">
+        <div class="container">
+          <div class="editorial-header">
+            <span class="eyebrow-tag">03 / BUSINESS &amp; DISTRIBUTION</span>
+            <h2 id="sec-biz-title">
+              Open-source middleware for adoption. Team reliability cloud for production.
+            </h2>
+            <p>
+              Core receipt escrow and public-RPC recovery stay MIT-licensed forever so any Stellar
+              x402 seller can ship crash-safe paid APIs in minutes.
+            </p>
+          </div>
 
-            <details class="payload-details" id="a-payload-details">
-              <summary>View Original Recovered JSON Payload</summary>
-              <pre id="a-payload-pre" class="code-box">// No payload recovered yet.</pre>
-            </details>
-          </article>
-
-          <!-- ORDER B NEGATIVE CONTROL CARD -->
-          <article class="order-card card-b" id="order-b-card" aria-labelledby="order-b-heading">
-            <header class="card-header">
-              <div class="card-title-group">
-                <span class="card-kicker">NEGATIVE CONTROL B · ANTI FALSE-CREDIT</span>
-                <h2 id="order-b-heading" class="card-title">
-                  Negative Control B — Same Payer, Recipient &amp; Amount · Distinct Nonce (Unpaid)
-                </h2>
+          <div class="tier-list">
+            <div class="tier-row">
+              <div>
+                <h3 class="tier-name">Open-Source Middleware</h3>
+                <div class="tier-price">$0 · MIT License</div>
               </div>
-              <span id="order-b-badge" class="status-badge state-idle">○ [READY]</span>
-            </header>
-
-            <div class="control-callout" id="order-b-callout">
-              <span class="callout-icon" aria-hidden="true">🔒</span>
-              <p id="order-b-reason" class="callout-text">
-                Order B uses the exact same payer, recipient, and 0.01 USDC amount as Order A, but
-                was never settled and has a distinct nonce +
-                <code>SorobanAuthorizationEntry</code> fingerprint — payload B must remain strictly
-                locked (HTTP 409).
+              <p class="tier-desc">
+                Full Rust workspace, AES-256-GCM receipt escrow, public Stellar RPC reconciler with
+                <code>FeeBumpTransaction</code> unwrapping, <code>encore_verify</code> CI auditor,
+                and Docker Compose clean-clone stack.
               </p>
             </div>
 
-            <dl class="kv-grid">
-              <div class="kv-item kv-wide">
-                <dt>Payment ID</dt>
-                <dd id="b-payment-id" class="mono">—</dd>
+            <div class="tier-row">
+              <div>
+                <h3 class="tier-name">Team Reliability Cloud</h3>
+                <div class="tier-price">$29–$99 / team / mo</div>
               </div>
-              <div class="kv-item">
-                <dt>Amount (Identical to A)</dt>
-                <dd id="b-amount" class="mono">0.01 USDC (100,000 stroops)</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Auth Nonce (Order B)</dt>
-                <dd class="nonce-diff-wrap">
-                  <span id="b-nonce" class="mono highlight-amber">—</span>
-                  <span id="b-nonce-diff-tag" class="diff-tag" hidden>DIFFERS FROM A</span>
-                </dd>
-              </div>
-              <div class="kv-item kv-wide">
-                <dt>Auth Entry Fingerprint (XDR)</dt>
-                <dd id="b-fingerprint" class="mono hash">—</dd>
-              </div>
-              <div class="kv-item kv-wide">
-                <dt>settled_tx_hash</dt>
-                <dd id="b-tx-hash" class="mono hash">null (never forged)</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Receipt Status</dt>
-                <dd id="b-receipt-status" class="mono">—</dd>
-              </div>
-              <div class="kv-item">
-                <dt>Order B Claim Test</dt>
-                <dd id="b-claim-status" class="mono">—</dd>
-              </div>
-            </dl>
-
-            <div class="card-actions">
-              <button id="btn-test-b" type="button" class="btn-danger-outline" disabled>
-                <span aria-hidden="true">🛡</span>
-                <span>Test Order B Claim (Must Stay Locked 409)</span>
-              </button>
+              <p class="tier-desc">
+                Scheduled drop-recovery regression suites across every release, non-delivery
+                alerting, sanitized failure corpus, and multi-endpoint audit history for x402 API
+                platforms &amp; facilitator teams.
+              </p>
             </div>
+          </div>
 
-            <details class="payload-details" id="b-response-details">
-              <summary>View Raw HTTP 409 Conflict Response</summary>
-              <pre id="b-response-pre" class="code-box">// No Order B claim test run yet.</pre>
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary>Who needs Encore402 today?</summary>
+              <p>
+                AI agent builders losing USDC on HTTP timeouts and paid API developers facing
+                double-charge complaints or wasted GPU and upstream compute when agents blindly
+                retry uncertain x402 calls.
+              </p>
             </details>
-          </article>
-        </section>
 
-        <!-- HISTORICAL VERIFIED PROOF PANEL -->
-        <section class="evidence-card" aria-labelledby="evidence-heading">
-          <header class="evidence-header">
-            <div class="evidence-title-block">
-              <span class="zone-badge zone-historical">
-                <span aria-hidden="true">◈</span>
-                <span>VERIFIED HISTORICAL PROOF (PRE-RECORDED)</span>
-              </span>
-              <h2 id="evidence-heading" class="evidence-title">
-                Verified Stellar Testnet On-Chain Manifest
-              </h2>
-            </div>
-            <span id="evidence-status-badge" class="status-badge state-loading">◌ [LOADING]</span>
-          </header>
+            <details class="faq-item">
+              <summary>Why not just issue a refund or recompute the response?</summary>
+              <p>
+                On-chain USDC transfers are irreversible once settled on Stellar; live fee market
+                snapshots, oracle quotes, or LLM inference outputs change on recomputation and
+                double seller compute costs. Encrypting the exact computed bytes before calling
+                <code>/settle</code> guarantees byte-identical delivery.
+              </p>
+            </details>
 
-          <p class="evidence-note">
-            Loaded from <code>evidence/manifest.json</code> (pre-recorded on-chain proof that
-            judges can independently audit via <code>encore_verify</code>, clearly separated from
-            the <strong>Live Testnet Run</strong> above).
-          </p>
-
-          <div id="evidence-body" class="evidence-body" hidden>
-            <div class="evidence-metrics">
-              <div class="metric-tile">
-                <span class="metric-label">Network &amp; Amount</span>
-                <span id="ev-network-amount" class="metric-value mono">—</span>
-              </div>
-              <div class="metric-tile">
-                <span class="metric-label">Settled Ledger</span>
-                <span id="ev-ledger" class="metric-value mono">—</span>
-              </div>
-              <div class="metric-tile">
-                <span class="metric-label">RPC Recovery Latency</span>
-                <span id="ev-elapsed" class="metric-value mono">—</span>
-              </div>
-              <div class="metric-tile">
-                <span class="metric-label">Candidates / Events Scanned</span>
-                <span id="ev-scan-stats" class="metric-value mono">—</span>
-              </div>
-            </div>
-
-            <div class="evidence-tx-row">
-              <div class="evidence-tx-info">
-                <span class="metric-label">Order A On-Chain Transaction (txHash)</span>
-                <span id="ev-tx-hash" class="mono hash">—</span>
-              </div>
-              <div class="explorer-row">
-                <a
-                  id="ev-link-expert"
-                  class="explorer-link"
-                  href="#"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>Stellar Expert Testnet</span>
-                  <span aria-hidden="true">↗</span>
-                </a>
-                <a
-                  id="ev-link-lab"
-                  class="explorer-link"
-                  href="#"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span>Stellar Lab</span>
-                  <span aria-hidden="true">↗</span>
-                </a>
-              </div>
-            </div>
-
-            <div class="evidence-ab-summary">
-              <div class="ev-box ev-box-ok">
-                <div class="ev-box-head">
-                  <span class="status-badge state-paid">✓ [CONFIRMED · PAID]</span>
-                  <strong>Order A Matched Exactly</strong>
-                </div>
-                <p id="ev-order-a-summary" class="ev-box-text"></p>
-                <div class="ev-mini-meta mono" id="ev-order-a-meta"></div>
-              </div>
-
-              <div class="ev-box ev-box-locked">
-                <div class="ev-box-head">
-                  <span class="status-badge state-locked">🔒 [LOCKED · 409]</span>
-                  <strong>Negative Control B Rejected</strong>
-                </div>
-                <p id="ev-order-b-summary" class="ev-box-text"></p>
-                <div class="ev-mini-meta mono" id="ev-order-b-meta"></div>
-              </div>
-            </div>
-
-            <div id="ev-regression-panel" class="regression-strip" hidden>
-              <div class="regression-head">
-                <span class="zone-badge zone-live">✓ 20× LIVE REGRESSION VERIFIED</span>
-                <span id="ev-regression-caption" class="regression-caption"></span>
-              </div>
-              <div id="ev-regression-grid" class="evidence-metrics"></div>
-            </div>
+            <details class="faq-item">
+              <summary>What are the honest scope limits?</summary>
+              <p>
+                Read-only <code>GET</code> endpoints only; Stellar Testnet today (no mainnet yet),
+                no automatic refunds, and no streaming responses. Encrypted payloads expire after 10
+                minutes, returning <code>410 Gone</code> while preserving permanent settlement
+                proof metadata.
+              </p>
+            </details>
           </div>
+        </div>
+      </section>
+    </main>
 
-          <div id="evidence-empty" class="evidence-empty" hidden>
-            <p id="evidence-empty-text">
-              <code>evidence/manifest.json</code> is not present on this server.
-            </p>
-          </div>
-        </section>
-      </main>
-
-      <footer class="footer">
-        <span>Encore402 · x402 v2 Exact · Stellar Testnet USDC SAC</span>
-        <span>Zero double-charge · AES-256-GCM AEAD Encryption · Ed25519 Ownership Proof</span>
-      </footer>
-    </div>
+    <footer class="page-footer">
+      <div class="page-footer-inner">
+        <div>Encore402 · Open-Source x402 Recovery Middleware for Stellar Protocol 30</div>
+        <div class="footer-links">
+          <a href="/">Overview</a>
+          <a href="/dashboard">Dashboard</a>
+          <a href="/docs">Docs</a>
+          <a href="/pitch">Pitch</a>
+        </div>
+      </div>
+    </footer>
 
     <script src="/app.js" defer></script>
   </body>

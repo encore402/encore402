@@ -43,6 +43,9 @@ const DEMO_RUN_TIMEOUT: Duration = Duration::from_secs(90);
 const DEMO_RECOVER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const DEMO_INDEX_HTML: &str = include_str!("../../../apps/demo/index.html");
+const DEMO_DASHBOARD_HTML: &str = include_str!("../../../apps/demo/dashboard.html");
+const DEMO_DOCS_HTML: &str = include_str!("../../../apps/demo/docs.html");
+const DEMO_PITCH_HTML: &str = include_str!("../../../apps/demo/pitch.html");
 const DEMO_STYLES_CSS: &str = include_str!("../../../apps/demo/styles.css");
 const DEMO_APP_JS: &str = include_str!("../../../apps/demo/app.js");
 const DEMO_ICON_SVG: &str = include_str!("../../../apps/demo/encore402-icon.svg");
@@ -127,6 +130,18 @@ pub async fn demo_index(method: Method) -> Response<Body> {
     serve_embedded_static(method, "text/html; charset=utf-8", DEMO_INDEX_HTML)
 }
 
+pub async fn demo_dashboard(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "text/html; charset=utf-8", DEMO_DASHBOARD_HTML)
+}
+
+pub async fn demo_docs(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "text/html; charset=utf-8", DEMO_DOCS_HTML)
+}
+
+pub async fn demo_pitch(method: Method) -> Response<Body> {
+    serve_embedded_static(method, "text/html; charset=utf-8", DEMO_PITCH_HTML)
+}
+
 pub async fn demo_styles(method: Method) -> Response<Body> {
     serve_embedded_static(method, "text/css; charset=utf-8", DEMO_STYLES_CSS)
 }
@@ -205,18 +220,23 @@ async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
     };
 
     let regression_path = dir.join("regression_20x.json");
-    let regression_summary = match tokio::fs::read(&regression_path).await {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|val| val.get("summary").cloned()),
+    let regression_json = match tokio::fs::read(&regression_path).await {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
         Err(_) => None,
     };
+    let regression_summary = regression_json
+        .as_ref()
+        .and_then(|val| val.get("summary").cloned());
+    let regression_trials = regression_json
+        .as_ref()
+        .and_then(|val| val.get("trials").cloned());
 
     (
         StatusCode::OK,
         Json(json!({
             "manifest": manifest,
-            "regression_summary": regression_summary
+            "regression_summary": regression_summary,
+            "regression_trials": regression_trials
         })),
     )
         .into_response()
@@ -1449,30 +1469,63 @@ mod tests {
         assert_eq!(extract_payment_id(&valid).unwrap(), "order-a-001");
     }
 
-    #[test]
-    fn embedded_static_handlers_accept_get_head_and_reject_post() {
-        let get_resp =
-            serve_embedded_static(Method::GET, "text/html; charset=utf-8", DEMO_INDEX_HTML);
+    #[tokio::test]
+    async fn embedded_static_handlers_accept_get_head_and_reject_post() {
+        let get_resp = demo_index(Method::GET).await;
         assert_eq!(get_resp.status(), StatusCode::OK);
         assert_eq!(
             get_resp.headers().get(CONTENT_TYPE).unwrap(),
             "text/html; charset=utf-8"
         );
 
-        let head_resp =
-            serve_embedded_static(Method::HEAD, "text/css; charset=utf-8", DEMO_STYLES_CSS);
+        for resp in [
+            demo_dashboard(Method::GET).await,
+            demo_docs(Method::GET).await,
+            demo_pitch(Method::GET).await,
+        ] {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers().get(CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+        }
+
+        let head_dashboard = demo_dashboard(Method::HEAD).await;
+        assert_eq!(head_dashboard.status(), StatusCode::OK);
+        assert_eq!(
+            head_dashboard.headers().get(CONTENT_LENGTH).unwrap(),
+            &DEMO_DASHBOARD_HTML.len().to_string()
+        );
+
+        let head_docs = demo_docs(Method::HEAD).await;
+        assert_eq!(head_docs.status(), StatusCode::OK);
+        assert_eq!(
+            head_docs.headers().get(CONTENT_LENGTH).unwrap(),
+            &DEMO_DOCS_HTML.len().to_string()
+        );
+
+        let head_pitch = demo_pitch(Method::HEAD).await;
+        assert_eq!(head_pitch.status(), StatusCode::OK);
+        assert_eq!(
+            head_pitch.headers().get(CONTENT_LENGTH).unwrap(),
+            &DEMO_PITCH_HTML.len().to_string()
+        );
+
+        let head_resp = demo_styles(Method::HEAD).await;
         assert_eq!(head_resp.status(), StatusCode::OK);
         assert_eq!(
             head_resp.headers().get(CONTENT_LENGTH).unwrap(),
             &DEMO_STYLES_CSS.len().to_string()
         );
 
-        let post_resp = serve_embedded_static(
-            Method::POST,
-            "application/javascript; charset=utf-8",
-            DEMO_APP_JS,
-        );
-        assert_eq!(post_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        for post_resp in [
+            demo_dashboard(Method::POST).await,
+            demo_docs(Method::POST).await,
+            demo_pitch(Method::POST).await,
+            demo_app_js(Method::POST).await,
+        ] {
+            assert_eq!(post_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
     }
 
     #[tokio::test]
@@ -1495,7 +1548,7 @@ mod tests {
         .unwrap();
         tokio::fs::write(
             temp_dir.join("regression_20x.json"),
-            br#"{"summary":{"total_runs":20,"passed":20}}"#,
+            br#"{"summary":{"total_runs":20,"passed":20},"trials":[{"trial":1,"passed":true}]}"#,
         )
         .await
         .unwrap();
@@ -1509,6 +1562,8 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&body_bytes).unwrap();
         assert_eq!(parsed["manifest"]["network"], "stellar:testnet");
         assert_eq!(parsed["regression_summary"]["passed"], 20);
+        assert_eq!(parsed["regression_trials"][0]["trial"], 1);
+        assert_eq!(parsed["regression_trials"][0]["passed"], true);
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
