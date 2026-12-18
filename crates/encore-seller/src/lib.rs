@@ -220,6 +220,7 @@ pub fn build_router(state: SellerState) -> Router {
             "/.well-known/agent.json",
             get(agent_protocols::a2a_agent_card),
         )
+        .route("/a2a", post(agent_protocols::a2a_rpc))
         .route("/mcp", post(agent_protocols::mcp_rpc))
         .route("/sdk/encore402.mjs", get(handlers::demo_sdk_mjs))
         .route(

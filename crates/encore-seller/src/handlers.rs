@@ -320,12 +320,18 @@ pub(crate) async fn load_evidence_bundle(
         Err(err) => return Err(EvidenceLoadError::ReadFailed(err)),
     };
 
+    let manifest_slice = manifest_bytes
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(&manifest_bytes);
     let manifest: Value =
-        serde_json::from_slice(&manifest_bytes).map_err(EvidenceLoadError::InvalidJson)?;
+        serde_json::from_slice(manifest_slice).map_err(EvidenceLoadError::InvalidJson)?;
 
     let regression_path = dir.join("regression_20x.json");
     let regression_json = match tokio::fs::read(&regression_path).await {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+        Ok(bytes) => {
+            let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            serde_json::from_slice::<Value>(slice).ok()
+        }
         Err(_) => None,
     };
     let regression_summary = regression_json
@@ -1932,6 +1938,8 @@ pub async fn claim_recovery(
         "recovered paid payload via ownership challenge"
     );
 
+    let payload_raw = String::from_utf8_lossy(&plaintext).into_owned();
+
     (
         StatusCode::OK,
         Json(json!({
@@ -1943,6 +1951,7 @@ pub async fn claim_recovery(
             "settled_ledger": updated.settled_ledger,
             "compute_count": updated.compute_count,
             "recovery_count": updated.recovery_count,
+            "payload_raw": payload_raw,
             "payload": payload_json
         })),
     )

@@ -67,6 +67,60 @@ export async function computeSha256Hex(input) {
 }
 
 /**
+ * @param {string} urlString
+ * @param {string} contextLabel
+ */
+function assertSecureCredentialUrl(urlString, contextLabel) {
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    throw new EncoreRecoveryError(`Invalid URL for ${contextLabel}: ${urlString}`, {
+      code: "invalid_url",
+    });
+  }
+
+  if (parsed.protocol === "https:") {
+    return;
+  }
+  if (parsed.protocol === "http:") {
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1") {
+      return;
+    }
+  }
+  throw new EncoreRecoveryError(
+    `Refusing to send credentials over insecure protocol "${parsed.protocol}" to remote host "${parsed.hostname}" (${contextLabel})`,
+    {
+      code: "insecure_transport",
+    }
+  );
+}
+
+/**
+ * @param {Response} response
+ * @returns {boolean}
+ */
+function isRedirectResponse(response) {
+  if (!response) return false;
+  if (response.type === "opaqueredirect") return true;
+  return response.status >= 300 && response.status < 400;
+}
+
+/**
+ * Invokes fetch as a standalone function so browser `window.fetch` never receives
+ * a class instance as `this` (which throws `TypeError: Illegal invocation`).
+ *
+ * @param {typeof fetch} fetchFn
+ * @param {string} input
+ * @param {RequestInit} [init]
+ * @returns {Promise<Response>}
+ */
+function callFetch(fetchFn, input, init) {
+  return fetchFn(input, init);
+}
+
+/**
  * @param {HeadersInit | undefined} input
  * @returns {Record<string, string>}
  */
@@ -91,6 +145,42 @@ function normalizeHeaders(input) {
     }
   }
   return out;
+}
+
+/**
+ * Merges headers case-insensitively while preserving canonical casing from overrides.
+ *
+ * @param {Record<string, string>} base
+ * @param {Record<string, string>} overrides
+ * @returns {Record<string, string>}
+ */
+function mergeHeaders(base, overrides) {
+  const overrideLower = new Set(Object.keys(overrides).map((k) => k.toLowerCase()));
+  const merged = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (!overrideLower.has(key.toLowerCase())) {
+      merged[key] = value;
+    }
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined && value !== null) {
+      merged[key] = String(value);
+    }
+  }
+  return merged;
+}
+
+/**
+ * @param {unknown} candidate
+ * @returns {boolean}
+ */
+function isValidPaymentRequired(candidate) {
+  return Boolean(
+    candidate &&
+      typeof candidate === "object" &&
+      Array.isArray(candidate.accepts) &&
+      candidate.accepts.length > 0
+  );
 }
 
 /**
@@ -247,31 +337,48 @@ export async function encoreFetch(url, options = {}) {
   }
 
   const parsedUrl = new URL(String(url));
-  const origin = baseUrl ? String(baseUrl).replace(/\/+$/, "") : parsedUrl.origin;
+  const origin =
+    typeof baseUrl === "string" && baseUrl.trim().length > 0
+      ? baseUrl.trim().replace(/\/+$/, "")
+      : parsedUrl.origin;
   const paymentId =
     typeof providedPaymentId === "string" && providedPaymentId.trim().length > 0
       ? providedPaymentId.trim()
       : generatePaymentId();
 
+  const safePollIntervalMs =
+    typeof pollIntervalMs === "number" && Number.isFinite(pollIntervalMs) && pollIntervalMs >= 0
+      ? pollIntervalMs
+      : DEFAULT_POLL_INTERVAL_MS;
+  const safePollTimeoutMs =
+    typeof pollTimeoutMs === "number" && Number.isFinite(pollTimeoutMs) && pollTimeoutMs >= 0
+      ? pollTimeoutMs
+      : DEFAULT_POLL_TIMEOUT_MS;
+
   const emit = (type, extra = {}) => {
     if (typeof onEvent === "function") {
       try {
-        onEvent({ type, paymentId, ...extra });
+        const cloned =
+          extra && typeof extra === "object" && extra.receipt && typeof extra.receipt === "object"
+            ? { ...extra, receipt: { ...extra.receipt } }
+            : { ...extra };
+        Promise.resolve(onEvent({ type, paymentId, ...cloned })).catch(() => {
+          // Async observability callbacks must never break protocol recovery.
+        });
       } catch {
-        // Observability callbacks must never break protocol recovery.
+        // Synchronous observability callbacks must never break protocol recovery.
       }
     }
   };
 
   const baseHeaders = normalizeHeaders(headers);
-  const initialHeaders = {
-    ...baseHeaders,
+  const initialHeaders = mergeHeaders(baseHeaders, {
     "X-Payment-Id": paymentId,
-  };
+  });
 
   emit("request_start", { url: parsedUrl.toString() });
 
-  const initialResp = await fetchImpl(parsedUrl.toString(), {
+  const initialResp = await callFetch(fetchImpl, parsedUrl.toString(), {
     method: "GET",
     headers: initialHeaders,
   });
@@ -284,16 +391,17 @@ export async function encoreFetch(url, options = {}) {
 
   let shouldRecover = false;
   let recoveryTriggerStatus = initialResp.status;
+  let initialPinnedDigest = null;
 
   if (initialResp.status === 402) {
     const { rawText, json } = await readResponseBody(initialResp);
-    let requirements = json;
+    let requirements = isValidPaymentRequired(json) ? json : null;
     if (!requirements) {
       const headerReq = initialResp.headers?.get("payment-required");
       if (headerReq) {
         const decoded = decodeBase64Utf8(headerReq.trim());
         const parsed = decoded ? tryParseJson(decoded) : { ok: false, value: null };
-        if (parsed.ok) {
+        if (parsed.ok && isValidPaymentRequired(parsed.value)) {
           requirements = parsed.value;
         }
       }
@@ -314,6 +422,9 @@ export async function encoreFetch(url, options = {}) {
       });
     }
 
+    // Refuse to send PAYMENT-SIGNATURE over cleartext HTTP to remote hosts (CWE-319).
+    assertSecureCredentialUrl(parsedUrl.toString(), "x402 paid request");
+
     emit("payment_required", { requirements });
 
     // Strict invariant: pay() is invoked ONCE and NEVER retried on ambiguous/dropped replies.
@@ -327,15 +438,15 @@ export async function encoreFetch(url, options = {}) {
 
     emit("payment_submitted", { url: parsedUrl.toString() });
 
-    let paidResp;
+    let paidResp = null;
     try {
-      paidResp = await fetchImpl(parsedUrl.toString(), {
+      paidResp = await callFetch(fetchImpl, parsedUrl.toString(), {
         method: "GET",
-        headers: {
-          ...baseHeaders,
+        redirect: "manual",
+        headers: mergeHeaders(baseHeaders, {
           "X-Payment-Id": paymentId,
           "PAYMENT-SIGNATURE": paymentSignature.trim(),
-        },
+        }),
       });
     } catch (networkErr) {
       // Transport dropped after payment submission — NEVER repay; enter deterministic recovery.
@@ -347,14 +458,43 @@ export async function encoreFetch(url, options = {}) {
     }
 
     if (paidResp) {
-      if (paidResp.status === 200) {
-        const result = await buildDirectOkResult(paidResp, paymentId);
-        emit("paid_ok", { digestVerified: result.digestVerified });
-        return result;
+      if (isRedirectResponse(paidResp)) {
+        throw new EncoreRecoveryError(
+          `Paid request received unexpected HTTP ${paidResp.status} redirect; refusing to follow redirect with PAYMENT-SIGNATURE`,
+          {
+            code: "unexpected_redirect",
+            status: paidResp.status,
+            details: { location: paidResp.headers?.get("location") || null },
+          }
+        );
       }
 
-      if (RECOVERY_TRIGGER_STATUSES.has(paidResp.status)) {
-        const body = await readResponseBody(paidResp);
+      if (paidResp.status === 200) {
+        try {
+          const result = await buildDirectOkResult(paidResp, paymentId);
+          emit("paid_ok", { digestVerified: result.digestVerified });
+          return result;
+        } catch (bodyErr) {
+          if (bodyErr instanceof EncoreRecoveryError) {
+            throw bodyErr;
+          }
+          // Body stream interrupted after settlement — enter deterministic recovery without repaying.
+          emit("transport_drop", {
+            error: bodyErr instanceof Error ? bodyErr.message : String(bodyErr),
+          });
+          shouldRecover = true;
+          recoveryTriggerStatus = 0;
+        }
+      } else if (RECOVERY_TRIGGER_STATUSES.has(paidResp.status)) {
+        let body = { rawText: "", json: null };
+        try {
+          body = await readResponseBody(paidResp);
+        } catch {
+          // Truncated error body still triggers recovery without repaying.
+        }
+        if (typeof body.json?.payload_sha256 === "string" && body.json.payload_sha256.trim()) {
+          initialPinnedDigest = body.json.payload_sha256.trim().toLowerCase();
+        }
         emit("recovery_triggered", {
           status: paidResp.status,
           body: body.json ?? body.rawText,
@@ -389,8 +529,13 @@ export async function encoreFetch(url, options = {}) {
         );
       }
     }
-  } else if (RECOVERY_TRIGGER_STATUSES.has(initialResp.status)) {
+  } else if (initialResp.status === 202) {
+    // Explicit 202 Accepted (unknown_do_not_repay) for an existing X-Payment-Id enters recovery.
+    // Unpaid 502/503/504 responses before payment submission fail fast instead of polling forever.
     const body = await readResponseBody(initialResp);
+    if (typeof body.json?.payload_sha256 === "string" && body.json.payload_sha256.trim()) {
+      initialPinnedDigest = body.json.payload_sha256.trim().toLowerCase();
+    }
     emit("recovery_triggered", {
       status: initialResp.status,
       body: body.json ?? body.rawText,
@@ -417,16 +562,22 @@ export async function encoreFetch(url, options = {}) {
   emit("recovery_loop_start", { triggerStatus: recoveryTriggerStatus });
 
   const receiptUrl = `${origin}/api/receipts/${encodeURIComponent(paymentId)}`;
-  const deadline = Date.now() + Math.max(0, pollTimeoutMs);
+  const deadline = Date.now() + safePollTimeoutMs;
   let receipt = null;
 
   while (true) {
     let pollResp = null;
+    const pollBudgetMs = Math.max(1, deadline - Date.now());
+    const pollInit = {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      pollInit.signal = AbortSignal.timeout(pollBudgetMs);
+    }
+
     try {
-      pollResp = await fetchImpl(receiptUrl, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-      });
+      pollResp = await callFetch(fetchImpl, receiptUrl, pollInit);
     } catch (pollErr) {
       emit("receipt_poll_retry", {
         reason: pollErr instanceof Error ? pollErr.message : String(pollErr),
@@ -487,7 +638,7 @@ export async function encoreFetch(url, options = {}) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       throw new EncoreRecoveryError(
-        `Timed out after ${pollTimeoutMs}ms waiting for payment ${paymentId} to reconcile as paid`,
+        `Timed out after ${safePollTimeoutMs}ms waiting for payment ${paymentId} to reconcile as paid`,
         {
           code: "recovery_poll_timeout",
           status: 408,
@@ -496,11 +647,11 @@ export async function encoreFetch(url, options = {}) {
       );
     }
 
-    await sleep(Math.min(pollIntervalMs, remainingMs));
+    await sleep(Math.min(safePollIntervalMs, remainingMs));
   }
 
   // Step 2: Request single-use Ed25519 ownership challenge.
-  const challengeResp = await fetchImpl(`${origin}/api/recovery/challenge`, {
+  const challengeResp = await callFetch(fetchImpl, `${origin}/api/recovery/challenge`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -550,7 +701,7 @@ export async function encoreFetch(url, options = {}) {
   }
 
   // Step 4: Claim exact decrypted payload.
-  const claimResp = await fetchImpl(`${origin}/api/recovery/claim`, {
+  const claimResp = await callFetch(fetchImpl, `${origin}/api/recovery/claim`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -611,27 +762,71 @@ export async function encoreFetch(url, options = {}) {
 
   const claimed = claimBody.json;
   const rawPayloadText =
-    typeof claimed.payload === "string" ? claimed.payload : JSON.stringify(claimed.payload);
-  const expectedSha256 = (claimed.payload_sha256 || receipt?.payload_sha256 || "")
-    .trim()
-    .toLowerCase();
+    typeof claimed.payload_raw === "string"
+      ? claimed.payload_raw
+      : typeof claimed.payload === "string"
+        ? claimed.payload
+        : JSON.stringify(claimed.payload);
 
-  if (!expectedSha256) {
-    throw new EncoreRecoveryError("Recovery claim response missing payload_sha256 digest", {
+  const receiptDigest =
+    typeof receipt?.payload_sha256 === "string" ? receipt.payload_sha256.trim().toLowerCase() : "";
+  const claimedDigest =
+    typeof claimed.payload_sha256 === "string" ? claimed.payload_sha256.trim().toLowerCase() : "";
+
+  if (initialPinnedDigest && receiptDigest && initialPinnedDigest !== receiptDigest) {
+    throw new EncoreRecoveryError(
+      `Receipt payload_sha256 diverged from initial 202 commitment for payment ${paymentId}`,
+      {
+        code: "digest_mismatch",
+        status: 200,
+        details: { paymentId, initial: initialPinnedDigest, receipt: receiptDigest },
+      }
+    );
+  }
+
+  const pinnedDigest = receiptDigest || initialPinnedDigest || "";
+  if (!pinnedDigest) {
+    throw new EncoreRecoveryError("Receipt missing pinned payload_sha256 digest", {
       code: "missing_payload_digest",
       status: 200,
-      details: claimed,
+      details: { receipt, claimed },
     });
   }
 
+  if (claimedDigest && claimedDigest !== pinnedDigest) {
+    throw new EncoreRecoveryError(
+      `Claimed payload_sha256 does not match pinned receipt digest for payment ${paymentId}`,
+      {
+        code: "digest_mismatch",
+        status: 200,
+        details: { paymentId, pinned: pinnedDigest, claimed: claimedDigest },
+      }
+    );
+  }
+
   const actualSha256 = await computeSha256Hex(rawPayloadText);
-  if (actualSha256 !== expectedSha256) {
+  if (actualSha256 !== pinnedDigest) {
     throw new EncoreRecoveryError(
       `Recovered payload SHA-256 mismatch for payment ${paymentId}`,
       {
         code: "digest_mismatch",
         status: 200,
-        details: { paymentId, expected: expectedSha256, actual: actualSha256 },
+        details: { paymentId, expected: pinnedDigest, actual: actualSha256 },
+      }
+    );
+  }
+
+  const receiptTxHash =
+    typeof receipt?.settled_tx_hash === "string" ? receipt.settled_tx_hash.trim() : "";
+  const claimedTxHash =
+    typeof claimed.settled_tx_hash === "string" ? claimed.settled_tx_hash.trim() : "";
+  if (receiptTxHash && claimedTxHash && receiptTxHash.toLowerCase() !== claimedTxHash.toLowerCase()) {
+    throw new EncoreRecoveryError(
+      `Claimed settled_tx_hash does not match reconciled receipt tx hash for payment ${paymentId}`,
+      {
+        code: "settled_tx_mismatch",
+        status: 200,
+        details: { paymentId, receiptTxHash, claimedTxHash },
       }
     );
   }
@@ -643,8 +838,8 @@ export async function encoreFetch(url, options = {}) {
     purged: false,
     data: claimed.payload,
     rawText: rawPayloadText,
-    payloadSha256: expectedSha256,
-    settledTxHash: claimed.settled_tx_hash ?? receipt?.settled_tx_hash ?? null,
+    payloadSha256: pinnedDigest,
+    settledTxHash: claimedTxHash || receiptTxHash || null,
     settledLedger: claimed.settled_ledger ?? receipt?.settled_ledger ?? null,
     computeCount: claimed.compute_count ?? receipt?.compute_count ?? null,
     recoveryCount: claimed.recovery_count ?? receipt?.recovery_count ?? null,
@@ -674,8 +869,13 @@ export class EncoreTenantClient {
         code: "missing_fetch",
       });
     }
-    this.baseUrl = String(baseUrl).replace(/\/+$/, "");
+    const rawBase =
+      typeof baseUrl === "string" && baseUrl.trim().length > 0 ? baseUrl.trim() : DEFAULT_BASE_URL;
+    this.baseUrl = rawBase.replace(/\/+$/, "");
     this.apiKey = typeof apiKey === "string" && apiKey.trim().length > 0 ? apiKey.trim() : null;
+    if (this.apiKey) {
+      assertSecureCredentialUrl(this.baseUrl, "EncoreTenantClient API key authentication");
+    }
     this.fetchImpl = fetchImpl;
     this._rpcId = 0;
   }
@@ -685,14 +885,11 @@ export class EncoreTenantClient {
    * @returns {Record<string, string>}
    */
   _buildHeaders(extra = {}) {
-    const headers = {
-      Accept: "application/json",
-      ...extra,
-    };
+    const overrides = { Accept: "application/json" };
     if (this.apiKey) {
-      headers.Authorization = `Bearer ${this.apiKey}`;
+      overrides.Authorization = `Bearer ${this.apiKey}`;
     }
-    return headers;
+    return mergeHeaders(normalizeHeaders(extra), overrides);
   }
 
   /**
@@ -701,14 +898,32 @@ export class EncoreTenantClient {
    * @returns {Promise<any>}
    */
   async _request(path, { method = "GET", body, headers = {} } = {}) {
-    const reqHeaders = this._buildHeaders(headers);
-    const init = { method, headers: reqHeaders };
+    let reqHeaders = this._buildHeaders(headers);
+    const init = {
+      method,
+      headers: reqHeaders,
+    };
+    if (this.apiKey) {
+      init.redirect = "manual";
+    }
     if (body !== undefined) {
-      reqHeaders["Content-Type"] = "application/json";
+      reqHeaders = mergeHeaders(reqHeaders, { "Content-Type": "application/json" });
+      init.headers = reqHeaders;
       init.body = JSON.stringify(body);
     }
 
-    const resp = await this.fetchImpl(`${this.baseUrl}${path}`, init);
+    const resp = await callFetch(this.fetchImpl, `${this.baseUrl}${path}`, init);
+    if (this.apiKey && isRedirectResponse(resp)) {
+      throw new EncoreRecoveryError(
+        `Authenticated request to ${path} received unexpected HTTP ${resp.status} redirect`,
+        {
+          code: "unexpected_redirect",
+          status: resp.status,
+          details: { location: resp.headers?.get("location") || null },
+        }
+      );
+    }
+
     const { json, rawText } = await readResponseBody(resp);
 
     if (!resp.ok) {
@@ -785,7 +1000,14 @@ export class EncoreTenantClient {
       body: payload,
     });
 
-    if (rpc && typeof rpc === "object" && rpc.error) {
+    if (!rpc || typeof rpc !== "object" || rpc.jsonrpc !== "2.0" || rpc.id !== id) {
+      throw new EncoreRecoveryError(`Invalid MCP JSON-RPC 2.0 response envelope for ${method}`, {
+        code: "invalid_mcp_response",
+        details: rpc,
+      });
+    }
+
+    if (rpc.error) {
       throw new EncoreRecoveryError(rpc.error.message || `MCP JSON-RPC error (${method})`, {
         code: "mcp_rpc_error",
         status: typeof rpc.error.code === "number" ? rpc.error.code : null,
@@ -793,7 +1015,14 @@ export class EncoreTenantClient {
       });
     }
 
-    return rpc && typeof rpc === "object" && "result" in rpc ? rpc.result : rpc;
+    if (!("result" in rpc)) {
+      throw new EncoreRecoveryError(`MCP JSON-RPC response missing result field for ${method}`, {
+        code: "invalid_mcp_response",
+        details: rpc,
+      });
+    }
+
+    return rpc.result;
   }
 
   /**

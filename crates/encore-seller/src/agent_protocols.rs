@@ -17,6 +17,7 @@ use crate::tenant_auth::{extract_api_key_header, extract_session_cookie};
 use crate::{SellerConfig, SellerState};
 
 pub const MAX_MCP_BODY_BYTES: usize = 64 * 1024;
+pub const MAX_MCP_BATCH_SIZE: usize = 20;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const A2A_PROTOCOL_VERSION: &str = "0.2.0";
@@ -35,10 +36,13 @@ pub(crate) fn public_base_url(domain: &str) -> String {
     if trimmed.is_empty() {
         return "http://localhost:4020".to_string();
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return trimmed.to_string();
-    }
     let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = trimmed.get(7..).filter(|_| lower.starts_with("http://")) {
+        return format!("http://{rest}");
+    }
+    if let Some(rest) = trimmed.get(8..).filter(|_| lower.starts_with("https://")) {
+        return format!("https://{rest}");
+    }
     if lower == "localhost" {
         return "http://localhost:4020".to_string();
     }
@@ -49,14 +53,16 @@ pub(crate) fn public_base_url(domain: &str) -> String {
 }
 
 fn format_stroops_as_usdc(stroops: i64) -> String {
-    let whole = stroops / 10_000_000;
-    let frac = (stroops % 10_000_000).abs();
+    let sign = if stroops < 0 { "-" } else { "" };
+    let abs = stroops.unsigned_abs();
+    let whole = abs / 10_000_000;
+    let frac = abs % 10_000_000;
     let frac_str = format!("{frac:07}");
     let trimmed = frac_str.trim_end_matches('0');
     if trimmed.is_empty() {
-        format!("{whole}.0")
+        format!("{sign}{whole}.0")
     } else {
-        format!("{whole}.{trimmed}")
+        format!("{sign}{whole}.{trimmed}")
     }
 }
 
@@ -65,7 +71,7 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
     json!({
         "name": "Encore402",
         "description": "Stripe-grade idempotent recovery middleware for Stellar x402 paid GET APIs. Recovers exact paid responses via public Stellar RPC after dropped /settle replies with zero double charges.",
-        "url": base,
+        "url": format!("{base}/a2a"),
         "version": SERVICE_VERSION,
         "protocolVersion": A2A_PROTOCOL_VERSION,
         "provider": {
@@ -84,6 +90,7 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
         "defaultInputModes": ["application/json"],
         "defaultOutputModes": ["application/json"],
         "endpoints": {
+            "a2a": format!("{base}/a2a"),
             "mcp": format!("{base}/mcp"),
             "sdk_esm": format!("{base}/sdk/encore402.mjs"),
             "evidence_manifest": format!("{base}/api/evidence/manifest"),
@@ -144,21 +151,12 @@ pub async fn a2a_agent_card(State(state): State<SellerState>) -> Response<Body> 
     a2a_agent_card_response(&state.config)
 }
 
-/// `POST /mcp` — Streamable HTTP Model Context Protocol (JSON-RPC 2.0) endpoint.
-pub async fn mcp_rpc(
-    State(state): State<SellerState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response<Body> {
-    handle_mcp_rpc(&state.config, Some(&state), &headers, body).await
+/// `POST /a2a` — Google A2A v0.2.0 JSON-RPC 2.0 endpoint referenced by `/.well-known/agent.json`.
+pub async fn a2a_rpc(State(state): State<SellerState>, body: Bytes) -> Response<Body> {
+    handle_a2a_rpc(&state.config, body).await
 }
 
-async fn handle_mcp_rpc(
-    config: &SellerConfig,
-    state: Option<&SellerState>,
-    headers: &HeaderMap,
-    body: Bytes,
-) -> Response<Body> {
+async fn handle_a2a_rpc(config: &SellerConfig, body: Bytes) -> Response<Body> {
     if body.len() > MAX_MCP_BODY_BYTES {
         return jsonrpc_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -200,7 +198,7 @@ async fn handle_mcp_rpc(
             "Invalid Request: id must be a string, number, or null",
         );
     }
-    let response_id = id_field.clone().unwrap_or(Value::Null);
+    let response_id = id_field.unwrap_or(Value::Null);
 
     if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return jsonrpc_error_response(
@@ -224,10 +222,174 @@ async fn handle_mcp_rpc(
         );
     };
 
+    match method {
+        "agent/authenticatedExtendedCard" => {
+            jsonrpc_result_response(response_id, build_a2a_agent_card(config))
+        }
+        "message/send" | "tasks/send" => {
+            let base = public_base_url(&config.domain);
+            let offer = tool_x402_offer(
+                config,
+                &Map::from_iter([("endpoint".to_string(), json!("/api/fee-stats"))]),
+            );
+            let task_id = format!("encore-a2a-{}", uuid::Uuid::new_v4().simple());
+            jsonrpc_result_response(
+                response_id,
+                json!({
+                    "id": task_id,
+                    "status": {
+                        "state": "completed"
+                    },
+                    "artifacts": [
+                        {
+                            "name": "encore402_x402_offer",
+                            "parts": [
+                                {
+                                    "kind": "data",
+                                    "data": offer["structuredContent"]
+                                }
+                            ]
+                        }
+                    ],
+                    "metadata": {
+                        "mcpEndpoint": format!("{base}/mcp"),
+                        "sdkEsm": format!("{base}/sdk/encore402.mjs"),
+                        "docsUrl": format!("{base}/docs")
+                    }
+                }),
+            )
+        }
+        unknown => jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_METHOD_NOT_FOUND,
+            &format!("A2A method not found: {unknown}"),
+        ),
+    }
+}
+
+/// `POST /mcp` — Streamable HTTP Model Context Protocol (JSON-RPC 2.0) endpoint.
+pub async fn mcp_rpc(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    handle_mcp_rpc(&state.config, Some(&state), &headers, body).await
+}
+
+async fn handle_mcp_rpc(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if body.len() > MAX_MCP_BODY_BYTES {
+        return jsonrpc_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Request body exceeds 64 KiB limit",
+        );
+    }
+
+    let raw_value: Value = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(err) => {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                Value::Null,
+                JSONRPC_PARSE_ERROR,
+                &format!("Parse error: {err}"),
+            );
+        }
+    };
+
+    if let Some(items) = raw_value.as_array() {
+        if items.is_empty() {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                "Invalid Request: batch array must not be empty",
+            );
+        }
+        if items.len() > MAX_MCP_BATCH_SIZE {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                "Invalid Request: batch array exceeds maximum size of 20",
+            );
+        }
+
+        let mut responses = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(resp_val) = dispatch_mcp_value(config, state, headers, item).await {
+                responses.push(resp_val);
+            }
+        }
+        if responses.is_empty() {
+            return accepted_empty_response();
+        }
+        return json_response(StatusCode::OK, &Value::Array(responses), "no-store");
+    }
+
+    match dispatch_mcp_value(config, state, headers, &raw_value).await {
+        Some(resp_val) => json_response(StatusCode::OK, &resp_val, "no-store"),
+        None => accepted_empty_response(),
+    }
+}
+
+async fn dispatch_mcp_value(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    raw_value: &Value,
+) -> Option<Value> {
+    let Some(obj) = raw_value.as_object() else {
+        return Some(jsonrpc_error_value(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: expected JSON-RPC 2.0 object",
+        ));
+    };
+
+    let id_field = obj.get("id").cloned();
+    if let Some(ref id_val) = id_field
+        && !(id_val.is_string() || id_val.is_number() || id_val.is_null())
+    {
+        return Some(jsonrpc_error_value(
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: id must be a string, number, or null",
+        ));
+    }
+    let response_id = id_field.clone().unwrap_or(Value::Null);
+
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(jsonrpc_error_value(
+            response_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: jsonrpc must be \"2.0\"",
+        ));
+    }
+
+    let Some(method) = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return Some(jsonrpc_error_value(
+            response_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: method must be a non-empty string",
+        ));
+    };
+
     let params = obj.get("params").cloned();
 
     match method {
-        "initialize" => jsonrpc_result_response(
+        "initialize" => Some(jsonrpc_result_value(
             response_id,
             json!({
                 "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -241,23 +403,27 @@ async fn handle_mcp_rpc(
                     "version": SERVICE_VERSION
                 }
             }),
-        ),
+        )),
         "notifications/initialized" => {
             if id_field.is_none() || matches!(id_field, Some(Value::Null)) {
-                accepted_empty_response()
+                None
             } else {
-                jsonrpc_result_response(response_id, json!({}))
+                Some(jsonrpc_result_value(response_id, json!({})))
             }
         }
-        "ping" => jsonrpc_result_response(response_id, json!({})),
-        "tools/list" => jsonrpc_result_response(response_id, json!({ "tools": mcp_tools_list() })),
-        "tools/call" => handle_tools_call(config, state, headers, response_id, params).await,
-        unknown => jsonrpc_error_response(
-            StatusCode::OK,
+        "ping" => Some(jsonrpc_result_value(response_id, json!({}))),
+        "tools/list" => Some(jsonrpc_result_value(
+            response_id,
+            json!({ "tools": mcp_tools_list() }),
+        )),
+        "tools/call" => {
+            Some(handle_tools_call_value(config, state, headers, response_id, params).await)
+        }
+        unknown => Some(jsonrpc_error_value(
             response_id,
             JSONRPC_METHOD_NOT_FOUND,
             &format!("Method not found: {unknown}"),
-        ),
+        )),
     }
 }
 
@@ -325,16 +491,15 @@ fn mcp_tools_list() -> Value {
     ])
 }
 
-async fn handle_tools_call(
+async fn handle_tools_call_value(
     config: &SellerConfig,
     state: Option<&SellerState>,
     headers: &HeaderMap,
     response_id: Value,
     params: Option<Value>,
-) -> Response<Body> {
+) -> Value {
     let Some(params_obj) = params.as_ref().and_then(Value::as_object) else {
-        return jsonrpc_error_response(
-            StatusCode::OK,
+        return jsonrpc_error_value(
             response_id,
             JSONRPC_INVALID_PARAMS,
             "Invalid params: expected object with tool name",
@@ -346,8 +511,7 @@ async fn handle_tools_call(
         .and_then(Value::as_str)
         .filter(|n| !n.is_empty())
     else {
-        return jsonrpc_error_response(
-            StatusCode::OK,
+        return jsonrpc_error_value(
             response_id,
             JSONRPC_INVALID_PARAMS,
             "Invalid params: name must be a non-empty string",
@@ -358,8 +522,7 @@ async fn handle_tools_call(
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(_) => {
-            return jsonrpc_error_response(
-                StatusCode::OK,
+            return jsonrpc_error_value(
                 response_id,
                 JSONRPC_INVALID_PARAMS,
                 "Invalid params: arguments must be a JSON object",
@@ -375,8 +538,7 @@ async fn handle_tools_call(
         }
         "encore_get_verified_evidence" => tool_get_verified_evidence(config).await,
         unknown => {
-            return jsonrpc_error_response(
-                StatusCode::OK,
+            return jsonrpc_error_value(
                 response_id,
                 JSONRPC_INVALID_PARAMS,
                 &format!("Unknown tool: {unknown}"),
@@ -384,7 +546,7 @@ async fn handle_tools_call(
         }
     };
 
-    jsonrpc_result_response(response_id, result)
+    jsonrpc_result_value(response_id, result)
 }
 
 fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
@@ -670,12 +832,27 @@ fn mcp_tool_result(structured: Value, is_error: bool) -> Value {
     })
 }
 
-fn jsonrpc_result_response(id: Value, result: Value) -> Response<Body> {
-    let payload = json!({
+fn jsonrpc_result_value(id: Value, result: Value) -> Value {
+    json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": result
-    });
+    })
+}
+
+fn jsonrpc_error_value(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message
+        }
+    })
+}
+
+fn jsonrpc_result_response(id: Value, result: Value) -> Response<Body> {
+    let payload = jsonrpc_result_value(id, result);
     json_response(StatusCode::OK, &payload, "no-store")
 }
 
@@ -685,14 +862,7 @@ fn jsonrpc_error_response(
     code: i64,
     message: &str,
 ) -> Response<Body> {
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message
-        }
-    });
+    let payload = jsonrpc_error_value(id, code, message);
     json_response(status, &payload, "no-store")
 }
 
@@ -754,11 +924,21 @@ mod tests {
     #[test]
     fn public_base_url_handles_prod_and_localhost() {
         assert_eq!(public_base_url("encore402.dev"), "https://encore402.dev");
+        assert_eq!(
+            public_base_url("HTTPS://encore402.dev/"),
+            "https://encore402.dev"
+        );
+        assert_eq!(
+            public_base_url("HTTP://127.0.0.1:4020"),
+            "http://127.0.0.1:4020"
+        );
         assert_eq!(public_base_url("localhost"), "http://localhost:4020");
         assert_eq!(public_base_url("localhost:4020"), "http://localhost:4020");
         assert_eq!(public_base_url("127.0.0.1:4020"), "http://127.0.0.1:4020");
         assert_eq!(format_stroops_as_usdc(100_000), "0.01");
         assert_eq!(format_stroops_as_usdc(10_000_000), "1.0");
+        assert_eq!(format_stroops_as_usdc(-5_000_000), "-0.5");
+        assert_eq!(format_stroops_as_usdc(-15_000_000), "-1.5");
     }
 
     #[test]
@@ -767,7 +947,7 @@ mod tests {
         let card = build_a2a_agent_card(&cfg);
 
         assert_eq!(card["name"], "Encore402");
-        assert_eq!(card["url"], "https://encore402.dev");
+        assert_eq!(card["url"], "https://encore402.dev/a2a");
         assert_eq!(card["version"], "0.1.0");
         assert_eq!(card["protocolVersion"], "0.2.0");
         assert_eq!(card["provider"]["organization"], "SIERA Labs");
@@ -782,6 +962,7 @@ mod tests {
         );
         assert_eq!(card["defaultInputModes"], json!(["application/json"]));
         assert_eq!(card["defaultOutputModes"], json!(["application/json"]));
+        assert_eq!(card["endpoints"]["a2a"], "https://encore402.dev/a2a");
         assert_eq!(card["endpoints"]["mcp"], "https://encore402.dev/mcp");
         assert_eq!(
             card["endpoints"]["sdk_esm"],
@@ -818,7 +999,8 @@ mod tests {
         // Localhost domain maps cleanly to http://localhost:4020
         let local_cfg = test_config("localhost", workspace_evidence_dir());
         let local_card = build_a2a_agent_card(&local_cfg);
-        assert_eq!(local_card["url"], "http://localhost:4020");
+        assert_eq!(local_card["url"], "http://localhost:4020/a2a");
+        assert_eq!(local_card["endpoints"]["a2a"], "http://localhost:4020/a2a");
         assert_eq!(local_card["endpoints"]["mcp"], "http://localhost:4020/mcp");
     }
 
@@ -834,6 +1016,16 @@ mod tests {
                     move || {
                         let cfg = Arc::clone(&cfg);
                         async move { a2a_agent_card_response(&cfg) }
+                    }
+                }),
+            )
+            .route(
+                "/a2a",
+                post({
+                    let cfg = Arc::clone(&cfg);
+                    move |body: Bytes| {
+                        let cfg = Arc::clone(&cfg);
+                        async move { handle_a2a_rpc(&cfg, body).await }
                     }
                 }),
             )
@@ -1248,7 +1440,74 @@ mod tests {
             .unwrap();
         assert_eq!(parse_err_resp["error"]["code"], JSONRPC_PARSE_ERROR);
 
-        // 12. POST /mcp — oversized body > 64 KiB -> 413 Payload Too Large
+        // 12. POST /mcp — JSON-RPC 2.0 batch array + empty batch rejection
+        let batch_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!([
+                { "jsonrpc": "2.0", "id": "b1", "method": "ping" },
+                { "jsonrpc": "2.0", "method": "notifications/initialized" },
+                { "jsonrpc": "2.0", "id": "b2", "method": "tools/list" }
+            ]))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let batch_arr = batch_resp.as_array().expect("batch array response");
+        assert_eq!(batch_arr.len(), 2);
+        assert_eq!(batch_arr[0]["id"], "b1");
+        assert_eq!(batch_arr[1]["id"], "b2");
+
+        let empty_batch_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!([]))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(empty_batch_resp["error"]["code"], JSONRPC_INVALID_REQUEST);
+
+        // 13. POST /a2a — message/send & agent/authenticatedExtendedCard
+        let a2a_msg_resp: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-1",
+                "method": "message/send",
+                "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": "fee stats offer" }] } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_msg_resp["id"], "a2a-1");
+        assert_eq!(a2a_msg_resp["result"]["status"]["state"], "completed");
+        assert_eq!(
+            a2a_msg_resp["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"],
+            "/api/fee-stats"
+        );
+
+        let a2a_card_resp: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-2",
+                "method": "agent/authenticatedExtendedCard"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_card_resp["result"]["url"], "https://encore402.dev/a2a");
+
+        // 14. POST /mcp — oversized body > 64 KiB -> 413 Payload Too Large
         let oversized = vec![b' '; MAX_MCP_BODY_BYTES + 1];
         let big_resp = client
             .post(format!("{base}/mcp"))

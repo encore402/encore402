@@ -509,3 +509,164 @@ test("Direct 200 OK after 402 verifies X-Encore-Digest and rejects tampered dige
   );
 });
 
+test("Test 6: Pinned receipt digest rejects claim swap and verifies byte-exact payload_raw", async () => {
+  const rawOriginal = '{ "z": 1, "a": 2 }';
+  const pinnedDigest = await computeSha256Hex(rawOriginal);
+  const paymentId = "pinned-raw-bytes-test";
+
+  // 6a: payload_raw with non-canonical whitespace/key order verifies byte-exact!
+  const rawOkFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/api/fee-stats") {
+      return jsonResponse(202, {
+        status: "unknown_do_not_repay",
+        payment_id: paymentId,
+        payload_sha256: pinnedDigest,
+      });
+    }
+    if (u.pathname === `/api/receipts/${paymentId}`) {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        payload_sha256: pinnedDigest,
+        settled_tx_hash: "deadbeef".repeat(8),
+      });
+    }
+    if (u.pathname === "/api/recovery/challenge") {
+      return jsonResponse(200, {
+        challenge_nonce: "n1",
+        canonical_message: "msg",
+        expires_at_unix: 1999999999,
+      });
+    }
+    if (u.pathname === "/api/recovery/claim") {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        payload_sha256: pinnedDigest,
+        settled_tx_hash: "deadbeef".repeat(8),
+        payload_raw: rawOriginal,
+        payload: { a: 2, z: 1 },
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  const ok = await encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+    paymentId,
+    fetchImpl: rawOkFetch,
+    pollIntervalMs: 5,
+    pollTimeoutMs: 500,
+    signChallenge: async () => "c2ln",
+  });
+  assert.equal(ok.digestVerified, true);
+  assert.equal(ok.rawText, rawOriginal);
+
+  // 6b: Server swaps both payload AND claimed.payload_sha256 -> rejected against pinned receipt digest!
+  const swappedPayload = { evil: true };
+  const swappedDigest = await computeSha256Hex(JSON.stringify(swappedPayload));
+  const swapFetch = async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/api/fee-stats") {
+      return jsonResponse(202, { status: "unknown_do_not_repay", payment_id: paymentId });
+    }
+    if (u.pathname === `/api/receipts/${paymentId}`) {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        payload_sha256: pinnedDigest,
+      });
+    }
+    if (u.pathname === "/api/recovery/challenge") {
+      return jsonResponse(200, {
+        challenge_nonce: "n2",
+        canonical_message: "msg",
+        expires_at_unix: 1999999999,
+      });
+    }
+    if (u.pathname === "/api/recovery/claim") {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        payload_sha256: swappedDigest,
+        payload: swappedPayload,
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  await assert.rejects(
+    () =>
+      encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+        paymentId,
+        fetchImpl: swapFetch,
+        pollIntervalMs: 5,
+        pollTimeoutMs: 500,
+        signChallenge: async () => "c2ln",
+      }),
+    (err) => err instanceof EncoreRecoveryError && err.code === "digest_mismatch"
+  );
+});
+
+test("Test 7: Security guards (HTTPS enforcement, redirect rejection, unbound browser fetch, strict MCP envelope, unpaid 503 fail-fast)", async () => {
+  // 7a: Remote HTTP rejected before calling pay()
+  let payCalled = false;
+  await assert.rejects(
+    () =>
+      encoreFetch("http://example.com/api/fee-stats", {
+        fetchImpl: async () =>
+          jsonResponse(402, {
+            x402Version: 2,
+            accepts: [{ scheme: "exact", network: "stellar:testnet", amount: "100000" }],
+          }),
+        pay: async () => {
+          payCalled = true;
+          return "sig";
+        },
+      }),
+    (err) => err instanceof EncoreRecoveryError && err.code === "insecure_transport"
+  );
+  assert.equal(payCalled, false);
+
+  // 7b: Unpaid initial 503 fails fast without entering recovery loop
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+        fetchImpl: async () => {
+          calls += 1;
+          return jsonResponse(503, { error: "upstream_unavailable" });
+        },
+      }),
+    (err) => err instanceof EncoreRecoveryError && err.status === 503
+  );
+  assert.equal(calls, 1);
+
+  // 7c: EncoreTenantClient invokes fetchImpl without `this` binding (browser window.fetch safety)
+  //     and defaults empty baseUrl to production origin.
+  let seenThis = "unset";
+  let seenUrl = "";
+  function strictBrowserFetch(url) {
+    seenThis = this;
+    seenUrl = String(url);
+    return Promise.resolve(jsonResponse(200, { name: "Encore402" }));
+  }
+  const client = new EncoreTenantClient({
+    baseUrl: "   ",
+    fetchImpl: strictBrowserFetch,
+  });
+  await client.getAgentCard();
+  assert.equal(seenThis, undefined, "fetchImpl must never be invoked with EncoreTenantClient as `this`");
+  assert.equal(seenUrl, "https://encore402.sieralabs.com/.well-known/agent.json");
+
+  // 7d: Invalid MCP JSON-RPC envelope (HTML or mismatched id) throws invalid_mcp_response
+  const badMcpClient = new EncoreTenantClient({
+    baseUrl: "https://encore402.sieralabs.com",
+    fetchImpl: async () => jsonResponse(200, { jsonrpc: "2.0", id: 999, result: {} }),
+  });
+  await assert.rejects(
+    () => badMcpClient.mcpListTools(),
+    (err) => err instanceof EncoreRecoveryError && err.code === "invalid_mcp_response"
+  );
+});
+
