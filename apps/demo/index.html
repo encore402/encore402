@@ -72,11 +72,16 @@
               <a href="/dashboard?view=inspector" class="btn-ghost">Open Live XDR Inspector</a>
             </div>
 
-            <p class="hero-contrast-readout" data-motion-hero aria-label="Before and after Encore402">
-              <span class="readout-label">Without Encore402:</span>
+            <p
+              class="hero-contrast-readout"
+              data-motion-hero
+              aria-label="Buyer call cost on a dropped 0.01 USDC API request before and after Encore402"
+            >
+              <span class="readout-label">Buyer cost on a $0.01 dropped call:</span>
+              <span class="readout-label">Without</span>
               <strong class="readout-rose">$0.02 (2×)</strong>
               <span class="readout-sep" aria-hidden="true">·</span>
-              <span class="readout-label">With Encore402:</span>
+              <span class="readout-label">With</span>
               <strong class="readout-emerald"
                 >$0.01 · <span id="hero-median-stat">3.7s median</span></strong
               >
@@ -1249,13 +1254,16 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
             <div class="tier-row">
               <div>
                 <h3 class="tier-name">Pay-Per-Recovery via x402 (Headline · Post-Audit)</h3>
-                <div class="tier-price">$0.001–$0.01 USDC / successful recovery</div>
+                <div class="tier-price">$0.001 USDC / successful recovery</div>
               </div>
               <p class="tier-desc">
-                Settled directly over Stellar x402 with zero accounts and zero monthly commitments —
-                <strong>no recovery, no fee</strong> (micro-fee per protected call available as an
-                alternative unit). Stellar's x402 market is still very small today: this pricing is
-                designed for when agent volume arrives, with zero fabricated revenue or customers.
+                Pinned launch fee (1/10th of a $0.01 API call), settled directly over Stellar x402
+                with zero accounts or subscriptions — <strong>no recovery, no fee</strong>. Unit
+                economics example: on 100,000 paid calls at $0.01 ($1,000 volume) with a 4.3% drop
+                rate (4,300 dropped replies), buyers avoid <strong>$43.00</strong> in double-charge
+                risk while the seller pays <strong>$4.30</strong> total (0.43% effective cost, $0
+                on the 95,700 clean calls). Stellar's x402 market is still very small today — zero
+                fabricated revenue or customers; unaudited Testnet reference implementation.
               </p>
             </div>
 
@@ -1268,7 +1276,7 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
                 Full Rust workspace, AES-256-GCM receipt escrow, public Stellar RPC reconciler with
                 <code>FeeBumpTransaction</code> unwrapping, JS/TS SDK, MCP/A2A endpoints,
                 <code>encore_verify</code> CLI auditor, and Docker Compose stack — permanently free
-                to self-host.
+                to self-host ($0 recovery fee when running your own worker).
               </p>
             </div>
 
@@ -1292,9 +1300,10 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
                 x402 lets AI agents pay $0.01 USDC per API call with no accounts and no
                 subscriptions, so charging a mandatory monthly SaaS fee would fight the protocol.
                 Instead, self-hosting the MIT middleware is always <strong>$0</strong>, and hosted
-                recovery charges a <strong>$0.001–$0.01 USDC</strong> micro-fee settled via x402
-                only when a dropped reply is actually recovered (<strong>no recovery, no fee</strong>;
-                micro-fee per protected call as an alternative unit). The optional
+                recovery pins a launch fee of <strong>$0.001 USDC per successful recovery</strong>
+                settled via x402 (<strong>no recovery, no fee</strong> — 1/10th of a $0.01 API
+                call; $4.30 total across 4,300 recovered drops out of 100,000 calls at the 4.3%
+                drop rate, saving $43.00 in double-charge risk). The optional
                 <strong>$29–$99/team/month</strong> Team Reliability Cloud is strictly a second
                 layer for dashboards, a facilitator failure atlas, monitoring, and alerts. Stellar
                 x402 volume is still nascent today — Encore402 is an unaudited Testnet reference
@@ -1346,24 +1355,27 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
         <div class="container">
           <div class="prefooter-cta">
             <div class="prefooter-cta-inner">
-              <span class="eyebrow-tag">STELLAR PROTOCOL 30 · TENANT READY</span>
+              <span class="eyebrow-tag">STELLAR PROTOCOL 30 · NO WALLET REQUIRED</span>
               <h2 id="prefooter-cta-title">
-                Ready to protect your Stellar x402 API from dropped replies?
+                Protect any Stellar x402 GET API in 60 seconds — self-host or inspect first.
               </h2>
               <p>
-                Connect your Stellar wallet to spin up an isolated tenant dashboard with API keys
-                and live receipt auditing — or deploy self-hosted in one command.
+                Deploy the MIT Rust stack in one command, read the full SDK/MCP/A2A integration
+                docs, inspect live Testnet XDR diffs with zero sign-in, or optionally connect a
+                Stellar wallet for a private tenant workspace.
               </p>
               <div class="prefooter-cta-actions">
+                <a href="#drop-in" class="btn-white">Self-Host in 1 Command →</a>
+                <a href="/docs" class="btn-ghost">Read Developer Docs</a>
+                <a href="/dashboard?view=inspector" class="btn-ghost">Open Full XDR Inspector</a>
                 <button
                   type="button"
-                  class="btn-white"
+                  class="btn-ghost"
                   data-open-wallet-modal
                   data-prefooter-cta
                 >
-                  Connect Stellar Wallet →
+                  Connect Wallet (Optional)
                 </button>
-                <a href="/docs" class="btn-ghost">Read Developer Docs</a>
               </div>
             </div>
           </div>
