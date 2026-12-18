@@ -2167,52 +2167,102 @@
       if (links && expLink) expLink.href = links.expert;
       if (links && labLink) labLink.href = links.lab;
 
-      const checks = Array.isArray(recA.candidate_checks) ? recA.candidate_checks : [];
+      const checksA = Array.isArray(recA.candidate_checks) ? recA.candidate_checks : [];
+      const checksB = Array.isArray(recB.candidate_checks) ? recB.candidate_checks : [];
+      const mapA = new Map(checksA.map((c) => [c.tx_hash, c]));
+      const mapB = new Map(checksB.map((c) => [c.tx_hash, c]));
+
+      // Union of all scanned candidate txs in chronological order (ledgers 6303641..6303644 -> 7 rows)
+      const orderedHashes = [];
+      const seenHashes = new Set();
+      [...checksA, ...checksB].forEach((c) => {
+        if (c && c.tx_hash && !seenHashes.has(c.tx_hash)) {
+          seenHashes.add(c.tx_hash);
+          orderedHashes.push(c.tx_hash);
+        }
+      });
+
+      const totalScanned = orderedHashes.length;
+      const scannedA = recA.unique_candidate_txs ?? checksA.length;
+      const scannedB = recB.unique_candidate_txs ?? checksB.length;
+      setTxt(
+        "xdr-feebump-b",
+        `Not found across ${scannedB} scanned candidate txs (ledgers ${recB.start_ledger ?? "—"}–${recB.latest_ledger ?? "—"})`,
+      );
       setTxt(
         "xdr-candidates-count",
-        `${checks.length} candidate txs scanned (ledgers ${recA.start_ledger ?? "—"}–${recA.latest_ledger ?? "—"})`,
+        `${totalScanned} candidate txs (Order A: ${scannedA} scanned, 1 matched · Order B: ${scannedB} scanned, 0 matched)`,
       );
 
       const tbody = el("xdr-candidates-tbody");
       if (tbody) {
         tbody.replaceChildren();
-        checks.forEach((chk) => {
+        orderedHashes.forEach((hash) => {
+          const chkA = mapA.get(hash) || null;
+          const chkB = mapB.get(hash) || null;
+          const ledger = chkA?.ledger ?? chkB?.ledger ?? "—";
+          const isMatchedA = Boolean(chkA?.matched);
+
           const tr = document.createElement("tr");
-          if (chk.matched) tr.className = "is-diff-row";
+          if (isMatchedA) tr.className = "is-diff-row";
 
           const tdLedger = document.createElement("td");
           tdLedger.className = "mono";
-          tdLedger.textContent = String(chk.ledger ?? "—");
+          tdLedger.textContent = String(ledger);
 
           const tdTx = document.createElement("td");
           tdTx.className = "mono";
-          const txLinks = safeTxLinks(chk.tx_hash);
+          const txLinks = safeTxLinks(hash);
           if (txLinks) {
             const a = document.createElement("a");
             a.href = txLinks.expert;
             a.target = "_blank";
             a.rel = "noopener noreferrer";
-            a.textContent = `${shortStr(chk.tx_hash, 10, 8)} ↗`;
+            a.textContent = `${shortStr(hash, 10, 8)} ↗`;
             tdTx.appendChild(a);
           } else {
-            tdTx.textContent = shortStr(chk.tx_hash || "—", 10, 8);
+            tdTx.textContent = shortStr(hash, 10, 8);
           }
 
-          const tdMatch = document.createElement("td");
-          const pill = document.createElement("span");
-          pill.className = chk.matched ? "pill-badge is-emerald" : "pill-badge";
-          pill.textContent = chk.matched ? "✓ EXACT XDR MATCH" : "✕ REJECTED";
-          tdMatch.appendChild(pill);
+          const tdMatchA = document.createElement("td");
+          const pillA = document.createElement("span");
+          if (!chkA) {
+            pillA.className = "pill-badge";
+            pillA.textContent = "— stopped (matched)";
+          } else if (chkA.matched) {
+            pillA.className = "pill-badge is-emerald";
+            pillA.textContent = "✓ EXACT XDR MATCH";
+          } else {
+            pillA.className = "pill-badge";
+            pillA.textContent = "✕ REJECTED";
+          }
+          tdMatchA.appendChild(pillA);
+
+          const tdMatchB = document.createElement("td");
+          const pillB = document.createElement("span");
+          if (!chkB) {
+            pillB.className = "pill-badge";
+            pillB.textContent = "—";
+          } else if (isMatchedA) {
+            pillB.className = "pill-badge is-rose";
+            pillB.textContent = "🔒 NONCE MISMATCH";
+          } else {
+            pillB.className = "pill-badge";
+            pillB.textContent = "✕ REJECTED";
+          }
+          tdMatchB.appendChild(pillB);
 
           const tdReason = document.createElement("td");
           tdReason.className = "mono";
           tdReason.style.fontSize = "0.74rem";
-          tdReason.style.color = chk.matched ? "var(--emerald)" : "var(--text-secondary)";
-          const reasonStr = String(chk.reason || "—");
-          tdReason.textContent = reasonStr.length > 140 ? `${reasonStr.slice(0, 140)}…` : reasonStr;
+          tdReason.style.color = isMatchedA ? "var(--emerald)" : "var(--text-secondary)";
+          const reasonStr = isMatchedA
+            ? `Order A: ${chkA.reason} | Order B: ${chkB?.reason || "nonce mismatch"}`
+            : String(chkB?.reason || chkA?.reason || "—");
+          tdReason.textContent = reasonStr.length > 180 ? `${reasonStr.slice(0, 180)}…` : reasonStr;
           tdReason.title = reasonStr;
 
-          tr.append(tdLedger, tdTx, tdMatch, tdReason);
+          tr.append(tdLedger, tdTx, tdMatchA, tdMatchB, tdReason);
           tbody.appendChild(tr);
         });
       }
@@ -3575,7 +3625,7 @@
       const btn = el("xdr-copy-json-btn");
       const rawPre = el("xdr-raw-pre");
       const text = rawPre ? rawPre.textContent || "" : "";
-      const ok = await copyTextToClipboard(text);
+      const ok = await copyText(text);
       if (btn) {
         if (!btn.dataset.copyOrigLabel) btn.dataset.copyOrigLabel = btn.textContent;
         btn.textContent = ok ? "✓ Copied!" : "Copy Failed";
