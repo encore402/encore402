@@ -1127,12 +1127,12 @@ function initBenchmarkThreeDeck() {
       if (isRestart) restartBarEntry = entry;
     });
 
-    // --- Live Telemetry Scanner Plane (glides smoothly across trials #1..#20) ---
-    const beamGeo = new THREE.PlaneGeometry(0.12, maxHeightUnits + 0.5);
+    // --- Live Telemetry Scanner Plane + Sliding Floor Spotlight Ring ---
+    const beamGeo = new THREE.PlaneGeometry(0.14, maxHeightUnits + 0.5);
     const beamMat = new THREE.MeshBasicMaterial({
       color: 0x34d399,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.48,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -1140,6 +1140,29 @@ function initBenchmarkThreeDeck() {
     scanBeam = new THREE.Mesh(beamGeo, beamMat);
     scanBeam.position.set(startX, (maxHeightUnits + 0.5) / 2, 0.52);
     scene.add(scanBeam);
+
+    // Gliding floor ring & point light that track the active candle (#1 -> #20)
+    const activeFloorRingGeo = new THREE.RingGeometry(0.42, 0.56, 36);
+    const activeFloorRingMat = new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const activeFloorRing = new THREE.Mesh(activeFloorRingGeo, activeFloorRingMat);
+    activeFloorRing.rotation.x = -Math.PI / 2;
+    activeFloorRing.position.set(startX, 0.03, 0);
+    scene.add(activeFloorRing);
+
+    const activeCandleLight = new THREE.PointLight(0x34d399, 3.2, 7.5);
+    activeCandleLight.position.set(startX, 2.2, 1.4);
+    scene.add(activeCandleLight);
+
+    let pinScreenX = null;
+    let pinScreenY = null;
+    let lastPinIdx = -1;
 
     // Rising ambient data sparks above bars
     const sparkCount = 48;
@@ -1268,18 +1291,14 @@ function initBenchmarkThreeDeck() {
         }
       }
 
-      // Live scanner sweep across X
-      const scanPeriod = 10.5;
+      // Live scanner sweep across X (#1 -> #20 continuously)
+      const scanPeriod = 11.0;
       const scanFrac = (t % scanPeriod) / scanPeriod;
-      const scanX = lerp(startX - 0.6, -startX + 0.6, scanFrac);
-      if (scanBeam) {
-        scanBeam.position.x = scanX;
-        scanBeam.visible = !REDUCED_MOTION && hoveredIdx < 0;
-      }
+      const scanX = lerp(startX - 0.35, -startX + 0.35, scanFrac);
 
       // Identify active scanned bar when not hovering
-      let closestScanIdx = -1;
-      let closestDist = 0.55;
+      let closestScanIdx = 0;
+      let closestDist = Infinity;
       for (const b of barEntries) {
         const d = Math.abs(b.x - scanX);
         if (d < closestDist) {
@@ -1287,71 +1306,134 @@ function initBenchmarkThreeDeck() {
           closestScanIdx = b.idx;
         }
       }
-      if (hoveredIdx < 0 && closestScanIdx >= 0 && closestScanIdx !== activeScanIdx && !REDUCED_MOTION) {
+      if (hoveredIdx < 0 && closestScanIdx !== activeScanIdx && !REDUCED_MOTION) {
         activeScanIdx = closestScanIdx;
         updateTelemetryBar(barEntries[closestScanIdx].trial, closestScanIdx, "scan");
       }
 
-      // Update each 3D column height, glow, and pulse
+      const focusedIdx =
+        hoveredIdx >= 0 ? hoveredIdx : activeScanIdx >= 0 ? activeScanIdx : 0;
+      const focusedEntry = barEntries[focusedIdx] || barEntries[0];
+
+      // Sync scanner beam, sliding floor spotlight ring, and active point light to focused candle
+      const activeColorHex = focusedEntry?.isRestart ? 0xfbbf24 : 0x34d399;
+      const targetFocusX = hoveredIdx >= 0 ? focusedEntry.x : scanX;
+      if (scanBeam) {
+        scanBeam.position.x = lerp(scanBeam.position.x, targetFocusX, 0.22);
+        scanBeam.material.color.lerp(new THREE.Color(activeColorHex), 0.18);
+        scanBeam.visible = !REDUCED_MOTION;
+      }
+      activeFloorRing.position.x = lerp(activeFloorRing.position.x, focusedEntry.x, 0.18);
+      activeFloorRing.scale.setScalar(1.0 + Math.sin(t * 5.2) * 0.14);
+      activeFloorRingMat.color.lerp(new THREE.Color(activeColorHex), 0.18);
+      activeCandleLight.position.x = lerp(activeCandleLight.position.x, focusedEntry.x, 0.18);
+      activeCandleLight.position.y = lerp(
+        activeCandleLight.position.y,
+        focusedEntry.currentH + 0.85,
+        0.14,
+      );
+      activeCandleLight.color.lerp(new THREE.Color(activeColorHex), 0.18);
+
+      // Update each 3D candle height, equalizer ripple, glow, and contrast
       for (const b of barEntries) {
         const barDelay = b.idx * 0.042;
         const waveProg = REDUCED_MOTION
           ? 1
           : clamp((elapsedWave - barDelay) / 0.68, 0, 1);
         const easedRise = waveProg >= 1 ? 1 : Math.max(0.02, easeOutBack(waveProg));
-        const breath = REDUCED_MOTION ? 0 : Math.sin(t * 2.1 + b.idx * 0.45) * 0.025;
 
-        const isFocused = hoveredIdx === b.idx || (hoveredIdx < 0 && activeScanIdx === b.idx);
-        b.highlight = lerp(b.highlight, isFocused ? 1 : 0, 0.14);
+        // Continuous living wave + Gaussian proximity ripple around the live scanner
+        const livingWave = REDUCED_MOTION
+          ? 0
+          : Math.sin(t * 2.5 - b.idx * 0.52) * 0.11;
+        const distToFocus = Math.abs(b.x - (hoveredIdx >= 0 ? focusedEntry.x : scanX));
+        const ripple = REDUCED_MOTION ? 0 : Math.exp(-(distToFocus * distToFocus) * 0.65);
 
-        const h = Math.max(0.05, b.targetH * easedRise * (1 + breath + b.highlight * 0.045));
+        const isFocused = focusedIdx === b.idx;
+        b.highlight = lerp(b.highlight, isFocused ? 1 : 0, 0.18);
+
+        // Visible dynamic candle lift on focused bar & smooth neighbor ripple
+        const activeLift = b.highlight * 0.52 + ripple * 0.28;
+        const h = clamp(
+          (b.targetH + activeLift + livingWave) * easedRise,
+          0.16,
+          maxHeightUnits - 0.12,
+        );
         b.currentH = h;
 
-        b.bodyMesh.scale.set(1 + b.highlight * 0.12, h, 1 + b.highlight * 0.12);
+        const radialScale = 1 + b.highlight * 0.28 + ripple * 0.08;
+        b.bodyMesh.scale.set(radialScale, h, radialScale);
         b.bodyMesh.position.y = h / 2;
 
         b.edgeMesh.scale.copy(b.bodyMesh.scale);
         b.edgeMesh.position.y = h / 2;
 
-        b.capMesh.scale.set(1 + b.highlight * 0.12, 1, 1 + b.highlight * 0.12);
-        b.capMesh.position.y = h + 0.03;
+        b.capMesh.scale.set(radialScale * 1.03, 1 + b.highlight * 1.1, radialScale * 1.03);
+        b.capMesh.position.y = h + 0.04;
 
-        b.bodyMat.emissiveIntensity = b.baseEmissive + b.highlight * 0.85;
-        b.edgeMat.opacity = (b.isRestart ? 0.68 : 0.32) + b.highlight * 0.55;
-        b.padMat.opacity = (b.isRestart ? 0.3 : 0.12) + b.highlight * 0.35;
+        // Crisp focus contrast: active candle blazes bright, idle candles stay calmer
+        b.bodyMat.opacity = (b.isRestart ? 0.78 : 0.56) + b.highlight * 0.44 + ripple * 0.16;
+        b.bodyMat.emissiveIntensity = b.baseEmissive * 0.75 + b.highlight * 1.55 + ripple * 0.45;
+        b.edgeMat.opacity = (b.isRestart ? 0.55 : 0.22) + b.highlight * 0.78;
+        b.capMat.opacity = 0.62 + b.highlight * 0.38;
+        b.padMat.opacity = (b.isRestart ? 0.28 : 0.1) + b.highlight * 0.55;
 
         if (b.haloRing) {
-          const pulse = 1 + ((t * 0.9) % 1) * 0.9;
+          const pulse = 1 + ((t * 0.9) % 1) * 0.85;
           b.haloRing.scale.setScalar(pulse);
-          b.haloRing.material.opacity = (1 - ((t * 0.9) % 1)) * 0.72;
+          b.haloRing.material.opacity = (1 - ((t * 0.9) % 1)) * 0.6;
         }
       }
 
-      // Rise ambient data sparks
+      // Rise ambient data sparks (half spawn directly from the currently active candle!)
       if (scanParticles && !REDUCED_MOTION) {
         const pos = scanParticles.geometry.attributes.position;
         for (let i = 0; i < pos.count; i += 1) {
-          let y = pos.getY(i) + scanParticleVelocities[i] * dt;
+          let y = pos.getY(i) + scanParticleVelocities[i] * dt * 1.35;
           if (y > maxHeightUnits) {
-            const b = barEntries[i % barEntries.length];
-            pos.setX(i, b.x + (Math.random() - 0.5) * 0.42);
-            y = 0.25;
+            const sourceBar = i % 2 === 0 ? focusedEntry : barEntries[i % barEntries.length];
+            pos.setX(i, sourceBar.x + (Math.random() - 0.5) * 0.42);
+            pos.setZ(i, (Math.random() - 0.5) * 0.42);
+            y = Math.max(0.2, sourceBar.currentH * 0.75);
           }
           pos.setY(i, y);
         }
         pos.needsUpdate = true;
+        scanParticles.material.color.lerp(new THREE.Color(activeColorHex), 0.15);
       }
 
-      // Project floating HTML badge cleanly above Trial #10 (never overlaps neighbors)
-      if (restartPinEl && restartBarEntry) {
-        projVec.set(restartBarEntry.x, restartBarEntry.currentH + 0.62, 0);
-        projVec.project(camera);
-        const w = stageWrap.clientWidth;
-        const h = stageWrap.clientHeight;
-        const sx = (projVec.x * 0.5 + 0.5) * w;
-        const sy = (-projVec.y * 0.5 + 0.5) * h;
-        restartPinEl.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
-        restartPinEl.hidden = projVec.z > 1 || sx < 24 || sx > w - 24;
+      // Gliding 3D-projected Active Candle Badge (follows Trial #1 -> #20 in sync with bottom bar!)
+      if (restartPinEl && focusedEntry) {
+        if (hoveredIdx >= 0) {
+          restartPinEl.hidden = true;
+        } else {
+          projVec.set(focusedEntry.x, focusedEntry.currentH + 0.55, 0);
+          projVec.project(camera);
+          const w = stageWrap.clientWidth;
+          const h = stageWrap.clientHeight;
+          const targetSx = clamp((projVec.x * 0.5 + 0.5) * w, 92, w - 92);
+          const targetSy = clamp((-projVec.y * 0.5 + 0.5) * h, 42, h - 22);
+          pinScreenX = pinScreenX === null ? targetSx : lerp(pinScreenX, targetSx, 0.22);
+          pinScreenY = pinScreenY === null ? targetSy : lerp(pinScreenY, targetSy, 0.22);
+
+          if (lastPinIdx !== focusedEntry.idx) {
+            lastPinIdx = focusedEntry.idx;
+            const trialNum = focusedEntry.trial.trial ?? focusedEntry.idx + 1;
+            const msTxt = formatMs(focusedEntry.trial.recovery_ms);
+            if (focusedEntry.isRestart) {
+              restartPinEl.textContent = `★ #${trialNum} · RESTART SURVIVED · ${msTxt}`;
+              restartPinEl.classList.add("is-amber");
+              restartPinEl.classList.remove("is-emerald");
+            } else {
+              restartPinEl.textContent = `● #${trialNum} · ${msTxt}`;
+              restartPinEl.classList.add("is-emerald");
+              restartPinEl.classList.remove("is-amber");
+            }
+          }
+
+          restartPinEl.style.transform = `translate(-50%, -100%) translate(${pinScreenX.toFixed(1)}px, ${pinScreenY.toFixed(1)}px)`;
+          restartPinEl.hidden = projVec.z > 1;
+        }
       }
 
       // Project hover tooltip cleanly above hovered bar
