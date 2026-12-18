@@ -8,6 +8,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY db ./db
 COPY apps ./apps
+COPY sdk ./sdk
 COPY evidence ./evidence
 
 RUN cargo build --release --locked --bins

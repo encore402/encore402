@@ -1414,6 +1414,10 @@
       if (urlText) {
         urlText.textContent = `https://encore402.sieralabs.com${state.endpoint} · 0.01 USDC`;
       }
+      const sdkEp = el("wt-sdk-endpoint");
+      const traceEp = el("wt-trace-ep");
+      if (sdkEp) sdkEp.textContent = `'${state.endpoint}'`;
+      if (traceEp) traceEp.textContent = state.endpoint;
       if (readyTitle) {
         readyTitle.textContent = isFee
           ? "Live Stellar Soroban Fee Market · 0.01 USDC"
@@ -1444,7 +1448,9 @@
       const stageBtn = el("stage-run-btn");
       if (heroBtn) {
         heroBtn.disabled = running;
-        heroBtn.textContent = running ? "Running on Stellar Testnet..." : "Simulate Dropped Payment →";
+        heroBtn.textContent = running
+          ? "Running on Stellar Testnet..."
+          : "⚡ Simulate Dropped Payment →";
       }
       if (stageBtn) {
         stageBtn.disabled = running;
@@ -1805,7 +1811,11 @@
           }
           const heroStat = el("hero-median-stat");
           if (heroStat) {
-            heroStat.textContent = `${passed}/${total} live Testnet recoveries (${(Number(medianSec)).toFixed(1)}s median)`;
+            heroStat.textContent = `${Number(medianSec).toFixed(1)}s median`;
+          }
+          const pillVerified = el("hero-pill-verified");
+          if (pillVerified) {
+            pillVerified.textContent = `${passed}/${total}`;
           }
         }
 

@@ -1,3 +1,4 @@
+pub mod agent_protocols;
 pub mod config;
 pub mod handlers;
 pub mod tenant_auth;
@@ -215,6 +216,12 @@ impl SellerState {
 pub fn build_router(state: SellerState) -> Router {
     let public_api = Router::new()
         .route("/healthz", get(handlers::healthz))
+        .route(
+            "/.well-known/agent.json",
+            get(agent_protocols::a2a_agent_card),
+        )
+        .route("/mcp", post(agent_protocols::mcp_rpc))
+        .route("/sdk/encore402.mjs", get(handlers::demo_sdk_mjs))
         .route(
             "/api/evidence/manifest",
             get(handlers::get_evidence_manifest),

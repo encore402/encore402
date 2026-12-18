@@ -1,0 +1,1402 @@
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
+use encore_stellar::{
+    PaymentRequirements, PaymentRequirementsExtra, ResourceInfo, STELLAR_TESTNET_NETWORK,
+    STELLAR_TESTNET_USDC_SAC,
+};
+use serde_json::{Map, Value, json};
+use tracing::{error, warn};
+
+use crate::handlers::{
+    EvidenceLoadError, load_evidence_bundle, receipt_to_public_response,
+    resolve_cookie_or_api_key_tenant,
+};
+use crate::tenant_auth::{extract_api_key_header, extract_session_cookie};
+use crate::{SellerConfig, SellerState};
+
+pub const MAX_MCP_BODY_BYTES: usize = 64 * 1024;
+
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const A2A_PROTOCOL_VERSION: &str = "0.2.0";
+const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const JSONRPC_PARSE_ERROR: i64 = -32700;
+const JSONRPC_INVALID_REQUEST: i64 = -32600;
+const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+const JSONRPC_INVALID_PARAMS: i64 = -32602;
+
+/// Computes the canonical public base URL for a configured domain.
+/// Maps `localhost` to `http://localhost:4020`, preserves `http://` for local loopback
+/// host:port pairs, and uses `https://` for production domains.
+pub(crate) fn public_base_url(domain: &str) -> String {
+    let trimmed = domain.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "http://localhost:4020".to_string();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost" {
+        return "http://localhost:4020".to_string();
+    }
+    if lower.starts_with("localhost:") || lower == "127.0.0.1" || lower.starts_with("127.0.0.1:") {
+        return format!("http://{trimmed}");
+    }
+    format!("https://{trimmed}")
+}
+
+fn format_stroops_as_usdc(stroops: i64) -> String {
+    let whole = stroops / 10_000_000;
+    let frac = (stroops % 10_000_000).abs();
+    let frac_str = format!("{frac:07}");
+    let trimmed = frac_str.trim_end_matches('0');
+    if trimmed.is_empty() {
+        format!("{whole}.0")
+    } else {
+        format!("{whole}.{trimmed}")
+    }
+}
+
+pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
+    let base = public_base_url(&config.domain);
+    json!({
+        "name": "Encore402",
+        "description": "Stripe-grade idempotent recovery middleware for Stellar x402 paid GET APIs. Recovers exact paid responses via public Stellar RPC after dropped /settle replies with zero double charges.",
+        "url": base,
+        "version": SERVICE_VERSION,
+        "protocolVersion": A2A_PROTOCOL_VERSION,
+        "provider": {
+            "organization": "SIERA Labs",
+            "url": "https://sieralabs.com"
+        },
+        "documentationUrl": format!("{base}/docs"),
+        "capabilities": {
+            "streaming": false,
+            "pushNotifications": false,
+            "stateTransitionHistory": true
+        },
+        "authentication": {
+            "schemes": ["Bearer", "X-API-Key", "x402-Stellar-Exact"]
+        },
+        "defaultInputModes": ["application/json"],
+        "defaultOutputModes": ["application/json"],
+        "endpoints": {
+            "mcp": format!("{base}/mcp"),
+            "sdk_esm": format!("{base}/sdk/encore402.mjs"),
+            "evidence_manifest": format!("{base}/api/evidence/manifest"),
+            "paid_endpoints": ["/api/fee-stats", "/api/ledger-head"]
+        },
+        "skills": [
+            {
+                "id": "x402_idempotent_paid_get",
+                "name": "Idempotent x402 Paid GET",
+                "description": "Execute paid Stellar Testnet USDC GET API requests (/api/fee-stats, /api/ledger-head) protected by X-Payment-Id idempotency locks so retries never double-charge.",
+                "tags": ["x402", "stellar", "usdc", "idempotency", "payments"],
+                "examples": [
+                    "Fetch live Stellar x402 payment requirements for /api/fee-stats",
+                    "Call /api/ledger-head with 0.01 USDC exact authorization and X-Payment-Id"
+                ]
+            },
+            {
+                "id": "rpc_settlement_recovery",
+                "name": "Public Stellar RPC Settlement Recovery",
+                "description": "Reconcile dropped /settle replies directly against public Stellar Soroban RPC events and transaction envelopes, then recover the exact AES-256-GCM encrypted payload via Ed25519 ownership proof without repaying.",
+                "tags": ["recovery", "stellar-rpc", "soroban", "ed25519", "zero-double-charge"],
+                "examples": [
+                    "Recover a 202 unknown_do_not_repay receipt after a dropped /settle reply",
+                    "Verify SHA-256 payload digest against on-chain Stellar settlement ledger"
+                ]
+            },
+            {
+                "id": "tenant_receipt_audit",
+                "name": "Tenant Receipt Ledger Audit",
+                "description": "Query isolated per-tenant payment receipts, settlement transaction hashes, compute counts, and recovery counts authenticated via Bearer or X-API-Key.",
+                "tags": ["audit", "receipts", "multi-tenant", "api-key"],
+                "examples": [
+                    "List recent x402 receipts for the authenticated tenant workspace",
+                    "Inspect receipt status and SHA-256 digest by payment_id"
+                ]
+            },
+            {
+                "id": "onchain_evidence_verification",
+                "name": "On-Chain Evidence & Regression Verification",
+                "description": "Retrieve committed Stellar Testnet settlement evidence manifests and 20/20 dropped-settle regression summaries for independent cryptographic verification.",
+                "tags": ["evidence", "verification", "testnet", "regression"],
+                "examples": [
+                    "Load committed evidence/manifest.json and 20/20 regression pass summary",
+                    "Verify settled Stellar Testnet tx hashes and SHA-256 payload digests"
+                ]
+            }
+        ]
+    })
+}
+
+fn a2a_agent_card_response(config: &SellerConfig) -> Response<Body> {
+    let payload = build_a2a_agent_card(config);
+    json_response(StatusCode::OK, &payload, "public, max-age=300")
+}
+
+/// `GET /.well-known/agent.json` — Google A2A Agent Card discovery document.
+pub async fn a2a_agent_card(State(state): State<SellerState>) -> Response<Body> {
+    a2a_agent_card_response(&state.config)
+}
+
+/// `POST /mcp` — Streamable HTTP Model Context Protocol (JSON-RPC 2.0) endpoint.
+pub async fn mcp_rpc(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    handle_mcp_rpc(&state.config, Some(&state), &headers, body).await
+}
+
+async fn handle_mcp_rpc(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    if body.len() > MAX_MCP_BODY_BYTES {
+        return jsonrpc_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Request body exceeds 64 KiB limit",
+        );
+    }
+
+    let raw_value: Value = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(err) => {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                Value::Null,
+                JSONRPC_PARSE_ERROR,
+                &format!("Parse error: {err}"),
+            );
+        }
+    };
+
+    let Some(obj) = raw_value.as_object() else {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: expected JSON-RPC 2.0 object",
+        );
+    };
+
+    let id_field = obj.get("id").cloned();
+    if let Some(ref id_val) = id_field
+        && !(id_val.is_string() || id_val.is_number() || id_val.is_null())
+    {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            Value::Null,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: id must be a string, number, or null",
+        );
+    }
+    let response_id = id_field.clone().unwrap_or(Value::Null);
+
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: jsonrpc must be \"2.0\"",
+        );
+    }
+
+    let Some(method) = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request: method must be a non-empty string",
+        );
+    };
+
+    let params = obj.get("params").cloned();
+
+    match method {
+        "initialize" => jsonrpc_result_response(
+            response_id,
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": {
+                        "listChanged": false
+                    }
+                },
+                "serverInfo": {
+                    "name": "encore402-mcp",
+                    "version": SERVICE_VERSION
+                }
+            }),
+        ),
+        "notifications/initialized" => {
+            if id_field.is_none() || matches!(id_field, Some(Value::Null)) {
+                accepted_empty_response()
+            } else {
+                jsonrpc_result_response(response_id, json!({}))
+            }
+        }
+        "ping" => jsonrpc_result_response(response_id, json!({})),
+        "tools/list" => jsonrpc_result_response(response_id, json!({ "tools": mcp_tools_list() })),
+        "tools/call" => handle_tools_call(config, state, headers, response_id, params).await,
+        unknown => jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_METHOD_NOT_FOUND,
+            &format!("Method not found: {unknown}"),
+        ),
+    }
+}
+
+fn mcp_tools_list() -> Value {
+    json!([
+        {
+            "name": "encore_x402_offer",
+            "description": "Return live Stellar x402 v2 Exact payment requirements (0.01 USDC, USDC SAC contract, payTo, network, facilitator) for a paid Encore402 GET endpoint.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "endpoint": {
+                        "type": "string",
+                        "enum": ["/api/fee-stats", "/api/ledger-head"],
+                        "description": "Paid Encore402 GET endpoint path."
+                    }
+                },
+                "required": ["endpoint"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "encore_get_receipt",
+            "description": "Fetch live receipt state, SHA-256 payload digest, settled Stellar tx hash, ledger, compute_count, and recovery_count from PostgreSQL by payment_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "payment_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "Idempotent X-Payment-Id identifier for the receipt."
+                    }
+                },
+                "required": ["payment_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "encore_list_tenant_receipts",
+            "description": "List isolated payment receipts for the authenticated tenant from PostgreSQL. Requires Authorization: Bearer enc_live_... or X-API-Key header.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "default": 25,
+                        "description": "Maximum number of receipts to return (1..100)."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "encore_get_verified_evidence",
+            "description": "Load the committed Stellar Testnet evidence manifest (evidence/manifest.json) and 20/20 dropped-settle regression summary (evidence/regression_20x.json).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }
+    ])
+}
+
+async fn handle_tools_call(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    response_id: Value,
+    params: Option<Value>,
+) -> Response<Body> {
+    let Some(params_obj) = params.as_ref().and_then(Value::as_object) else {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_INVALID_PARAMS,
+            "Invalid params: expected object with tool name",
+        );
+    };
+
+    let Some(tool_name) = params_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.is_empty())
+    else {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_INVALID_PARAMS,
+            "Invalid params: name must be a non-empty string",
+        );
+    };
+
+    let arguments = match params_obj.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                response_id,
+                JSONRPC_INVALID_PARAMS,
+                "Invalid params: arguments must be a JSON object",
+            );
+        }
+    };
+
+    let result = match tool_name {
+        "encore_x402_offer" => tool_x402_offer(config, &arguments),
+        "encore_get_receipt" => tool_get_receipt(state, &arguments).await,
+        "encore_list_tenant_receipts" => {
+            tool_list_tenant_receipts(state, headers, &arguments).await
+        }
+        "encore_get_verified_evidence" => tool_get_verified_evidence(config).await,
+        unknown => {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                response_id,
+                JSONRPC_INVALID_PARAMS,
+                &format!("Unknown tool: {unknown}"),
+            );
+        }
+    };
+
+    jsonrpc_result_response(response_id, result)
+}
+
+fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
+    let Some(endpoint) = args.get("endpoint").and_then(Value::as_str) else {
+        return mcp_tool_result(
+            json!({
+                "error": "invalid_endpoint",
+                "message": "endpoint is required and must be '/api/fee-stats' or '/api/ledger-head'"
+            }),
+            true,
+        );
+    };
+
+    let description = match endpoint {
+        "/api/fee-stats" => "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
+        "/api/ledger-head" => "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
+        _ => {
+            return mcp_tool_result(
+                json!({
+                    "error": "invalid_endpoint",
+                    "message": "endpoint must be '/api/fee-stats' or '/api/ledger-head'"
+                }),
+                true,
+            );
+        }
+    };
+
+    let base = public_base_url(&config.domain);
+    let resource = ResourceInfo {
+        url: format!("{base}{endpoint}"),
+        description: description.to_string(),
+        mime_type: "application/json".to_string(),
+    };
+    let requirements = PaymentRequirements {
+        scheme: "exact".to_string(),
+        network: STELLAR_TESTNET_NETWORK.to_string(),
+        amount: config.price_stroops.to_string(),
+        asset: STELLAR_TESTNET_USDC_SAC.to_string(),
+        pay_to: config.seller_pay_to.clone(),
+        max_timeout_seconds: 60,
+        extra: PaymentRequirementsExtra {
+            are_fees_sponsored: true,
+        },
+    };
+
+    mcp_tool_result(
+        json!({
+            "x402Version": 2,
+            "endpoint": endpoint,
+            "amountUsdc": format_stroops_as_usdc(config.price_stroops),
+            "amountStroops": config.price_stroops,
+            "network": STELLAR_TESTNET_NETWORK,
+            "asset": STELLAR_TESTNET_USDC_SAC,
+            "payTo": config.seller_pay_to,
+            "facilitator": config.facilitator_url,
+            "stellarRpcUrl": config.stellar_rpc_url,
+            "idempotencyHeader": "X-Payment-Id",
+            "resource": resource,
+            "accepts": [requirements],
+            "recoveryEndpoints": {
+                "receipt": format!("{base}/api/receipts/{{payment_id}}"),
+                "challenge": format!("{base}/api/recovery/challenge"),
+                "claim": format!("{base}/api/recovery/claim")
+            }
+        }),
+        false,
+    )
+}
+
+async fn tool_get_receipt(state: Option<&SellerState>, args: &Map<String, Value>) -> Value {
+    let Some(payment_id) = args
+        .get("payment_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+        })
+    else {
+        return mcp_tool_result(
+            json!({
+                "error": "invalid_payment_id",
+                "message": "payment_id must be 1..=128 non-whitespace printable characters"
+            }),
+            true,
+        );
+    };
+
+    let Some(seller_state) = state else {
+        return mcp_tool_result(
+            json!({
+                "error": "database_unavailable",
+                "message": "PostgreSQL receipt store is not connected"
+            }),
+            true,
+        );
+    };
+
+    match seller_state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => {
+            let public_rec = receipt_to_public_response(rec);
+            let value = serde_json::to_value(public_rec).unwrap_or_else(|_| json!({}));
+            mcp_tool_result(value, false)
+        }
+        Ok(None) => mcp_tool_result(
+            json!({
+                "error": "receipt_not_found",
+                "payment_id": payment_id,
+                "message": format!("No receipt found for payment_id '{payment_id}'")
+            }),
+            true,
+        ),
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "MCP encore_get_receipt DB lookup failed");
+            mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to load receipt from PostgreSQL"
+                }),
+                true,
+            )
+        }
+    }
+}
+
+async fn tool_list_tenant_receipts(
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    args: &Map<String, Value>,
+) -> Value {
+    let limit: i64 = match args.get("limit") {
+        None | Some(Value::Null) => 25,
+        Some(val) => match val.as_i64() {
+            Some(n) if (1..=100).contains(&n) => n,
+            _ => {
+                return mcp_tool_result(
+                    json!({
+                        "error": "invalid_limit",
+                        "message": "limit must be an integer between 1 and 100"
+                    }),
+                    true,
+                );
+            }
+        },
+    };
+
+    let Some(seller_state) = state else {
+        if extract_api_key_header(headers).is_none() && extract_session_cookie(headers).is_none() {
+            return unauthenticated_mcp_tool_error();
+        }
+        return mcp_tool_result(
+            json!({
+                "error": "database_unavailable",
+                "message": "PostgreSQL tenant store is not connected"
+            }),
+            true,
+        );
+    };
+
+    let auth = match resolve_cookie_or_api_key_tenant(seller_state, headers).await {
+        Ok(Some(auth)) => auth,
+        Ok(None) => return unauthenticated_mcp_tool_error(),
+        Err(err) => {
+            error!(error = %err, "MCP encore_list_tenant_receipts auth lookup failed");
+            return mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify tenant authentication"
+                }),
+                true,
+            );
+        }
+    };
+
+    let receipts = match seller_state
+        .db
+        .list_tenant_receipts(&auth.tenant.tenant_id, limit)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            error!(
+                tenant_id = %auth.tenant.tenant_id,
+                error = %err,
+                "MCP encore_list_tenant_receipts DB query failed"
+            );
+            return mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to load tenant receipt ledger"
+                }),
+                true,
+            );
+        }
+    };
+
+    let public_receipts: Vec<_> = receipts
+        .into_iter()
+        .map(receipt_to_public_response)
+        .collect();
+
+    mcp_tool_result(
+        json!({
+            "tenant_id": auth.tenant.tenant_id,
+            "auth_method": auth.auth_method.as_str(),
+            "limit": limit,
+            "count": public_receipts.len(),
+            "receipts": public_receipts
+        }),
+        false,
+    )
+}
+
+async fn tool_get_verified_evidence(config: &SellerConfig) -> Value {
+    match load_evidence_bundle(&config.evidence_dir).await {
+        Ok(bundle) => {
+            let trials_count = bundle
+                .regression_trials
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::len);
+            mcp_tool_result(
+                json!({
+                    "manifest": bundle.manifest,
+                    "regression_summary": bundle.regression_summary,
+                    "regression_trials_count": trials_count
+                }),
+                false,
+            )
+        }
+        Err(EvidenceLoadError::NotFound) => mcp_tool_result(
+            json!({
+                "error": "evidence_manifest_not_found",
+                "message": "Committed evidence/manifest.json was not found"
+            }),
+            true,
+        ),
+        Err(EvidenceLoadError::ReadFailed(err)) => {
+            warn!(error = %err, "MCP encore_get_verified_evidence failed to read manifest");
+            mcp_tool_result(
+                json!({
+                    "error": "evidence_read_error",
+                    "message": "Failed to read committed evidence manifest"
+                }),
+                true,
+            )
+        }
+        Err(EvidenceLoadError::InvalidJson(err)) => {
+            warn!(error = %err, "MCP encore_get_verified_evidence manifest JSON invalid");
+            mcp_tool_result(
+                json!({
+                    "error": "evidence_invalid_json",
+                    "message": "Committed evidence manifest contains invalid JSON"
+                }),
+                true,
+            )
+        }
+    }
+}
+
+fn unauthenticated_mcp_tool_error() -> Value {
+    mcp_tool_result(
+        json!({
+            "error": "unauthorized",
+            "message": "Authentication required: provide Authorization: Bearer enc_live_... or X-API-Key header"
+        }),
+        true,
+    )
+}
+
+fn mcp_tool_result(structured: Value, is_error: bool) -> Value {
+    let text = serde_json::to_string(&structured).unwrap_or_else(|_| "{}".to_string());
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": text
+            }
+        ],
+        "structuredContent": structured,
+        "isError": is_error
+    })
+}
+
+fn jsonrpc_result_response(id: Value, result: Value) -> Response<Body> {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result
+    });
+    json_response(StatusCode::OK, &payload, "no-store")
+}
+
+fn jsonrpc_error_response(
+    status: StatusCode,
+    id: Value,
+    code: i64,
+    message: &str,
+) -> Response<Body> {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message
+        }
+    });
+    json_response(status, &payload, "no-store")
+}
+
+fn accepted_empty_response() -> Response<Body> {
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::ACCEPTED;
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn json_response(status: StatusCode, value: &Value, cache_control: &'static str) -> Response<Body> {
+    let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut resp = Response::new(Body::from(bytes));
+    *resp.status_mut() = status;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::routing::{get, post};
+    use tower_http::cors::CorsLayer;
+
+    use super::*;
+    use crate::handlers::demo_sdk_mjs;
+
+    fn test_config(domain: &str, evidence_dir: String) -> SellerConfig {
+        SellerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: "postgres://unused:unused@127.0.0.1:5432/unused".to_string(),
+            encryption_key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+                .to_string(),
+            stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
+            facilitator_url: "https://testnet.rail402.dev".to_string(),
+            seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
+            domain: domain.to_string(),
+            payload_retention_seconds: 600,
+            price_stroops: 100_000,
+            allow_demo_fault_header: false,
+            demo_buyer_url: None,
+            evidence_dir,
+        }
+    }
+
+    fn workspace_evidence_dir() -> String {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../evidence")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[test]
+    fn public_base_url_handles_prod_and_localhost() {
+        assert_eq!(public_base_url("encore402.dev"), "https://encore402.dev");
+        assert_eq!(public_base_url("localhost"), "http://localhost:4020");
+        assert_eq!(public_base_url("localhost:4020"), "http://localhost:4020");
+        assert_eq!(public_base_url("127.0.0.1:4020"), "http://127.0.0.1:4020");
+        assert_eq!(format_stroops_as_usdc(100_000), "0.01");
+        assert_eq!(format_stroops_as_usdc(10_000_000), "1.0");
+    }
+
+    #[test]
+    fn a2a_agent_card_contains_required_fields_and_skills() {
+        let cfg = test_config("encore402.dev", workspace_evidence_dir());
+        let card = build_a2a_agent_card(&cfg);
+
+        assert_eq!(card["name"], "Encore402");
+        assert_eq!(card["url"], "https://encore402.dev");
+        assert_eq!(card["version"], "0.1.0");
+        assert_eq!(card["protocolVersion"], "0.2.0");
+        assert_eq!(card["provider"]["organization"], "SIERA Labs");
+        assert_eq!(card["provider"]["url"], "https://sieralabs.com");
+        assert_eq!(card["documentationUrl"], "https://encore402.dev/docs");
+        assert_eq!(card["capabilities"]["streaming"], false);
+        assert_eq!(card["capabilities"]["pushNotifications"], false);
+        assert_eq!(card["capabilities"]["stateTransitionHistory"], true);
+        assert_eq!(
+            card["authentication"]["schemes"],
+            json!(["Bearer", "X-API-Key", "x402-Stellar-Exact"])
+        );
+        assert_eq!(card["defaultInputModes"], json!(["application/json"]));
+        assert_eq!(card["defaultOutputModes"], json!(["application/json"]));
+        assert_eq!(card["endpoints"]["mcp"], "https://encore402.dev/mcp");
+        assert_eq!(
+            card["endpoints"]["sdk_esm"],
+            "https://encore402.dev/sdk/encore402.mjs"
+        );
+        assert_eq!(
+            card["endpoints"]["evidence_manifest"],
+            "https://encore402.dev/api/evidence/manifest"
+        );
+        assert_eq!(
+            card["endpoints"]["paid_endpoints"],
+            json!(["/api/fee-stats", "/api/ledger-head"])
+        );
+
+        let skills = card["skills"].as_array().expect("skills array");
+        assert_eq!(skills.len(), 4);
+        let ids: Vec<&str> = skills.iter().filter_map(|s| s["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "x402_idempotent_paid_get",
+                "rpc_settlement_recovery",
+                "tenant_receipt_audit",
+                "onchain_evidence_verification"
+            ]
+        );
+        for skill in skills {
+            assert!(skill["name"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(skill["description"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(skill["tags"].as_array().is_some_and(|a| !a.is_empty()));
+            assert!(skill["examples"].as_array().is_some_and(|a| !a.is_empty()));
+        }
+
+        // Localhost domain maps cleanly to http://localhost:4020
+        let local_cfg = test_config("localhost", workspace_evidence_dir());
+        let local_card = build_a2a_agent_card(&local_cfg);
+        assert_eq!(local_card["url"], "http://localhost:4020");
+        assert_eq!(local_card["endpoints"]["mcp"], "http://localhost:4020/mcp");
+    }
+
+    #[tokio::test]
+    async fn http_a2a_sdk_and_mcp_protocol_end_to_end() {
+        let cfg = Arc::new(test_config("encore402.dev", workspace_evidence_dir()));
+
+        let app = Router::new()
+            .route(
+                "/.well-known/agent.json",
+                get({
+                    let cfg = Arc::clone(&cfg);
+                    move || {
+                        let cfg = Arc::clone(&cfg);
+                        async move { a2a_agent_card_response(&cfg) }
+                    }
+                }),
+            )
+            .route(
+                "/mcp",
+                post({
+                    let cfg = Arc::clone(&cfg);
+                    move |headers: HeaderMap, body: Bytes| {
+                        let cfg = Arc::clone(&cfg);
+                        async move { handle_mcp_rpc(&cfg, None, &headers, body).await }
+                    }
+                }),
+            )
+            .route("/sdk/encore402.mjs", get(demo_sdk_mjs))
+            .layer(CorsLayer::permissive());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. GET /.well-known/agent.json
+        let card_resp = client
+            .get(format!("{base}/.well-known/agent.json"))
+            .header("origin", "https://external-agent.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(card_resp.status(), StatusCode::OK);
+        assert_eq!(
+            card_resp.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_eq!(
+            card_resp.headers().get(CACHE_CONTROL).unwrap(),
+            "public, max-age=300"
+        );
+        assert_eq!(
+            card_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "*"
+        );
+        let card_json: Value = card_resp.json().await.unwrap();
+        assert_eq!(card_json["name"], "Encore402");
+        assert_eq!(card_json["endpoints"]["mcp"], "https://encore402.dev/mcp");
+
+        // 2. GET /sdk/encore402.mjs
+        let sdk_resp = client
+            .get(format!("{base}/sdk/encore402.mjs"))
+            .header("origin", "https://external-app.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sdk_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sdk_resp.headers().get(CONTENT_TYPE).unwrap(),
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            sdk_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "*"
+        );
+        let sdk_body = sdk_resp.text().await.unwrap();
+        assert!(!sdk_body.trim().is_empty());
+
+        // 3. POST /mcp — initialize
+        let init_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test-client", "version": "1.0.0" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(init_resp["jsonrpc"], "2.0");
+        assert_eq!(init_resp["id"], 1);
+        assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init_resp["result"]["serverInfo"]["name"], "encore402-mcp");
+        assert_eq!(
+            init_resp["result"]["capabilities"]["tools"]["listChanged"],
+            false
+        );
+
+        // 4. POST /mcp — notifications/initialized (no id -> 202 Accepted, empty body)
+        let notif_resp = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notif_resp.status(), StatusCode::ACCEPTED);
+        assert!(notif_resp.bytes().await.unwrap().is_empty());
+
+        // 5. POST /mcp — ping
+        let ping_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "ping-1",
+                "method": "ping"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ping_resp["id"], "ping-1");
+        assert_eq!(ping_resp["result"], json!({}));
+
+        // 6. POST /mcp — tools/list
+        let list_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(
+            tool_names,
+            vec![
+                "encore_x402_offer",
+                "encore_get_receipt",
+                "encore_list_tenant_receipts",
+                "encore_get_verified_evidence"
+            ]
+        );
+
+        // 7. POST /mcp — tools/call encore_x402_offer
+        let offer_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_x402_offer",
+                    "arguments": { "endpoint": "/api/fee-stats" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(offer_resp["result"]["isError"], false);
+        assert_eq!(
+            offer_resp["result"]["structuredContent"]["network"],
+            STELLAR_TESTNET_NETWORK
+        );
+        assert_eq!(
+            offer_resp["result"]["structuredContent"]["asset"],
+            STELLAR_TESTNET_USDC_SAC
+        );
+        assert_eq!(
+            offer_resp["result"]["structuredContent"]["amountUsdc"],
+            "0.01"
+        );
+        assert_eq!(
+            offer_resp["result"]["structuredContent"]["payTo"],
+            "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK"
+        );
+        assert_eq!(
+            offer_resp["result"]["structuredContent"]["facilitator"],
+            "https://testnet.rail402.dev"
+        );
+        assert_eq!(offer_resp["result"]["content"][0]["type"], "text");
+
+        // 7b. POST /mcp — tools/call encore_x402_offer (/api/ledger-head + invalid endpoint)
+        let ledger_offer: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "3b",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_x402_offer",
+                    "arguments": { "endpoint": "/api/ledger-head" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ledger_offer["result"]["isError"], false);
+        assert_eq!(
+            ledger_offer["result"]["structuredContent"]["endpoint"],
+            "/api/ledger-head"
+        );
+
+        let bad_offer: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "3c",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_x402_offer",
+                    "arguments": { "endpoint": "/api/unknown" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_offer["result"]["isError"], true);
+        assert_eq!(
+            bad_offer["result"]["structuredContent"]["error"],
+            "invalid_endpoint"
+        );
+
+        // 8. POST /mcp — tools/call encore_get_verified_evidence
+        let evidence_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_get_verified_evidence",
+                    "arguments": {}
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(evidence_resp["result"]["isError"], false);
+        assert_eq!(
+            evidence_resp["result"]["structuredContent"]["manifest"]["network"],
+            "stellar:testnet"
+        );
+        assert_eq!(
+            evidence_resp["result"]["structuredContent"]["regression_summary"]["trials_passed"],
+            20
+        );
+        assert_eq!(
+            evidence_resp["result"]["structuredContent"]["regression_summary"]["all_passed"],
+            true
+        );
+
+        // 9. POST /mcp — tools/call encore_list_tenant_receipts (unauthenticated -> isError: true)
+        let unauth_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_list_tenant_receipts",
+                    "arguments": { "limit": 10 }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp["result"]["isError"], true);
+        assert_eq!(
+            unauth_resp["result"]["structuredContent"]["error"],
+            "unauthorized"
+        );
+
+        // 9b. Invalid limit and invalid payment_id return structured MCP tool errors.
+        let bad_limit_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "5b",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_list_tenant_receipts",
+                    "arguments": { "limit": 500 }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_limit_resp["result"]["isError"], true);
+        assert_eq!(
+            bad_limit_resp["result"]["structuredContent"]["error"],
+            "invalid_limit"
+        );
+
+        let bad_pid_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "5c",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_get_receipt",
+                    "arguments": { "payment_id": "   " }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_pid_resp["result"]["isError"], true);
+        assert_eq!(
+            bad_pid_resp["result"]["structuredContent"]["error"],
+            "invalid_payment_id"
+        );
+
+        // 10. POST /mcp — unknown method -> -32601 Method not found
+        let unknown_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "resources/nonexistent"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unknown_resp["id"], 6);
+        assert_eq!(unknown_resp["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
+
+        // 10b. Unknown tool -> -32602 Invalid params; wrong jsonrpc -> -32600 Invalid Request.
+        let unknown_tool_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "6b",
+                "method": "tools/call",
+                "params": { "name": "nonexistent_tool", "arguments": {} }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unknown_tool_resp["error"]["code"], JSONRPC_INVALID_PARAMS);
+
+        let invalid_req_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "1.0",
+                "id": "6c",
+                "method": "ping"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(invalid_req_resp["error"]["code"], JSONRPC_INVALID_REQUEST);
+
+        // 11. POST /mcp — invalid JSON -> -32700 Parse error
+        let parse_err_resp: Value = client
+            .post(format!("{base}/mcp"))
+            .header(CONTENT_TYPE, "application/json")
+            .body("{not valid json")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(parse_err_resp["error"]["code"], JSONRPC_PARSE_ERROR);
+
+        // 12. POST /mcp — oversized body > 64 KiB -> 413 Payload Too Large
+        let oversized = vec![b' '; MAX_MCP_BODY_BYTES + 1];
+        let big_resp = client
+            .post(format!("{base}/mcp"))
+            .body(oversized)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(big_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_router_db_backed_receipts_when_database_url_set() {
+        let Ok(db_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        if db_url.trim().is_empty() {
+            return;
+        }
+
+        let mut cfg = test_config("encore402.dev", workspace_evidence_dir());
+        cfg.database_url = db_url;
+        let state = SellerState::from_config(cfg).await.expect("seller state");
+        let db = state.db.clone();
+        let app = crate::build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Provision a tenant + API key + receipt in DB.
+        let wallet = crate::tenant_auth::generate_ephemeral_guest_wallet();
+        let tenant = db
+            .upsert_tenant(
+                &wallet,
+                "freighter",
+                "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
+                600,
+            )
+            .await
+            .unwrap();
+        let (plaintext_key, key_prefix, key_hash) = crate::tenant_auth::generate_tenant_api_key();
+        db.create_tenant_api_key(&tenant.tenant_id, "MCP Test Key", &key_prefix, &key_hash)
+            .await
+            .unwrap();
+
+        let pid = format!("mcp-test-{}", uuid::Uuid::new_v4().simple());
+        db.lock_pending_receipt(&encore_db::NewPendingReceipt {
+            payment_id: pid.clone(),
+            payer_address: wallet,
+            recipient_address: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK"
+                .to_string(),
+            network: STELLAR_TESTNET_NETWORK.to_string(),
+            asset_contract: STELLAR_TESTNET_USDC_SAC.to_string(),
+            amount_stroops: 100_000,
+            request_fingerprint: format!("fp-{pid}"),
+            auth_nonce: 4242,
+            signature_expiration_ledger: 999_999,
+            auth_entry_fingerprint: format!("entry-{pid}"),
+            auth_intent_fingerprint: format!("intent-{pid}"),
+            start_ledger: 100,
+            payload_ciphertext: vec![1, 2, 3],
+            payload_nonce: vec![0; 12],
+            payload_sha256: "ab".repeat(32),
+            retention_seconds: 600,
+        })
+        .await
+        .unwrap();
+        db.attach_receipt_to_tenant(&pid, &tenant.tenant_id)
+            .await
+            .unwrap();
+
+        // Verify mounted routes on build_router directly:
+        let card = client
+            .get(format!("{base}/.well-known/agent.json"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(card.status(), StatusCode::OK);
+
+        let sdk = client
+            .get(format!("{base}/sdk/encore402.mjs"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sdk.status(), StatusCode::OK);
+
+        // encore_get_receipt returns the live DB receipt.
+        let get_rec: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_get_receipt",
+                    "arguments": { "payment_id": pid }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(get_rec["result"]["isError"], false);
+        assert_eq!(get_rec["result"]["structuredContent"]["payment_id"], pid);
+
+        // encore_list_tenant_receipts authenticated via Authorization: Bearer enc_live_...
+        let list_rec: Value = client
+            .post(format!("{base}/mcp"))
+            .header("authorization", format!("Bearer {plaintext_key}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_list_tenant_receipts",
+                    "arguments": { "limit": 5 }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list_rec["result"]["isError"], false);
+        assert_eq!(
+            list_rec["result"]["structuredContent"]["tenant_id"],
+            tenant.tenant_id
+        );
+        assert!(
+            list_rec["result"]["structuredContent"]["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["payment_id"] == pid)
+        );
+
+        server.abort();
+    }
+}

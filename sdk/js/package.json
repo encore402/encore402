@@ -1,0 +1,37 @@
+{
+  "name": "@encore402/sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency ESM SDK for Encore402: deterministic zero-txHash recovery for Stellar x402 v2 Exact paid APIs, plus Tenant, MCP, and A2A clients.",
+  "type": "module",
+  "main": "./encore402.mjs",
+  "types": "./encore402.d.ts",
+  "exports": {
+    ".": {
+      "types": "./encore402.d.ts",
+      "import": "./encore402.mjs"
+    }
+  },
+  "files": [
+    "encore402.mjs",
+    "encore402.d.ts",
+    "package.json"
+  ],
+  "scripts": {
+    "test": "node --test encore402.test.mjs"
+  },
+  "keywords": [
+    "encore402",
+    "x402",
+    "stellar",
+    "soroban",
+    "usdc",
+    "mcp",
+    "a2a",
+    "payments",
+    "recovery"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

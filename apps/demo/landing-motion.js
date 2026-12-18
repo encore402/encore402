@@ -1561,121 +1561,16 @@ function initBenchmarkThreeDeck() {
 }
 
 /* ============================================================================
-   4. MAGIC STAGE AMBIENT PREVIEW LOOP (STOPS IMMEDIATELY ON REAL TESTNET RUN)
+   4. MAGIC STAGE CURSOR-GUIDED 4-SCENE WALKTHROUGH (STOPS ON REAL TESTNET RUN)
    ============================================================================ */
 
 function initStagePreviewLoop() {
-  const readyState = document.getElementById("stage-state-ready");
-  const ribbon = document.getElementById("stage-preview-ribbon");
-  const stepEl = document.getElementById("preview-ribbon-step");
-  const msgEl = document.getElementById("preview-ribbon-msg");
-  const wireSteps = Array.from(document.querySelectorAll(".wire-step[data-wire-step]"));
-  if (!readyState || !ribbon || !stepEl || !msgEl || wireSteps.length === 0) return;
-
-  const frames = [
-    {
-      step: 1,
-      tone: "active",
-      ribbonClass: "",
-      label: "STEP 1/5 · 402 OFFER",
-      msg: "AI agent signs a 0.01 USDC exact Soroban transfer authorization.",
-    },
-    {
-      step: 2,
-      tone: "active",
-      ribbonClass: "",
-      label: "STEP 2/5 · AES-256 VAULT",
-      msg: "Seller computes once, encrypts response + SHA-256 in Postgres BEFORE /settle.",
-    },
-    {
-      step: 3,
-      tone: "warning",
-      ribbonClass: "is-amber",
-      label: "STEP 3/5 · ⚡ /SETTLE DROPPED",
-      msg: "Facilitator reply drops mid-flight (0 txHash). HTTP 202 tells agent: do not pay again.",
-    },
-    {
-      step: 4,
-      tone: "active",
-      ribbonClass: "",
-      label: "STEP 4/5 · PUBLIC STELLAR RPC",
-      msg: "Worker scans getEvents, unwraps FeeBump XDR, and matches exact Soroban auth nonce.",
-    },
-    {
-      step: 5,
-      tone: "done",
-      ribbonClass: "is-emerald",
-      label: "STEP 5/5 · ✓ RECOVERED ($0.01)",
-      msg: "Ed25519 claim unlocks byte-identical response — twin unpaid Order B stays locked (409).",
-    },
-  ];
-
-  let idx = 0;
-  let liveActive = false;
-  let timerId = null;
-
-  function clearPreviewWireAttrs() {
-    for (const el of wireSteps) {
-      el.removeAttribute("data-preview");
-    }
-  }
-
-  function applyFrame(i) {
-    if (liveActive || readyState.hidden) {
-      clearPreviewWireAttrs();
-      return;
-    }
-    const f = frames[i % frames.length];
-    stepEl.textContent = f.label;
-    msgEl.textContent = f.msg;
-    ribbon.classList.remove("is-amber", "is-emerald");
-    if (f.ribbonClass) ribbon.classList.add(f.ribbonClass);
-
-    for (const el of wireSteps) {
-      const n = Number(el.getAttribute("data-wire-step"));
-      if (n === f.step) {
-        el.setAttribute("data-preview", f.tone);
-      } else {
-        el.removeAttribute("data-preview");
-      }
-    }
-  }
-
-  function startLoop() {
-    if (REDUCED_MOTION || timerId !== null) return;
-    applyFrame(idx);
-    timerId = window.setInterval(() => {
-      if (liveActive || readyState.hidden || document.hidden) return;
-      idx = (idx + 1) % frames.length;
-      applyFrame(idx);
-    }, 2400);
-  }
-
-  function stopLoop() {
-    if (timerId !== null) {
-      window.clearInterval(timerId);
-      timerId = null;
-    }
-    clearPreviewWireAttrs();
-  }
-
-  window.addEventListener("encore:stage-state", (ev) => {
-    const st = ev.detail?.state;
-    if (st === "idle") {
-      liveActive = false;
-      startLoop();
-    } else {
-      liveActive = true;
-      stopLoop();
-    }
-  });
-
-  // Also sync dynamic median latency into the Hero contrast strip (supports both pre- and post-manifest boot)
+  // Always sync dynamic median latency into Hero contrast pill (pre- & post-manifest)
   const syncHeroMedian = (summary) => {
     const medianMs = summary?.recovery_latency?.median_ms;
-    const outcomeEl = document.getElementById("hero-contrast-outcome");
-    if (outcomeEl && typeof medianMs === "number" && Number.isFinite(medianMs)) {
-      outcomeEl.textContent = `✓ $0.01 Total · ${(medianMs / 1000).toFixed(1)}s Median`;
+    const statEl = document.getElementById("hero-median-stat");
+    if (statEl && typeof medianMs === "number" && Number.isFinite(medianMs)) {
+      statEl.textContent = `${(medianMs / 1000).toFixed(1)}s median`;
     }
   };
   window.addEventListener("encore:bench-data", (ev) => {
@@ -1685,8 +1580,292 @@ function initStagePreviewLoop() {
     syncHeroMedian(window.__ENCORE_BENCH_SUMMARY__);
   }
 
-  applyFrame(0);
-  startLoop();
+  const readyState = document.getElementById("stage-state-ready");
+  const walkthrough = document.getElementById("stage-motion-walkthrough");
+  const viewport = document.getElementById("stage-wt-viewport");
+  const cursor = document.getElementById("stage-demo-cursor");
+  const ripple = document.getElementById("stage-demo-ripple");
+  const progressFill = document.getElementById("wt-progress-fill");
+  const wireSteps = Array.from(document.querySelectorAll(".wire-step[data-wire-step]"));
+
+  if (!readyState || !walkthrough || !viewport) return;
+
+  const pills = Array.from(walkthrough.querySelectorAll(".wt-pill[data-wt-scene]"));
+  const panels = Array.from(walkthrough.querySelectorAll(".wt-scene[data-wt-panel]"));
+  if (pills.length === 0 || panels.length === 0) return;
+
+  const scenes = [
+    {
+      id: 1,
+      duration: 2600,
+      rippleTone: "",
+      viewportFx: "",
+      wireMap: { 1: "active" },
+    },
+    {
+      id: 2,
+      duration: 2600,
+      rippleTone: "",
+      viewportFx: "",
+      wireMap: { 1: "done", 2: "active" },
+    },
+    {
+      id: 3,
+      duration: 2500,
+      rippleTone: "is-amber",
+      viewportFx: "is-drop-flash",
+      wireMap: { 1: "done", 2: "done", 3: "warning", 4: "active" },
+    },
+    {
+      id: 4,
+      duration: 2800,
+      rippleTone: "",
+      viewportFx: "is-unlock-burst",
+      wireMap: { 1: "done", 2: "done", 3: "done", 4: "done", 5: "done" },
+    },
+  ];
+
+  let currentIdx = REDUCED_MOTION ? 3 : 0;
+  let liveActive = false;
+  let inViewport = true;
+  let seqToken = 0;
+  let pendingTimers = [];
+  let cursorInitialized = false;
+
+  function scheduleTimer(fn, ms) {
+    const id = window.setTimeout(fn, ms);
+    pendingTimers.push(id);
+    return id;
+  }
+
+  function clearScheduled() {
+    for (const id of pendingTimers) {
+      window.clearTimeout(id);
+    }
+    pendingTimers = [];
+  }
+
+  function clearPreviewWireAttrs() {
+    for (const stepEl of wireSteps) {
+      stepEl.removeAttribute("data-preview");
+    }
+  }
+
+  function clearPressedStates() {
+    viewport.querySelectorAll(".is-pressed").forEach((node) => {
+      node.classList.remove("is-pressed");
+    });
+    if (cursor) cursor.classList.remove("is-clicking");
+  }
+
+  function applyWirePreview(wireMap) {
+    if (liveActive || readyState.hidden) {
+      clearPreviewWireAttrs();
+      return;
+    }
+    for (const stepEl of wireSteps) {
+      const n = Number(stepEl.getAttribute("data-wire-step"));
+      const tone = wireMap[n];
+      if (tone) {
+        stepEl.setAttribute("data-preview", tone);
+      } else {
+        stepEl.removeAttribute("data-preview");
+      }
+    }
+  }
+
+  function setSceneDOM(scene) {
+    walkthrough.setAttribute("data-active-scene", String(scene.id));
+    if (progressFill) {
+      progressFill.style.width = `${(scene.id / scenes.length) * 100}%`;
+    }
+    pills.forEach((pill) => {
+      const active = Number(pill.getAttribute("data-wt-scene")) === scene.id;
+      pill.classList.toggle("is-active", active);
+      pill.setAttribute("aria-selected", String(active));
+    });
+    panels.forEach((panel) => {
+      const active = Number(panel.getAttribute("data-wt-panel")) === scene.id;
+      panel.hidden = !active;
+      panel.classList.toggle("is-active", active);
+    });
+    viewport.classList.remove("is-drop-flash", "is-unlock-burst");
+    applyWirePreview(scene.wireMap);
+  }
+
+  function triggerReveal(scene) {
+    const revealEl = viewport.querySelector(`[data-wt-reveal="${scene.id}"]`);
+    if (revealEl) revealEl.classList.add("is-revealed");
+    viewport.classList.remove("is-drop-flash", "is-unlock-burst");
+    if (scene.viewportFx) viewport.classList.add(scene.viewportFx);
+  }
+
+  function playScene(idx, holdDurationOverride = null) {
+    if (liveActive || readyState.hidden) return;
+    clearScheduled();
+    clearPressedStates();
+    seqToken += 1;
+    const myToken = seqToken;
+    currentIdx = ((idx % scenes.length) + scenes.length) % scenes.length;
+    const scene = scenes[currentIdx];
+
+    setSceneDOM(scene);
+
+    // Reset reveal state unless reduced motion
+    const revealEl = viewport.querySelector(`[data-wt-reveal="${scene.id}"]`);
+    if (revealEl) {
+      if (REDUCED_MOTION) {
+        revealEl.classList.add("is-revealed");
+      } else {
+        revealEl.classList.remove("is-revealed");
+      }
+    }
+
+    if (REDUCED_MOTION) {
+      if (cursor) cursor.classList.remove("is-visible");
+      triggerReveal(scene);
+      return;
+    }
+
+    if (!inViewport || document.hidden) {
+      triggerReveal(scene);
+      return;
+    }
+
+    // Animate SVG cursor to the scene's interactive target and trigger a click ripple
+    const targetEl = viewport.querySelector(`[data-wt-target="${scene.id}"]`);
+    if (cursor && targetEl) {
+      scheduleTimer(() => {
+        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        const vpRect = viewport.getBoundingClientRect();
+        const tRect = targetEl.getBoundingClientRect();
+        if (vpRect.width <= 0 || tRect.width <= 0) {
+          triggerReveal(scene);
+          return;
+        }
+        const tx = clamp(tRect.left - vpRect.left + tRect.width * 0.54, 18, vpRect.width - 28);
+        const ty = clamp(tRect.top - vpRect.top + tRect.height * 0.55, 18, vpRect.height - 28);
+
+        if (!cursorInitialized) {
+          cursorInitialized = true;
+          const startX = clamp(tx - 64, 18, vpRect.width - 28);
+          const startY = clamp(ty + 42, 18, vpRect.height - 28);
+          cursor.style.transition = "none";
+          cursor.style.transform = `translate3d(${startX.toFixed(1)}px, ${startY.toFixed(1)}px, 0)`;
+          void cursor.offsetWidth;
+          cursor.style.transition = "";
+        }
+
+        cursor.classList.add("is-visible");
+        requestAnimationFrame(() => {
+          if (seqToken !== myToken || liveActive || readyState.hidden) return;
+          cursor.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
+        });
+      }, 60);
+
+      // Fire click press + ripple when cursor arrives
+      scheduleTimer(() => {
+        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        cursor.classList.add("is-clicking");
+        targetEl.classList.add("is-pressed");
+        if (ripple) {
+          ripple.classList.remove("is-popping", "is-amber");
+          void ripple.offsetWidth;
+          if (scene.rippleTone) ripple.classList.add(scene.rippleTone);
+          ripple.classList.add("is-popping");
+        }
+      }, 700);
+
+      // Release click & reveal outcome
+      scheduleTimer(() => {
+        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        cursor.classList.remove("is-clicking");
+        targetEl.classList.remove("is-pressed");
+        triggerReveal(scene);
+      }, 860);
+    } else {
+      scheduleTimer(() => {
+        if (seqToken !== myToken || liveActive || readyState.hidden) return;
+        triggerReveal(scene);
+      }, 320);
+    }
+
+    // Auto-advance to next scene
+    const nextDelay = holdDurationOverride ?? scene.duration;
+    scheduleTimer(() => {
+      if (seqToken !== myToken || liveActive || readyState.hidden || !inViewport || document.hidden) {
+        return;
+      }
+      playScene((currentIdx + 1) % scenes.length);
+    }, nextDelay);
+  }
+
+  function stopWalkthrough() {
+    seqToken += 1;
+    clearScheduled();
+    clearPressedStates();
+    clearPreviewWireAttrs();
+    viewport.classList.remove("is-drop-flash", "is-unlock-burst");
+    if (cursor) cursor.classList.remove("is-visible");
+  }
+
+  // Clickable scene pills for instant manual inspection
+  pills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      if (liveActive || readyState.hidden) return;
+      const targetId = Number(pill.getAttribute("data-wt-scene"));
+      const targetIdx = scenes.findIndex((s) => s.id === targetId);
+      if (targetIdx >= 0) {
+        playScene(targetIdx, 6000);
+      }
+    });
+  });
+
+  // Instant handoff to real Testnet run
+  window.addEventListener("encore:stage-state", (ev) => {
+    const st = ev.detail?.state;
+    if (st === "idle") {
+      liveActive = false;
+      if (inViewport && !document.hidden) {
+        playScene(currentIdx);
+      }
+    } else {
+      liveActive = true;
+      stopWalkthrough();
+    }
+  });
+
+  // Pause loop when off-screen to save CPU
+  if (typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver(
+      (entries) => {
+        const vis = entries[0]?.isIntersecting ?? true;
+        inViewport = vis;
+        if (!vis) {
+          seqToken += 1;
+          clearScheduled();
+          clearPressedStates();
+        } else if (!liveActive && !readyState.hidden && !REDUCED_MOTION && !document.hidden) {
+          playScene(currentIdx);
+        }
+      },
+      { threshold: 0.1 },
+    );
+    io.observe(walkthrough);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      seqToken += 1;
+      clearScheduled();
+      clearPressedStates();
+    } else if (!liveActive && !readyState.hidden && inViewport && !REDUCED_MOTION) {
+      playScene(currentIdx);
+    }
+  });
+
+  // Initial boot: static Scene 4 under reduced motion, or smooth Scene 1 -> 4 cursor loop
+  playScene(currentIdx);
 }
 
 /* ============================================================================

@@ -189,6 +189,9 @@ flowchart LR
 | `GET /api/receipts/{payment_id}` | Read current receipt status, reconciliation metadata, matched `settled_tx_hash`, `settled_ledger`, `compute_count`, and `recovery_count`. |
 | `POST /api/recovery/challenge` | Mint a short-lived, single-use Ed25519 ownership challenge bound to `payment_id`, domain, and payer address. |
 | `POST /api/recovery/claim` | Verify the payer's Ed25519 signature over the challenge and return the exact original paid response bytes (or `409 Conflict` if unpaid, or `410 Gone` with settlement proof after payload retention expiry). |
+| `GET /sdk/encore402.mjs` | Serves the zero-dependency drop-in ESM SDK (`encoreFetch`, `EncoreTenantClient`, `computeSha256Hex`). |
+| `POST /mcp` | Live Streamable HTTP Model Context Protocol (JSON-RPC 2.0) server exposing `encore_x402_offer`, `encore_get_receipt`, `encore_list_tenant_receipts`, and `encore_get_verified_evidence`. |
+| `GET /.well-known/agent.json` | Google A2A discovery Agent Card publishing Encore402's paid endpoints, MCP server, SDK URL, and recovery/audit skills. |
 | `GET /api/evidence/manifest` | Serve the committed [`evidence/manifest.json`](evidence/manifest.json) on-chain proof bundle. |
 
 ### 2. Multi-Tenant Authentication (SIWS / SEP-43 & Guest Sandbox — Same-Origin)
@@ -229,6 +232,60 @@ Example programmatic tenant query with an `enc_live_...` key:
 curl -sS https://encore402.sieralabs.com/api/tenant/receipts \
   -H "Authorization: Bearer enc_live_your_key_here"
 # Also accepted via: -H "X-API-Key: enc_live_your_key_here"
+```
+
+---
+
+## Drop-In SDK, Live MCP & A2A Integration
+
+Encore402 ships a zero-dependency ESM SDK (`sdk/js/encore402.mjs` + TypeScript declarations `sdk/js/encore402.d.ts`), a live Streamable HTTP **MCP** server (`POST /mcp`), and a Google **A2A Agent Card** (`GET /.well-known/agent.json`) so agents and apps can integrate with zero npm install.
+
+### 1. Zero-Install HTTPS ESM SDK (`encoreFetch` & `EncoreTenantClient`)
+
+`encoreFetch` guarantees `pay()` is called **at most once**. If `/settle` drops (`202 Accepted` or `502`/`503`/`504`), it automatically polls `/api/receipts/{paymentId}`, signs the single-use Ed25519 challenge, claims the exact bytes, and verifies SHA-256 via Web Crypto:
+
+```js
+import {
+  encoreFetch,
+  EncoreTenantClient,
+} from "https://encore402.sieralabs.com/sdk/encore402.mjs";
+
+const res = await encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+  pay: async (requirements, { paymentId }) => signX402Payment(requirements, paymentId),
+  signChallenge: async (canonicalMessage) => signStellarMessage(canonicalMessage),
+});
+
+// Programmatic tenant ledger, A2A discovery, and MCP JSON-RPC 2.0 client
+const client = new EncoreTenantClient({
+  baseUrl: "https://encore402.sieralabs.com",
+  apiKey: process.env.ENCORE402_API_KEY, // Mint in /dashboard (enc_live_...)
+});
+const { receipts } = await client.listReceipts();
+const tools = await client.mcpListTools();
+```
+
+Run the zero-dependency SDK unit test suite locally (`Node 20+`):
+
+```bash
+node --test sdk/js/encore402.test.mjs
+```
+
+### 2. Live MCP Server (`POST /mcp`) & A2A Agent Card (`GET /.well-known/agent.json`)
+
+```bash
+# Discover MCP tools (encore_x402_offer, encore_get_receipt, encore_list_tenant_receipts, encore_get_verified_evidence)
+curl -sS -X POST https://encore402.sieralabs.com/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq .
+
+# Query tenant-scoped receipts over MCP with a Bearer API key
+curl -sS -X POST https://encore402.sieralabs.com/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer enc_live_your_key_here" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"encore_list_tenant_receipts","arguments":{"limit":10}}}' | jq .
+
+# Fetch Google A2A Agent Card discovery document
+curl -sS https://encore402.sieralabs.com/.well-known/agent.json | jq .
 ```
 
 ---

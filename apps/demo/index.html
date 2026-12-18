@@ -47,53 +47,45 @@
         <div class="hero-inner">
           <div class="hero-pill" data-motion-hero>
             <span class="hero-pill-dot" aria-hidden="true"></span>
-            <span>FOR AI AGENTS &amp; PAID APIs ON STELLAR · 4.3% x402 NON-DELIVERY SOLVED</span>
+            <span
+              >STELLAR x402 · <span id="hero-pill-verified">20/20</span> TESTNET VERIFIED · 4.3%
+              NON-DELIVERY SOLVED</span
+            >
           </div>
 
           <h1 data-motion-hero>
             Paid. Connection dropped.
-            <span class="hero-accent">Recover the response — never pay twice.</span>
+            <span class="hero-accent"
+              >Recover the response — <em class="hero-editorial">never pay twice.</em></span
+            >
           </h1>
 
           <p class="hero-lead" data-motion-hero>
-            <strong>Stripe-grade idempotency for on-chain Stellar x402 APIs.</strong> When an AI
-            agent pays $0.01 USDC and the network drops, 5 of 10 APIs double-charge on retry —
-            Encore402 recovers the exact paid response on-chain via public Stellar RPC.
+            <strong>Stripe-grade idempotency for Stellar x402 APIs.</strong> When an AI agent pays
+            $0.01 USDC and the network drops, Encore402 recovers the exact response on-chain — zero
+            double charges.
           </p>
 
           <div class="hero-actions" data-motion-hero>
             <button id="hero-run-btn" type="button" class="btn-white">
-              Simulate Dropped Payment →
+              ⚡ Simulate Dropped Payment →
             </button>
-            <a href="/dashboard" class="btn-ghost">Open Operator Dashboard</a>
+            <a href="/dashboard" class="btn-ghost">Open Dashboard</a>
           </div>
 
-          <!-- 3-SECOND INSTANT BEFORE / AFTER VALUE CONTRAST (STACKED TIMELINE ROWS) -->
-          <div class="hero-contrast" data-motion-hero aria-label="Before and after Encore402">
-            <div class="contrast-row is-without">
-              <span class="contrast-tag is-rose">WITHOUT ENCORE402</span>
-              <span class="contrast-flow">
-                Agent pays $0.01 → Network drops (0 txHash) → Blind retry
-              </span>
-              <span class="contrast-outcome is-rose">✕ $0.02 Charged (2×)</span>
-            </div>
-            <div class="contrast-row is-with">
-              <span class="contrast-tag is-emerald">WITH ENCORE402</span>
-              <span class="contrast-flow">
-                Agent pays $0.01 → Network drops → On-chain RPC recovers exact bytes
-              </span>
-              <span class="contrast-outcome is-emerald" id="hero-contrast-outcome"
-                >✓ $0.01 Total · 3.7s Median</span
+          <!-- SINGLE-LINE BEFORE / AFTER CONTRAST PILL -->
+          <div class="hero-contrast-pill" data-motion-hero aria-label="Before and after Encore402">
+            <span class="contrast-pill-item is-without">
+              <span class="contrast-pill-label">Without Encore402:</span>
+              <strong class="contrast-pill-val is-rose">$0.02 (2× charged)</strong>
+            </span>
+            <span class="contrast-pill-sep" aria-hidden="true">·</span>
+            <span class="contrast-pill-item is-with" id="hero-contrast-outcome">
+              <span class="contrast-pill-label">With Encore402:</span>
+              <strong class="contrast-pill-val is-emerald"
+                >$0.01 · <span id="hero-median-stat">3.7s median</span></strong
               >
-            </div>
-          </div>
-
-          <div class="hero-proof-strip" data-motion-hero aria-label="Verified highlights">
-            <span>Zero private facilitator APIs</span>
-            <span class="hero-proof-sep" aria-hidden="true">·</span>
-            <span>Survives mid-flight server restart</span>
-            <span class="hero-proof-sep" aria-hidden="true">·</span>
-            <span id="hero-median-stat">20/20 live Testnet recoveries (3.7s median)</span>
+            </span>
           </div>
         </div>
       </section>
@@ -185,68 +177,241 @@
 
           <!-- SINGLE IN-PLACE STAGE CANVAS -->
           <div class="stage-canvas">
-            <!-- STATE A: IDLE / READY -->
+            <!-- STATE A: IDLE / READY (CURSOR-GUIDED 4-SCENE PRODUCT WALKTHROUGH) -->
             <div id="stage-state-ready" class="stage-ready">
-              <div class="stage-ready-head">
-                <div>
-                  <span class="eyebrow-tag">LIVE PAID RESOURCE PREVIEW · STELLAR TESTNET</span>
-                  <h2 id="ready-product-title" class="stage-product-title">
-                    Live Stellar Soroban Fee Market · 0.01 USDC
-                  </h2>
-                </div>
-                <span class="pill-badge is-emerald" id="stage-preview-badge"
-                  >● LIVE PREVIEW · READY FOR REAL TX</span
-                >
-              </div>
+              <div id="stage-motion-walkthrough" class="stage-walkthrough" data-active-scene="1">
+                <!-- COMPACT TOP BAR: 4 CLICKABLE / AUTO-ADVANCING SCENE PILLS -->
+                <div class="walkthrough-bar">
+                  <div class="walkthrough-pills" role="tablist" aria-label="Interactive walkthrough scenes">
+                    <button
+                      type="button"
+                      class="wt-pill is-active"
+                      data-wt-scene="1"
+                      role="tab"
+                      aria-selected="true"
+                    >
+                      1. Mint API Key
+                    </button>
+                    <button
+                      type="button"
+                      class="wt-pill"
+                      data-wt-scene="2"
+                      role="tab"
+                      aria-selected="false"
+                    >
+                      2. Call x402 SDK
+                    </button>
+                    <button
+                      type="button"
+                      class="wt-pill"
+                      data-wt-scene="3"
+                      role="tab"
+                      aria-selected="false"
+                    >
+                      3. ⚡ Reply Drops
+                    </button>
+                    <button
+                      type="button"
+                      class="wt-pill"
+                      data-wt-scene="4"
+                      role="tab"
+                      aria-selected="false"
+                    >
+                      4. ✓ Recover $0.01
+                    </button>
+                  </div>
 
-              <!-- AMBIENT LIVE PROTOCOL WALKTHROUGH RIBBON (STOPS ON REAL TESTNET RUN) -->
-              <div id="stage-preview-ribbon" class="stage-preview-ribbon" aria-live="off">
-                <div class="preview-ribbon-left">
-                  <span id="preview-ribbon-dot" class="preview-ribbon-dot" aria-hidden="true"></span>
-                  <span id="preview-ribbon-step" class="preview-ribbon-step">STEP 1/5 · 402 OFFER</span>
-                  <span id="preview-ribbon-msg" class="preview-ribbon-msg"
-                    >AI agent signs 0.01 USDC exact Soroban transfer authorization.</span
-                  >
+                  <span class="wt-preview-badge" id="stage-preview-badge">
+                    INTERACTIVE PREVIEW · CLICK ABOVE FOR REAL TESTNET TX
+                  </span>
                 </div>
-                <span class="preview-ribbon-tag">AUTO-PREVIEW · CLICK ABOVE FOR LIVE TX</span>
-              </div>
 
-              <div class="preview-gauges" aria-hidden="true">
-                <div class="preview-gauge">
-                  <span id="preview-label-1" class="gauge-label">Inclusion Fee p50</span>
-                  <span id="preview-val-1" class="gauge-value"
-                    >100<span class="gauge-unit">stroops</span></span
-                  >
-                  <div class="gauge-bar-track">
-                    <div class="gauge-bar-fill" style="width: 24%"></div>
+                <!-- UNIFIED ANIMATED MOCKUP VIEWPORT -->
+                <div id="stage-wt-viewport" class="wt-viewport">
+                  <div class="wt-progress-track" aria-hidden="true">
+                    <div id="wt-progress-fill" class="wt-progress-fill"></div>
+                  </div>
+
+                  <!-- SCENE 1: MINT API KEY -->
+                  <div class="wt-scene is-active" data-wt-panel="1" role="tabpanel">
+                    <div class="wt-scene-head">
+                      <div>
+                        <span class="eyebrow-tag">STEP 1 · TENANT DASHBOARD · SIWS</span>
+                        <h2 class="wt-scene-title">Mint a scoped Bearer API key in one click</h2>
+                      </div>
+                      <span class="pill-badge">PostgreSQL 16 · SHA-256 Hashed</span>
+                    </div>
+
+                    <div class="wt-scene-body">
+                      <div class="wt-s1-action-row">
+                        <div class="wt-s1-meta">
+                          <span class="wt-kv-label">Isolated Tenant Scope</span>
+                          <span class="wt-kv-val mono">Stellar Testnet · Read Receipts + Recover</span>
+                        </div>
+                        <button
+                          type="button"
+                          class="wt-mock-btn"
+                          data-wt-target="1"
+                          tabindex="-1"
+                          aria-hidden="true"
+                        >
+                          + Generate API Key
+                        </button>
+                      </div>
+
+                      <div class="wt-reveal-card wt-s1-reveal" data-wt-reveal="1">
+                        <span class="wt-reveal-dot" aria-hidden="true"></span>
+                        <code class="wt-key-token">enc_live_7a9f…3c1e</code>
+                        <span class="pill-badge is-emerald">Bearer auth ready</span>
+                        <span class="wt-reveal-note">Minted in PostgreSQL · Zero vendor lock-in</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- SCENE 2: CALL x402 SDK -->
+                  <div class="wt-scene" data-wt-panel="2" role="tabpanel" hidden>
+                    <div class="wt-scene-head">
+                      <div>
+                        <span class="eyebrow-tag">STEP 2 · AGENT SDK · @ENCORE402/SDK</span>
+                        <h2 class="wt-scene-title">Pay once with caller idempotency &amp; AES-256 escrow</h2>
+                      </div>
+                      <span class="pill-badge">0.01 USDC Exact · Soroban SAC</span>
+                    </div>
+
+                    <div class="wt-scene-body">
+                      <div class="wt-s2-call-row">
+                        <button
+                          type="button"
+                          class="wt-mock-code-btn"
+                          data-wt-target="2"
+                          tabindex="-1"
+                          aria-hidden="true"
+                        >
+                          <span class="wt-code-fn">encoreFetch</span>(<span
+                            class="wt-code-str"
+                            id="wt-sdk-endpoint"
+                            >'/api/fee-stats'</span
+                          >)
+                        </button>
+                        <span class="wt-s2-hint mono">X-Payment-Id: ord-1001</span>
+                      </div>
+
+                      <div class="wt-reveal-card wt-s2-trace" data-wt-reveal="2">
+                        <span class="wt-trace-chip"
+                          ><strong class="wt-emerald">GET</strong>
+                          <span id="wt-trace-ep">/api/fee-stats</span></span
+                        >
+                        <span class="wt-trace-sep" aria-hidden="true">·</span>
+                        <span class="wt-trace-chip">X-Payment-Id: <strong>ord-1001</strong></span>
+                        <span class="wt-trace-sep" aria-hidden="true">·</span>
+                        <span class="wt-trace-chip">0.01 USDC Exact</span>
+                        <span class="wt-trace-arrow" aria-hidden="true">→</span>
+                        <span class="pill-badge is-emerald">🔒 AES-256-GCM Vault Locked</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- SCENE 3: REPLY DROPS -->
+                  <div class="wt-scene" data-wt-panel="3" role="tabpanel" hidden>
+                    <div class="wt-scene-head">
+                      <div>
+                        <span class="eyebrow-tag">STEP 3 · TRANSPORT FAULT · ZERO TXHASH</span>
+                        <h2 class="wt-scene-title">Network drops mid-settlement — zero double charge</h2>
+                      </div>
+                      <span class="pill-badge is-amber" data-wt-target="3"
+                        >⚡ /settle reply dropped · HTTP 202 · 0 txHash</span
+                      >
+                    </div>
+
+                    <div class="wt-scene-body">
+                      <div class="wt-reveal-card wt-s3-alert" data-wt-reveal="3">
+                        <div class="wt-s3-alert-top">
+                          <span class="wt-s3-pulse" aria-hidden="true"></span>
+                          <strong class="wt-s3-headline"
+                            >Do not pay again — public Stellar RPC scanning FeeBump XDR...</strong
+                          >
+                        </div>
+                        <div class="wt-s3-pipeline mono">
+                          <span>getEvents(USDC_SAC)</span>
+                          <span aria-hidden="true">→</span>
+                          <span>Unwrap FeeBumpTransaction</span>
+                          <span aria-hidden="true">→</span>
+                          <span>Match Soroban Auth Nonce</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- SCENE 4: RECOVER $0.01 -->
+                  <div class="wt-scene" data-wt-panel="4" role="tabpanel" hidden>
+                    <div class="wt-scene-head">
+                      <div>
+                        <span class="eyebrow-tag">STEP 4 · ON-CHAIN VERIFIED · ED25519 CLAIM</span>
+                        <h2 id="ready-product-title" class="wt-scene-title">
+                          Live Stellar Soroban Fee Market · 0.01 USDC
+                        </h2>
+                      </div>
+                      <span class="pill-badge is-emerald" data-wt-target="4"
+                        >✓ Exact Bytes Recovered · $0.01 Total · SHA-256 Verified</span
+                      >
+                    </div>
+
+                    <div class="wt-scene-body">
+                      <div class="wt-reveal-card wt-s4-panel" data-wt-reveal="4">
+                        <div class="wt-s4-gauges">
+                          <div class="wt-s4-gauge">
+                            <span id="preview-label-1" class="gauge-label">Inclusion Fee p50</span>
+                            <span id="preview-val-1" class="wt-gauge-val">100 stroops</span>
+                            <div class="gauge-bar-track">
+                              <div class="gauge-bar-fill" style="width: 24%"></div>
+                            </div>
+                          </div>
+                          <div class="wt-s4-gauge">
+                            <span id="preview-label-2" class="gauge-label">Inclusion Fee p95</span>
+                            <span id="preview-val-2" class="wt-gauge-val">1,000 stroops</span>
+                            <div class="gauge-bar-track">
+                              <div class="gauge-bar-fill" style="width: 58%"></div>
+                            </div>
+                          </div>
+                          <div class="wt-s4-gauge">
+                            <span id="preview-label-3" class="gauge-label">Max Inclusion Fee</span>
+                            <span id="preview-val-3" class="wt-gauge-val">5,000 stroops</span>
+                            <div class="gauge-bar-track">
+                              <div class="gauge-bar-fill" style="width: 88%"></div>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="wt-s4-footer mono">
+                          <span class="verdict-ok">✓ Byte-identical original bytes unlocked</span>
+                          <span aria-hidden="true">·</span>
+                          <span class="verdict-lock">🔒 Twin Order B Blocked (409)</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- SUBTLE ANIMATED SVG CURSOR + CLICK RIPPLE -->
+                  <div id="stage-demo-cursor" class="wt-cursor" aria-hidden="true">
+                    <span id="stage-demo-ripple" class="wt-cursor-ripple"></span>
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+                      <path
+                        d="M4.5 3.2L18.4 13.1L12.2 14.2L9.3 20.1L4.5 3.2Z"
+                        fill="#ffffff"
+                        stroke="#09090b"
+                        stroke-width="1.6"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
                   </div>
                 </div>
-                <div class="preview-gauge">
-                  <span id="preview-label-2" class="gauge-label">Inclusion Fee p95</span>
-                  <span id="preview-val-2" class="gauge-value"
-                    >1,000<span class="gauge-unit">stroops</span></span
-                  >
-                  <div class="gauge-bar-track">
-                    <div class="gauge-bar-fill" style="width: 58%"></div>
-                  </div>
-                </div>
-                <div class="preview-gauge">
-                  <span id="preview-label-3" class="gauge-label">Max Inclusion Fee</span>
-                  <span id="preview-val-3" class="gauge-value"
-                    >5,000<span class="gauge-unit">stroops</span></span
-                  >
-                  <div class="gauge-bar-track">
-                    <div class="gauge-bar-fill" style="width: 88%"></div>
-                  </div>
-                </div>
-              </div>
 
-              <div class="stage-ready-callout">
-                <span>
-                  Real Stellar Testnet settlement · Real dropped <code>/settle</code> reply · Real
-                  twin unpaid order (Order B) locked at HTTP 409
-                </span>
-                <a href="/dashboard" class="inline-link-btn">Full XDR Inspector →</a>
+                <div id="stage-preview-ribbon" class="stage-ready-callout">
+                  <span id="preview-ribbon-msg">
+                    Real Stellar Testnet settlement · Real dropped <code>/settle</code> reply · Real
+                    twin unpaid order (Order B) locked at HTTP 409
+                  </span>
+                  <a href="/dashboard" class="inline-link-btn">Full XDR Inspector →</a>
+                </div>
               </div>
             </div>
 
@@ -662,6 +827,33 @@ curl -i -H "X-Payment-Id: ord-1001" https://encore402.sieralabs.com/api/fee-stat
 
 # Audit your isolated tenant receipts programmatically (mint enc_live_... in /dashboard)
 curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/api/tenant/receipts</code></pre>
+            </div>
+          </div>
+
+          <div class="ecosystem-strip" aria-label="Agentic ecosystem endpoints">
+            <span class="ecosystem-label">LIVE AGENTIC INTERFACES</span>
+            <div class="ecosystem-links">
+              <a
+                href="/sdk/encore402.mjs"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="ecosystem-link"
+              >
+                JS SDK (<code>/sdk/encore402.mjs</code>) ↗
+              </a>
+              <span class="ecosystem-sep" aria-hidden="true">·</span>
+              <a href="/docs#api-reference" class="ecosystem-link">
+                MCP (<code>POST /mcp</code>) →
+              </a>
+              <span class="ecosystem-sep" aria-hidden="true">·</span>
+              <a
+                href="/.well-known/agent.json"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="ecosystem-link"
+              >
+                A2A (<code>/.well-known/agent.json</code>) ↗
+              </a>
             </div>
           </div>
 

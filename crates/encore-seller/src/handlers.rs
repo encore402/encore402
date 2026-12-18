@@ -63,6 +63,7 @@ const DEMO_STYLES_CSS: &str = include_str!("../../../apps/demo/styles.css");
 const DEMO_APP_JS: &str = include_str!("../../../apps/demo/app.js");
 const DEMO_LANDING_MOTION_JS: &str = include_str!("../../../apps/demo/landing-motion.js");
 const DEMO_ICON_SVG: &str = include_str!("../../../apps/demo/encore402-icon.svg");
+const DEMO_SDK_MJS: &str = include_str!("../../../sdk/js/encore402.mjs");
 
 #[derive(Debug, Clone, Copy)]
 struct PaidEndpointSpec {
@@ -81,7 +82,7 @@ struct PaymentRequiredResponse {
 }
 
 #[derive(Debug, Serialize)]
-struct PublicReceiptResponse {
+pub(crate) struct PublicReceiptResponse {
     payment_id: String,
     status: String,
     payer: String,
@@ -242,6 +243,14 @@ pub async fn demo_icon_svg(method: Method) -> Response<Body> {
     serve_embedded_static(method, "image/svg+xml", DEMO_ICON_SVG)
 }
 
+pub async fn demo_sdk_mjs(method: Method) -> Response<Body> {
+    serve_embedded_static(
+        method,
+        "application/javascript; charset=utf-8",
+        DEMO_SDK_MJS,
+    )
+}
+
 fn serve_embedded_static(
     method: Method,
     content_type: &'static str,
@@ -285,39 +294,34 @@ fn serve_embedded_static(
     resp
 }
 
-pub async fn get_evidence_manifest(State(state): State<SellerState>) -> Response<Body> {
-    load_evidence_manifest_response(&state.config.evidence_dir).await
+pub(crate) struct EvidenceBundle {
+    pub(crate) manifest: Value,
+    pub(crate) regression_summary: Option<Value>,
+    pub(crate) regression_trials: Option<Value>,
 }
 
-async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
+pub(crate) enum EvidenceLoadError {
+    NotFound,
+    ReadFailed(std::io::Error),
+    InvalidJson(serde_json::Error),
+}
+
+pub(crate) async fn load_evidence_bundle(
+    evidence_dir: &str,
+) -> Result<EvidenceBundle, EvidenceLoadError> {
     let dir = PathBuf::from(evidence_dir);
     let manifest_path = dir.join("manifest.json");
 
     let manifest_bytes = match tokio::fs::read(&manifest_path).await {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(json!({
-                    "error": "evidence_manifest_not_found",
-                    "message": "Historical evidence manifest is not available"
-                })),
-            )
-                .into_response();
+            return Err(EvidenceLoadError::NotFound);
         }
-        Err(err) => {
-            warn!(error = %err, "failed to read evidence manifest");
-            return internal_error_response("Failed to read historical evidence manifest");
-        }
+        Err(err) => return Err(EvidenceLoadError::ReadFailed(err)),
     };
 
-    let manifest: Value = match serde_json::from_slice(&manifest_bytes) {
-        Ok(val) => val,
-        Err(err) => {
-            warn!(error = %err, "evidence manifest is not valid JSON");
-            return internal_error_response("Historical evidence manifest is invalid JSON");
-        }
-    };
+    let manifest: Value =
+        serde_json::from_slice(&manifest_bytes).map_err(EvidenceLoadError::InvalidJson)?;
 
     let regression_path = dir.join("regression_20x.json");
     let regression_json = match tokio::fs::read(&regression_path).await {
@@ -331,12 +335,46 @@ async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
         .as_ref()
         .and_then(|val| val.get("trials").cloned());
 
+    Ok(EvidenceBundle {
+        manifest,
+        regression_summary,
+        regression_trials,
+    })
+}
+
+pub async fn get_evidence_manifest(State(state): State<SellerState>) -> Response<Body> {
+    load_evidence_manifest_response(&state.config.evidence_dir).await
+}
+
+async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
+    let bundle = match load_evidence_bundle(evidence_dir).await {
+        Ok(bundle) => bundle,
+        Err(EvidenceLoadError::NotFound) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "evidence_manifest_not_found",
+                    "message": "Historical evidence manifest is not available"
+                })),
+            )
+                .into_response();
+        }
+        Err(EvidenceLoadError::ReadFailed(err)) => {
+            warn!(error = %err, "failed to read evidence manifest");
+            return internal_error_response("Failed to read historical evidence manifest");
+        }
+        Err(EvidenceLoadError::InvalidJson(err)) => {
+            warn!(error = %err, "evidence manifest is not valid JSON");
+            return internal_error_response("Historical evidence manifest is invalid JSON");
+        }
+    };
+
     (
         StatusCode::OK,
         Json(json!({
-            "manifest": manifest,
-            "regression_summary": regression_summary,
-            "regression_trials": regression_trials
+            "manifest": bundle.manifest,
+            "regression_summary": bundle.regression_summary,
+            "regression_trials": bundle.regression_trials
         })),
     )
         .into_response()
@@ -2107,7 +2145,7 @@ fn paid_payload_response(
     resp
 }
 
-fn receipt_to_public_response(rec: ReceiptRecord) -> PublicReceiptResponse {
+pub(crate) fn receipt_to_public_response(rec: ReceiptRecord) -> PublicReceiptResponse {
     let payload_available = rec.payload_ciphertext.is_some()
         && rec.payload_nonce.is_some()
         && rec.payload_expires_at > Utc::now();
@@ -2194,13 +2232,13 @@ fn authenticated_tenant_response(state: &SellerState, tenant: TenantRecord) -> R
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TenantAuthMethod {
+pub(crate) enum TenantAuthMethod {
     SessionCookie,
     ApiKey,
 }
 
 impl TenantAuthMethod {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::SessionCookie => "session_cookie",
             Self::ApiKey => "api_key",
@@ -2208,9 +2246,9 @@ impl TenantAuthMethod {
     }
 }
 
-struct AuthenticatedTenant {
-    tenant: TenantRecord,
-    auth_method: TenantAuthMethod,
+pub(crate) struct AuthenticatedTenant {
+    pub(crate) tenant: TenantRecord,
+    pub(crate) auth_method: TenantAuthMethod,
 }
 
 async fn resolve_authenticated_tenant(
@@ -2233,7 +2271,7 @@ async fn resolve_authenticated_tenant(
     Ok(Some(tenant))
 }
 
-async fn resolve_cookie_or_api_key_tenant(
+pub(crate) async fn resolve_cookie_or_api_key_tenant(
     state: &SellerState,
     headers: &HeaderMap,
 ) -> Result<Option<AuthenticatedTenant>, DbError> {
@@ -2514,11 +2552,25 @@ mod tests {
             &DEMO_STYLES_CSS.len().to_string()
         );
 
+        let get_sdk = demo_sdk_mjs(Method::GET).await;
+        assert_eq!(get_sdk.status(), StatusCode::OK);
+        assert_eq!(
+            get_sdk.headers().get(CONTENT_TYPE).unwrap(),
+            "application/javascript; charset=utf-8"
+        );
+        let head_sdk = demo_sdk_mjs(Method::HEAD).await;
+        assert_eq!(head_sdk.status(), StatusCode::OK);
+        assert_eq!(
+            head_sdk.headers().get(CONTENT_LENGTH).unwrap(),
+            &DEMO_SDK_MJS.len().to_string()
+        );
+
         for post_resp in [
             demo_dashboard(Method::POST).await,
             demo_docs(Method::POST).await,
             demo_pitch(Method::POST).await,
             demo_app_js(Method::POST).await,
+            demo_sdk_mjs(Method::POST).await,
         ] {
             assert_eq!(post_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         }

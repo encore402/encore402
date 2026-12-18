@@ -41,10 +41,11 @@
         <a href="#quickstart" class="docs-nav-link is-active">1. Quickstart</a>
         <a href="#how-recovery-works" class="docs-nav-link">2. How Recovery Works</a>
         <a href="#middleware" class="docs-nav-link">3. Middleware Integration</a>
-        <a href="#api-reference" class="docs-nav-link">4. HTTP API Reference</a>
-        <a href="#verifier" class="docs-nav-link">5. Independent RPC Verifier</a>
-        <a href="#security-limits" class="docs-nav-link">6. Security &amp; Non-Goals</a>
-        <a href="#provenance" class="docs-nav-link">7. Protocol &amp; SDK Provenance</a>
+        <a href="#sdk-mcp-a2a" class="docs-nav-link">4. JS/TS SDK, MCP &amp; A2A</a>
+        <a href="#api-reference" class="docs-nav-link">5. HTTP API Reference</a>
+        <a href="#verifier" class="docs-nav-link">6. Independent RPC Verifier</a>
+        <a href="#security-limits" class="docs-nav-link">7. Security &amp; Non-Goals</a>
+        <a href="#provenance" class="docs-nav-link">8. Protocol &amp; SDK Provenance</a>
       </nav>
 
       <main class="docs-content">
@@ -340,9 +341,184 @@ pub async fn get_fee_stats(
           </div>
         </section>
 
-        <!-- 4. HTTP API REFERENCE -->
+        <!-- 4. JS/TS SDK, MCP & A2A -->
+        <section class="docs-section" id="sdk-mcp-a2a">
+          <span class="eyebrow-tag">04 · Drop-In Client &amp; Agent Protocols</span>
+          <h2>JS/TS SDK, Live MCP Server &amp; A2A Agent Card</h2>
+          <p>
+            Integrate Encore402 into any JavaScript/TypeScript client or AI agent runtime without
+            external dependencies. Import the ESM SDK directly over HTTPS from
+            <span class="mono">https://encore402.sieralabs.com/sdk/encore402.mjs</span> (or
+            <span class="mono">sdk/js/encore402.mjs</span> locally), connect MCP clients to
+            <span class="mono">POST /mcp</span>, or discover capabilities via Google A2A at
+            <span class="mono">GET /.well-known/agent.json</span>.
+          </p>
+
+          <h3>JS/TS SDK (<span class="mono">encoreFetch</span>)</h3>
+          <p>
+            <span class="mono">encoreFetch</span> guarantees <span class="mono">pay()</span> is
+            invoked <strong>at most once</strong> per call. On <span class="mono">202 Accepted</span>
+            (<span class="mono">unknown_do_not_repay</span>) or <span class="mono">502/503/504</span>
+            transport drops, it polls <span class="mono">/api/receipts/{paymentId}</span>, requests
+            a single-use Ed25519 challenge, claims the exact bytes, and verifies the SHA-256 digest
+            via Web Crypto — returning <span class="mono">410 Gone</span> settlement proofs cleanly
+            if retention expired and throwing typed <span class="mono">EncoreRecoveryError</span> on
+            <span class="mono">409 Conflict</span>.
+          </p>
+
+          <div class="code-block" style="margin-bottom: 20px;">
+            <div class="code-block-header">
+              <span>javascript — zero-dependency ESM import (encoreFetch)</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-sdk-encore-fetch">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-sdk-encore-fetch">import { encoreFetch } from "https://encore402.sieralabs.com/sdk/encore402.mjs";
+// Or from local workspace: import { encoreFetch } from "./sdk/js/encore402.mjs";
+
+const res = await encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+  // Called AT MOST ONCE on HTTP 402 — never re-invoked on 202 / 502 / 503 / 504 drops
+  pay: async (requirements, { paymentId }) =&gt; signX402Payment(requirements, paymentId),
+  // Signs domain-bound Ed25519 recovery challenge (0 new on-chain transfers)
+  signChallenge: async (canonicalMessage) =&gt; signStellarMessage(canonicalMessage),
+});
+
+if (res.status === 200) {
+  console.log({
+    recovered: res.recovered,
+    digestVerified: res.digestVerified,
+    settledTxHash: res.recovered ? res.settledTxHash : null,
+    data: res.data,
+  });
+} else if (res.status === 410 &amp;&amp; res.purged) {
+  console.log("Payload purged after retention; settlement proof:", res.settledTxHash);
+}</code></pre>
+          </div>
+
+          <div class="code-block" style="margin-bottom: 28px;">
+            <div class="code-block-header">
+              <span>javascript — EncoreTenantClient (Receipts, A2A &amp; MCP JSON-RPC 2.0)</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-sdk-tenant-client">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-sdk-tenant-client">import { EncoreTenantClient } from "https://encore402.sieralabs.com/sdk/encore402.mjs";
+
+const client = new EncoreTenantClient({
+  baseUrl: "https://encore402.sieralabs.com",
+  apiKey: process.env.ENCORE402_API_KEY, // Mint in /dashboard (enc_live_...)
+});
+
+const { receipts } = await client.listReceipts();
+const agentCard = await client.getAgentCard();
+const tools = await client.mcpListTools();
+const offer = await client.mcpCall("encore_x402_offer", { endpoint: "/api/fee-stats" });</code></pre>
+          </div>
+
+          <h3>Live MCP Server (<span class="mono">POST https://encore402.sieralabs.com/mcp</span>)</h3>
+          <p>
+            Encore402 exposes a live Streamable HTTP Model Context Protocol endpoint (JSON-RPC 2.0,
+            protocol <span class="mono">2025-03-26</span>). Public tools require zero auth; tenant
+            ledger queries accept <span class="mono">Authorization: Bearer enc_live_...</span> or
+            <span class="mono">X-API-Key</span>.
+          </p>
+
+          <div class="table-scroll" style="margin-bottom: 20px;">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>MCP Tool</th>
+                  <th>Auth</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">encore_x402_offer</td>
+                  <td>Public</td>
+                  <td>
+                    Returns live Stellar x402 v2 Exact payment requirements (<span class="mono">0.01 USDC</span>,
+                    USDC SAC, <span class="mono">payTo</span>) for <span class="mono">/api/fee-stats</span>
+                    or <span class="mono">/api/ledger-head</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore_get_receipt</td>
+                  <td>Public</td>
+                  <td>
+                    Fetches live receipt state, <span class="mono">payload_sha256</span>, settled
+                    Stellar <span class="mono">tx_hash</span>, ledger, and counts by
+                    <span class="mono">payment_id</span>.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore_list_tenant_receipts</td>
+                  <td><span class="mono">Bearer enc_live_...</span></td>
+                  <td>
+                    Lists isolated receipts for the authenticated tenant workspace from PostgreSQL
+                    (<span class="mono">limit: 1..100</span>).
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore_get_verified_evidence</td>
+                  <td>Public</td>
+                  <td>
+                    Loads committed Testnet <span class="mono">evidence/manifest.json</span> and
+                    20/20 dropped-settle regression summary.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="code-block" style="margin-bottom: 28px;">
+            <div class="code-block-header">
+              <span>curl — Live MCP JSON-RPC 2.0 (tools/list &amp; tools/call)</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-mcp-curl">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-mcp-curl"># 1. List available MCP tools
+curl -s -X POST https://encore402.sieralabs.com/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq .
+
+# 2. Call tenant-scoped MCP tool with Bearer API key
+curl -s -X POST https://encore402.sieralabs.com/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer enc_live_..." \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "tools/call",
+    "params": {
+      "name": "encore_list_tenant_receipts",
+      "arguments": { "limit": 10 }
+    }
+  }' | jq .</code></pre>
+          </div>
+
+          <h3>A2A Agent Card (<span class="mono">GET /.well-known/agent.json</span>)</h3>
+          <p>
+            Autonomous agents can discover Encore402's x402 paid endpoints, MCP URL, ESM SDK URL,
+            authentication schemes, and 4 recovery/audit skills via the standard Google A2A
+            discovery document.
+          </p>
+
+          <div class="code-block">
+            <div class="code-block-header">
+              <span>curl — fetch A2A Agent Card</span>
+              <button type="button" class="code-copy-btn" data-copy-target="code-a2a-curl">
+                Copy
+              </button>
+            </div>
+            <pre><code id="code-a2a-curl">curl -s https://encore402.sieralabs.com/.well-known/agent.json | jq '{name, protocolVersion, endpoints, skills: [.skills[].id]}'</code></pre>
+          </div>
+        </section>
+
+        <!-- 5. HTTP API REFERENCE -->
         <section class="docs-section" id="api-reference">
-          <span class="eyebrow-tag">04 · Seller Endpoints (:4020)</span>
+          <span class="eyebrow-tag">05 · Seller Endpoints (:4020)</span>
           <h2>HTTP API Reference</h2>
           <p>
             All public API endpoints support CORS and return structured JSON. Base URL defaults to
@@ -399,6 +575,31 @@ pub async fn get_fee_stats(
                     Verifies Ed25519 signature and returns byte-identical decrypted payload +
                     <span class="mono">digest_verified: true</span> (<span class="mono">409</span> if
                     unpaid, <span class="mono">410</span> after 10-min purge).
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/sdk/encore402.mjs</td>
+                  <td>
+                    Serves the zero-dependency drop-in ESM SDK (<span class="mono">encoreFetch</span>,
+                    <span class="mono">EncoreTenantClient</span>, <span class="mono">computeSha256Hex</span>)
+                    with CORS enabled.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-post">POST</span></td>
+                  <td class="mono">/mcp</td>
+                  <td>
+                    Live Streamable HTTP Model Context Protocol (JSON-RPC 2.0) server exposing x402
+                    offers, receipt state, verified evidence, and Bearer-scoped tenant receipts.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge">GET</span></td>
+                  <td class="mono">/.well-known/agent.json</td>
+                  <td>
+                    Google A2A Agent Card publishing Encore402's skills, auth schemes, MCP endpoint,
+                    and ESM SDK location.
                   </td>
                 </tr>
                 <tr>
@@ -616,9 +817,9 @@ curl -s -X PATCH https://encore402.sieralabs.com/api/tenant/settings \
           </div>
         </section>
 
-        <!-- 5. INDEPENDENT RPC VERIFIER CLI -->
+        <!-- 6. INDEPENDENT RPC VERIFIER CLI -->
         <section class="docs-section" id="verifier">
-          <span class="eyebrow-tag">05 · Trustless Verification</span>
+          <span class="eyebrow-tag">06 · Trustless Verification</span>
           <h2>Independent RPC Verifier CLI</h2>
           <p>
             Anyone — judges, auditors, or CI — can independently re-verify Encore402's committed
@@ -659,9 +860,9 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
           </p>
         </section>
 
-        <!-- 6. SECURITY INVARIANTS & NON-GOALS -->
+        <!-- 7. SECURITY INVARIANTS & NON-GOALS -->
         <section class="docs-section" id="security-limits">
-          <span class="eyebrow-tag">06 · Threat Model &amp; Scope</span>
+          <span class="eyebrow-tag">07 · Threat Model &amp; Scope</span>
           <h2>Security Invariants &amp; Honest Limitations (Non-Goals)</h2>
 
           <h3>Enforced Security Invariants</h3>
@@ -750,9 +951,9 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
           </div>
         </section>
 
-        <!-- 7. PROTOCOL & SDK PROVENANCE -->
+        <!-- 8. PROTOCOL & SDK PROVENANCE -->
         <section class="docs-section" id="provenance">
-          <span class="eyebrow-tag">07 · Dependencies &amp; Standards</span>
+          <span class="eyebrow-tag">08 · Dependencies &amp; Standards</span>
           <h2>Protocol &amp; SDK Provenance</h2>
           <div class="table-scroll">
             <table class="clean-table">
