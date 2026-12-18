@@ -3414,7 +3414,10 @@
           td.colSpan = 5;
           td.className = "mono";
           td.style.color = "var(--text-muted)";
-          td.textContent = "No API keys yet — enter a label above and generate your first tenant key.";
+          const msg = document.createElement("span");
+          msg.className = "table-empty-msg";
+          msg.textContent = "No API keys yet — enter a label above and generate your first tenant key.";
+          td.appendChild(msg);
           tr.appendChild(td);
           tbody.appendChild(tr);
           return;
