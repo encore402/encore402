@@ -1,9 +1,5 @@
 https://github.com/user-attachments/assets/94fee968-87f8-48cd-ae8d-d835f6416a45
 
-<p align="center">
-  <img src="docs/screenshots/cover-banner.jpg" alt="Encore402 — Paid. Reply Lost. Never Pay Twice. Zero-txHash Stellar x402 Exact Recovery Middleware" width="100%" />
-</p>
-
 <h1 align="center">Encore402</h1>
 
 <p align="center">
