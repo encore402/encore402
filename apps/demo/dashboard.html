@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Operator Dashboard — Encore402</title>
+    <title>Tenant Dashboard — Encore402</title>
     <meta
       name="description"
-      content="Live Stellar Testnet A/B drop-recovery simulator, Soroban XDR diff inspector, real-time wire trace, and 20x regression evidence for Encore402."
+      content="Isolated Stellar tenant workspace for Encore402: live Testnet A/B drop-recovery simulator, private receipt ledger, API keys, settings, wire trace, and 20x regression evidence."
     />
     <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
     <link rel="stylesheet" href="/styles.css" />
@@ -27,511 +27,1028 @@
         </nav>
 
         <div class="topbar-right">
-          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet buyer status">
+          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet network status">
             <span class="status-dot" aria-hidden="true"></span>
             <span id="nav-status-text" class="mono">Testnet · Checking...</span>
           </div>
-          <a href="/docs" class="nav-cta">Docs</a>
+          <button id="nav-wallet-btn" type="button" class="nav-cta">Connect Wallet</button>
         </div>
       </div>
     </header>
 
     <main class="workspace-wrap">
-      <div class="workspace-shell">
-        <!-- SLIM OPERATOR SIDEBAR -->
-        <aside class="workspace-sidebar" aria-label="Dashboard views">
-          <div>
-            <div class="sidebar-section-label">Operator Views</div>
-            <div class="sidebar-nav" role="tablist" aria-label="Workspace sections">
-              <button
-                type="button"
-                class="sidebar-tab is-active"
-                data-view-tab="simulator"
-                role="tab"
-                aria-selected="true"
-              >
-                <span>Live Simulator</span>
-                <span class="sidebar-count">A/B</span>
+      <!-- BRIEF SESSION CHECK STATE -->
+      <section id="dash-auth-loading" class="auth-gate-wrap" aria-live="polite">
+        <div class="auth-gate-card">
+          <span class="pill-badge">STELLAR SIWS SESSION</span>
+          <h1 style="font-size: 1.5rem">Checking isolated tenant session...</h1>
+          <p class="mono" style="font-size: 0.82rem; color: var(--text-muted)">
+            Verifying HttpOnly encore_session cookie via /api/auth/me
+          </p>
+        </div>
+      </section>
+
+      <!-- PRE-DASHBOARD WALLET GATE (SHOWN WHEN DISCONNECTED) -->
+      <section id="dash-auth-gate" class="auth-gate-wrap" aria-labelledby="auth-gate-title" hidden>
+        <div class="auth-gate-card">
+          <span class="pill-badge is-emerald">ISOLATED TENANT WORKSPACE · 1 WALLET = 1 DASHBOARD</span>
+          <h1 id="auth-gate-title">Connect your Stellar wallet to enter your workspace.</h1>
+          <p>
+            Each Stellar address receives its own isolated PostgreSQL tenant, API keys, settlement
+            settings, and private receipt ledger.
+          </p>
+
+          <div class="auth-gate-actions">
+            <button type="button" class="btn-white" data-open-wallet-modal>
+              Connect Stellar Wallet
+            </button>
+            <button id="gate-guest-btn" type="button" class="btn-ghost">
+              ⚡ Instant Testnet Tenant Pass
+            </button>
+          </div>
+
+          <div
+            id="gate-status-msg"
+            class="wallet-modal-status"
+            role="status"
+            aria-live="polite"
+            style="width: 100%; max-width: 520px; text-align: left"
+            hidden
+          ></div>
+
+          <div class="auth-gate-features" aria-label="Tenant isolation guarantees">
+            <span>Freighter SEP-43 · xBull · Albedo</span>
+            <span aria-hidden="true">·</span>
+            <span>PostgreSQL 16 Tenant Isolation</span>
+            <span aria-hidden="true">·</span>
+            <span>HttpOnly Session Cookies</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- AUTHENTICATED 1-USER-1-TENANT WORKSPACE -->
+      <div id="dash-workspace" hidden>
+        <!-- TENANT HEADER BAR -->
+        <section class="tenant-header-bar" aria-label="Connected tenant overview">
+          <div class="tenant-header-top">
+            <div class="tenant-identity">
+              <div class="tenant-identity-line">
+                <h1 id="tenant-display-name" class="tenant-name">My Stellar Workspace</h1>
+                <span id="tenant-id-pill" class="pill-badge">ten_...</span>
+                <span id="tenant-provider-pill" class="pill-badge is-emerald">Wallet</span>
+              </div>
+              <div class="tenant-meta-row">
+                <span>Stellar Address:</span>
+                <span id="tenant-wallet-addr" class="hash" style="color: var(--text)">G...</span>
+              </div>
+            </div>
+
+            <div class="tenant-header-actions">
+              <button type="button" class="btn-ghost btn-sm" data-open-wallet-modal>
+                Switch Wallet
               </button>
-              <button
-                type="button"
-                class="sidebar-tab"
-                data-view-tab="trace"
-                role="tab"
-                aria-selected="false"
-              >
-                <span>Live Wire Trace</span>
-                <span id="sidebar-trace-count" class="sidebar-count">0</span>
-              </button>
-              <button
-                type="button"
-                class="sidebar-tab"
-                data-view-tab="evidence"
-                role="tab"
-                aria-selected="false"
-              >
-                <span>20× Testnet Evidence</span>
-                <span id="sidebar-trials-count" class="sidebar-count">20</span>
-              </button>
-              <button
-                type="button"
-                class="sidebar-tab"
-                data-view-tab="cli"
-                role="tab"
-                aria-selected="false"
-              >
-                <span>Verify CLI</span>
-                <span class="sidebar-count">MIT</span>
+              <button id="tenant-disconnect-btn" type="button" class="btn-danger btn-sm">
+                Disconnect
               </button>
             </div>
           </div>
 
-          <div class="sidebar-meta-box">
-            <div class="sidebar-meta-row">
-              <span>Network</span>
-              <span class="mono" style="color: var(--text)">stellar:testnet</span>
+          <div class="tenant-kpi-row" aria-label="Tenant live counters">
+            <div class="tenant-kpi-item">
+              <span class="tenant-kpi-label">Receipts</span>
+              <span id="tenant-stat-total" class="tenant-kpi-val">0</span>
             </div>
-            <div class="sidebar-meta-row">
-              <span>Price</span>
-              <span class="mono" style="color: var(--text)">0.01 USDC</span>
+            <div class="tenant-kpi-item">
+              <span class="tenant-kpi-label">Paid</span>
+              <span id="tenant-stat-paid" class="tenant-kpi-val" style="color: var(--emerald)">0</span>
             </div>
-            <div class="sidebar-meta-row">
-              <span>Buyer</span>
-              <span id="sidebar-buyer-addr" class="mono" style="color: var(--text-secondary)"
-                >checking...</span
-              >
+            <div class="tenant-kpi-item">
+              <span class="tenant-kpi-label">Locked 409</span>
+              <span id="tenant-stat-locked" class="tenant-kpi-val" style="color: var(--rose)">0</span>
+            </div>
+            <div class="tenant-kpi-item">
+              <span class="tenant-kpi-label">Active API Keys</span>
+              <span id="tenant-stat-keys" class="tenant-kpi-val">0</span>
             </div>
           </div>
-        </aside>
+        </section>
 
-        <!-- MAIN WORKSPACE PANEL -->
-        <div class="workspace-main">
-          <!-- VIEW 1: LIVE SIMULATOR -->
-          <section class="workspace-view" data-view-panel="simulator">
-            <div class="dash-toolbar">
-              <div class="dash-toolbar-group">
-                <div class="segmented-control" role="radiogroup" aria-label="Paid endpoint">
-                  <button
-                    type="button"
-                    class="segmented-btn is-active"
-                    data-dash-endpoint="/api/fee-stats"
-                    role="radio"
-                    aria-checked="true"
-                  >
-                    /api/fee-stats
-                  </button>
-                  <button
-                    type="button"
-                    class="segmented-btn"
-                    data-dash-endpoint="/api/ledger-head"
-                    role="radio"
-                    aria-checked="false"
-                  >
-                    /api/ledger-head
-                  </button>
-                </div>
-
-                <div class="segmented-control" role="radiogroup" aria-label="Fault injection mode">
-                  <button
-                    type="button"
-                    class="segmented-btn is-active"
-                    data-dash-mode="drop_reply"
-                    role="radio"
-                    aria-checked="true"
-                  >
-                    Drop /settle Reply
-                  </button>
-                  <button
-                    type="button"
-                    class="segmented-btn"
-                    data-dash-mode="normal"
-                    role="radio"
-                    aria-checked="false"
-                  >
-                    Normal 200 OK
-                  </button>
-                </div>
-              </div>
-
-              <div class="dash-toolbar-group">
-                <button id="dash-run-btn" type="button" class="btn-white btn-sm">
-                  ⚡ Run Live A/B Test (0.01 USDC)
+        <!-- WORKSPACE SHELL (SLIM SIDEBAR + FULL-WIDTH SINGLE-COLUMN MAIN PANEL) -->
+        <div class="workspace-shell">
+          <aside class="workspace-sidebar" aria-label="Dashboard views">
+            <div>
+              <div class="sidebar-section-label">Tenant Views</div>
+              <div class="sidebar-nav" role="tablist" aria-label="Workspace sections">
+                <button
+                  type="button"
+                  class="sidebar-tab is-active"
+                  data-view-tab="simulator"
+                  role="tab"
+                  aria-selected="true"
+                >
+                  <span>Live Simulator</span>
+                  <span class="sidebar-count">A/B</span>
                 </button>
-                <button id="dash-reclaim-btn" type="button" class="btn-ghost btn-sm" disabled>
-                  ↻ Re-Claim A (0 New Tx)
+                <button
+                  type="button"
+                  class="sidebar-tab"
+                  data-view-tab="receipts"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  <span>My Receipts</span>
+                  <span id="sidebar-receipts-count" class="sidebar-count">0</span>
                 </button>
-                <button id="dash-attack-b-btn" type="button" class="btn-danger btn-sm" disabled>
-                  🛡 Attack Order B (409)
+                <button
+                  type="button"
+                  class="sidebar-tab"
+                  data-view-tab="settings"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  <span>API Keys &amp; Settings</span>
+                  <span id="sidebar-keys-count" class="sidebar-count">0</span>
                 </button>
-                <button id="dash-copy-proof-btn" type="button" class="btn-ghost btn-sm" disabled>
-                  ⧉ Copy Proof JSON
+                <button
+                  type="button"
+                  class="sidebar-tab"
+                  data-view-tab="trace"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  <span>Live Wire Trace</span>
+                  <span id="sidebar-trace-count" class="sidebar-count">0</span>
+                </button>
+                <button
+                  type="button"
+                  class="sidebar-tab"
+                  data-view-tab="evidence"
+                  role="tab"
+                  aria-selected="false"
+                >
+                  <span>20× Evidence &amp; CLI</span>
+                  <span id="sidebar-trials-count" class="sidebar-count">20</span>
                 </button>
               </div>
             </div>
 
-            <!-- 5-STEP LIVE WIRE BAR -->
-            <ol
-              class="wire-bar"
-              style="border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden"
-              aria-label="Live A/B test progress"
-            >
-              <li class="wire-step" data-dash-step="1" data-state="idle">
-                <span class="wire-num">1</span>
-                <div class="wire-text">
-                  <span class="wire-title">402 Offer</span>
-                  <span class="wire-sub" data-dash-sub>Waiting</span>
-                </div>
-              </li>
-              <li class="wire-step" data-dash-step="2" data-state="idle">
-                <span class="wire-num">2</span>
-                <div class="wire-text">
-                  <span class="wire-title">AES-256 Vault</span>
-                  <span class="wire-sub" data-dash-sub>Lock A &amp; B</span>
-                </div>
-              </li>
-              <li class="wire-step" data-dash-step="3" data-state="idle">
-                <span class="wire-num">3</span>
-                <div class="wire-text">
-                  <span class="wire-title">⚡ Reply Dropped</span>
-                  <span class="wire-sub" data-dash-sub>0 txHash</span>
-                </div>
-              </li>
-              <li class="wire-step" data-dash-step="4" data-state="idle">
-                <span class="wire-num">4</span>
-                <div class="wire-text">
-                  <span class="wire-title">Stellar RPC Scan</span>
-                  <span class="wire-sub" data-dash-sub>FeeBump XDR</span>
-                </div>
-              </li>
-              <li class="wire-step" data-dash-step="5" data-state="idle">
-                <span class="wire-num">5</span>
-                <div class="wire-text">
-                  <span class="wire-title">Claim A · Lock B</span>
-                  <span class="wire-sub" data-dash-sub>200 / 409</span>
-                </div>
-              </li>
-            </ol>
-
-            <!-- LIVE STATUS STRIP -->
-            <div id="dash-status-strip" class="dash-status-strip">
-              <span id="dash-status-text">
-                Ready for live Stellar Testnet execution. Launch an A/B test to drop a real
-                <code>/settle</code> reply on Order A while keeping twin unpaid Order B locked at
-                HTTP 409.
-              </span>
-              <span id="dash-elapsed-pill" class="mono" style="color: var(--text)">0.0s</span>
+            <div class="sidebar-meta-box">
+              <div class="sidebar-meta-row">
+                <span>Network</span>
+                <span class="mono" style="color: var(--text)">stellar:testnet</span>
+              </div>
+              <div class="sidebar-meta-row">
+                <span>Price</span>
+                <span class="mono" style="color: var(--text)">0.01 USDC</span>
+              </div>
+              <div class="sidebar-meta-row">
+                <span>Demo Buyer</span>
+                <span id="sidebar-buyer-addr" class="mono" style="color: var(--text-secondary)"
+                  >checking...</span
+                >
+              </div>
             </div>
+          </aside>
 
-            <!-- SPLIT TECHNICAL INSPECTOR (ORDER A vs ORDER B) -->
-            <div class="inspector-grid">
-              <!-- ORDER A: PAID & DROPPED -->
+          <!-- MAIN WORKSPACE PANEL (STRICTLY FULL-WIDTH SINGLE-COLUMN) -->
+          <div class="workspace-main">
+            <!-- VIEW 1: LIVE SIMULATOR -->
+            <section class="workspace-view" data-view-panel="simulator">
+              <div class="dash-toolbar">
+                <div class="dash-toolbar-group">
+                  <div class="segmented-control" role="radiogroup" aria-label="Paid endpoint">
+                    <button
+                      type="button"
+                      class="segmented-btn is-active"
+                      data-dash-endpoint="/api/fee-stats"
+                      role="radio"
+                      aria-checked="true"
+                    >
+                      /api/fee-stats
+                    </button>
+                    <button
+                      type="button"
+                      class="segmented-btn"
+                      data-dash-endpoint="/api/ledger-head"
+                      role="radio"
+                      aria-checked="false"
+                    >
+                      /api/ledger-head
+                    </button>
+                  </div>
+
+                  <div class="segmented-control" role="radiogroup" aria-label="Fault injection mode">
+                    <button
+                      type="button"
+                      class="segmented-btn is-active"
+                      data-dash-mode="drop_reply"
+                      role="radio"
+                      aria-checked="true"
+                    >
+                      Drop /settle Reply
+                    </button>
+                    <button
+                      type="button"
+                      class="segmented-btn"
+                      data-dash-mode="normal"
+                      role="radio"
+                      aria-checked="false"
+                    >
+                      Normal 200 OK
+                    </button>
+                  </div>
+                </div>
+
+                <div class="dash-toolbar-group">
+                  <button id="dash-run-btn" type="button" class="btn-white btn-sm">
+                    ⚡ Run Live A/B Test (0.01 USDC)
+                  </button>
+                  <button id="dash-reclaim-btn" type="button" class="btn-ghost btn-sm" disabled>
+                    ↻ Re-Claim A (0 New Tx)
+                  </button>
+                  <button id="dash-attack-b-btn" type="button" class="btn-danger btn-sm" disabled>
+                    🛡 Attack Order B (409)
+                  </button>
+                  <button id="dash-copy-proof-btn" type="button" class="btn-ghost btn-sm" disabled>
+                    ⧉ Copy Proof JSON
+                  </button>
+                </div>
+              </div>
+
+              <!-- 5-STEP LIVE WIRE BAR -->
+              <ol
+                class="wire-bar"
+                style="border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden"
+                aria-label="Live A/B test progress"
+              >
+                <li class="wire-step" data-dash-step="1" data-state="idle">
+                  <span class="wire-num">1</span>
+                  <div class="wire-text">
+                    <span class="wire-title">402 Offer</span>
+                    <span class="wire-sub" data-dash-sub>Waiting</span>
+                  </div>
+                </li>
+                <li class="wire-step" data-dash-step="2" data-state="idle">
+                  <span class="wire-num">2</span>
+                  <div class="wire-text">
+                    <span class="wire-title">AES-256 Vault</span>
+                    <span class="wire-sub" data-dash-sub>Lock A &amp; B</span>
+                  </div>
+                </li>
+                <li class="wire-step" data-dash-step="3" data-state="idle">
+                  <span class="wire-num">3</span>
+                  <div class="wire-text">
+                    <span class="wire-title">⚡ Reply Dropped</span>
+                    <span class="wire-sub" data-dash-sub>0 txHash</span>
+                  </div>
+                </li>
+                <li class="wire-step" data-dash-step="4" data-state="idle">
+                  <span class="wire-num">4</span>
+                  <div class="wire-text">
+                    <span class="wire-title">Stellar RPC Scan</span>
+                    <span class="wire-sub" data-dash-sub>FeeBump XDR</span>
+                  </div>
+                </li>
+                <li class="wire-step" data-dash-step="5" data-state="idle">
+                  <span class="wire-num">5</span>
+                  <div class="wire-text">
+                    <span class="wire-title">Claim A · Lock B</span>
+                    <span class="wire-sub" data-dash-sub>200 / 409</span>
+                  </div>
+                </li>
+              </ol>
+
+              <!-- LIVE STATUS STRIP -->
+              <div id="dash-status-strip" class="dash-status-strip">
+                <span id="dash-status-text">
+                  Ready for live Stellar Testnet execution. Every run automatically attaches Order A
+                  &amp; Order B to your isolated tenant receipt ledger.
+                </span>
+                <span id="dash-elapsed-pill" class="mono" style="color: var(--text)">0.0s</span>
+              </div>
+
+              <!-- FULL-WIDTH SINGLE-COLUMN TECHNICAL INSPECTOR (ORDER A THEN ORDER B) -->
+              <div class="inspector-grid">
+                <!-- ORDER A: PAID & DROPPED -->
+                <article class="inspector-card">
+                  <div class="inspector-card-head">
+                    <div>
+                      <h2 class="inspector-card-title">Order A — Paid · Reply Dropped</h2>
+                      <p class="inspector-card-sub">
+                        Real 0.01 USDC Soroban transfer recovered with zero txHash
+                      </p>
+                    </div>
+                    <span id="dash-a-badge" class="pill-badge">READY</span>
+                  </div>
+
+                  <div class="dash-kpi-strip" aria-label="Recovered payload summary">
+                    <div class="dash-kpi">
+                      <span id="dash-kpi-label-1" class="dash-kpi-label">Inclusion p50</span>
+                      <span id="dash-kpi-val-1" class="dash-kpi-val">Awaiting run</span>
+                    </div>
+                    <div class="dash-kpi">
+                      <span id="dash-kpi-label-2" class="dash-kpi-label">Inclusion p95</span>
+                      <span id="dash-kpi-val-2" class="dash-kpi-val">Awaiting run</span>
+                    </div>
+                    <div class="dash-kpi">
+                      <span id="dash-kpi-label-3" class="dash-kpi-label">Max / Ledger</span>
+                      <span id="dash-kpi-val-3" class="dash-kpi-val">Awaiting run</span>
+                    </div>
+                  </div>
+
+                  <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
+                    <span id="dash-a-digest-pill" class="pill-badge">WebCrypto SHA-256: Idle</span>
+                    <a
+                      id="dash-a-expert"
+                      href="https://stellar.expert/explorer/testnet"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-link-btn"
+                      hidden
+                      >Stellar Expert ↗</a
+                    >
+                    <a
+                      id="dash-a-lab"
+                      href="https://lab.stellar.org"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-link-btn"
+                      hidden
+                      >Stellar Lab ↗</a
+                    >
+                  </div>
+
+                  <div id="dash-a-feedback" class="stage-feedback" hidden></div>
+
+                  <dl class="kv-list">
+                    <div class="kv-row">
+                      <dt>payment_id</dt>
+                      <dd id="dash-a-pid" class="hash">Awaiting live run</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>SHA-256 before</dt>
+                      <dd id="dash-a-sha-before" class="hash">Locked before /settle</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>SHA-256 after</dt>
+                      <dd id="dash-a-sha-after" class="hash">Verified on Ed25519 claim</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>Counters</dt>
+                      <dd id="dash-a-counts" class="mono">compute: 0 · recovery: 0</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>recovery_ms</dt>
+                      <dd id="dash-a-ms" class="mono">Pending</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>settled_tx_hash</dt>
+                      <dd id="dash-a-tx" class="hash">Discovered via public RPC</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>settled_ledger</dt>
+                      <dd id="dash-a-ledger" class="mono">Pending</dd>
+                    </div>
+                  </dl>
+
+                  <details id="dash-a-details" class="raw-json-details">
+                    <summary>Inspect raw recovered Order A JSON</summary>
+                    <pre id="dash-a-raw-pre">// Run a live A/B test to inspect Order A payload JSON.</pre>
+                  </details>
+                </article>
+
+                <!-- ORDER B: TWIN UNPAID NEGATIVE CONTROL -->
+                <article class="inspector-card">
+                  <div class="inspector-card-head">
+                    <div>
+                      <h2 class="inspector-card-title">Order B — Twin Unpaid Negative Control</h2>
+                      <p class="inspector-card-sub">
+                        Identical payer, recipient &amp; 0.01 USDC — must stay strictly locked
+                      </p>
+                    </div>
+                    <span id="dash-b-badge" class="pill-badge is-rose">LOCKED · 409</span>
+                  </div>
+
+                  <div class="table-scroll">
+                    <table class="xdr-diff-table" aria-label="Cryptographic XDR comparison">
+                      <thead>
+                        <tr>
+                          <th>Field</th>
+                          <th>Order A (Paid)</th>
+                          <th>Order B (Unpaid)</th>
+                          <th>Match</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>USDC SAC</td>
+                          <td id="diff-sac-a" class="mono">CBIEL...QDAMA</td>
+                          <td id="diff-sac-b" class="mono">CBIEL...QDAMA</td>
+                          <td><span class="diff-tag is-same">SAME</span></td>
+                        </tr>
+                        <tr>
+                          <td>Payer</td>
+                          <td id="diff-payer-a" class="mono">Demo buyer</td>
+                          <td id="diff-payer-b" class="mono">Demo buyer</td>
+                          <td><span class="diff-tag is-same">SAME</span></td>
+                        </tr>
+                        <tr>
+                          <td>Recipient</td>
+                          <td id="diff-recip-a" class="mono">Seller payTo</td>
+                          <td id="diff-recip-b" class="mono">Seller payTo</td>
+                          <td><span class="diff-tag is-same">SAME</span></td>
+                        </tr>
+                        <tr>
+                          <td>Amount</td>
+                          <td id="diff-amt-a" class="mono">0.01 USDC</td>
+                          <td id="diff-amt-b" class="mono">0.01 USDC</td>
+                          <td><span class="diff-tag is-same">SAME</span></td>
+                        </tr>
+                        <tr class="is-diff-row">
+                          <td>Soroban Auth Nonce</td>
+                          <td id="diff-nonce-a" class="mono">Unique 64-bit</td>
+                          <td id="diff-nonce-b" class="mono">Distinct 64-bit</td>
+                          <td><span id="diff-nonce-tag" class="diff-tag is-diff">DIFFERS</span></td>
+                        </tr>
+                        <tr class="is-diff-row">
+                          <td>Auth XDR SHA-256</td>
+                          <td id="diff-fp-a" class="mono">Exact XDR hash</td>
+                          <td id="diff-fp-b" class="mono">Distinct XDR hash</td>
+                          <td><span id="diff-fp-tag" class="diff-tag is-diff">DIFFERS</span></td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <dl class="kv-list">
+                    <div class="kv-row">
+                      <dt>payment_id</dt>
+                      <dd id="dash-b-pid" class="hash">Awaiting live run</dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>settled_tx_hash</dt>
+                      <dd id="dash-b-tx" class="mono" style="color: var(--rose)">
+                        null (never credited)
+                      </dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>Claim Verdict</dt>
+                      <dd id="dash-b-verdict" class="mono">HTTP 409 Conflict expected</dd>
+                    </div>
+                  </dl>
+
+                  <details id="dash-b-details" class="raw-json-details">
+                    <summary>Inspect raw HTTP 409 Conflict JSON</summary>
+                    <pre id="dash-b-raw-pre">// Run a live A/B test or click Attack Order B to inspect HTTP 409 JSON.</pre>
+                  </details>
+                </article>
+              </div>
+            </section>
+
+            <!-- VIEW 2: MY RECEIPTS (TENANT-ISOLATED LEDGER) -->
+            <section class="workspace-view" data-view-panel="receipts" hidden>
+              <div class="dash-toolbar">
+                <div>
+                  <span class="eyebrow-tag">POSTGRESQL 16 TENANT LEDGER</span>
+                  <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                    My Private Receipt Ledger
+                  </h2>
+                </div>
+                <div class="dash-toolbar-group">
+                  <button id="receipts-refresh-btn" type="button" class="btn-ghost btn-sm">
+                    ↻ Refresh Ledger
+                  </button>
+                  <button
+                    id="receipts-goto-sim-btn"
+                    type="button"
+                    class="btn-white btn-sm"
+                  >
+                    ⚡ Run Live Simulation
+                  </button>
+                </div>
+              </div>
+
+              <div id="receipts-empty-state" class="empty-state-box" hidden>
+                <span class="pill-badge">0 RECEIPTS RECORDED</span>
+                <p style="margin: 0; max-width: 480px">
+                  No receipts yet — run a live Testnet simulation in Live Simulator to record your
+                  first encrypted receipt.
+                </p>
+                <button
+                  id="receipts-empty-sim-btn"
+                  type="button"
+                  class="btn-white btn-sm"
+                >
+                  Open Live Simulator →
+                </button>
+              </div>
+
+              <div id="receipts-table-wrap" class="table-scroll">
+                <table class="clean-table" aria-label="Isolated tenant receipts">
+                  <thead>
+                    <tr>
+                      <th>Payment ID</th>
+                      <th>Status</th>
+                      <th>Amount</th>
+                      <th>Settled Ledger</th>
+                      <th>Compute / Recovery</th>
+                      <th>On-Chain Proof</th>
+                      <th>Created</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tenant-receipts-tbody">
+                    <tr>
+                      <td colspan="7" class="mono" style="color: var(--text-muted)">
+                        Loading tenant receipts...
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <!-- VIEW 3: API KEYS & SETTINGS (FULL-WIDTH SINGLE-COLUMN) -->
+            <section class="workspace-view" data-view-panel="settings" hidden>
+              <div class="dash-toolbar">
+                <div>
+                  <span class="eyebrow-tag">TENANT CONFIGURATION &amp; ACCESS</span>
+                  <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                    API Keys &amp; Settlement Settings
+                  </h2>
+                </div>
+              </div>
+
+              <!-- PANEL A: TENANT SETTINGS FORM -->
               <article class="inspector-card">
                 <div class="inspector-card-head">
                   <div>
-                    <h2 class="inspector-card-title">Order A — Paid · Reply Dropped</h2>
+                    <h3 class="inspector-card-title">Tenant Settlement &amp; Vault Settings</h3>
                     <p class="inspector-card-sub">
-                      Real 0.01 USDC Soroban transfer recovered with zero txHash
+                      Persisted directly to your isolated PostgreSQL tenant row via
+                      <code>PATCH /api/tenant/settings</code>
                     </p>
                   </div>
-                  <span id="dash-a-badge" class="pill-badge">READY</span>
                 </div>
 
-                <div class="dash-kpi-strip" aria-label="Recovered payload summary">
-                  <div class="dash-kpi">
-                    <span id="dash-kpi-label-1" class="dash-kpi-label">Inclusion p50</span>
-                    <span id="dash-kpi-val-1" class="dash-kpi-val">Awaiting run</span>
+                <form id="tenant-settings-form" class="settings-form" novalidate>
+                  <div class="form-field">
+                    <label for="setting-display-name" class="form-label">Workspace Display Name</label>
+                    <input
+                      id="setting-display-name"
+                      type="text"
+                      class="form-input"
+                      maxlength="80"
+                      placeholder="e.g. Acme Agent API"
+                      autocomplete="off"
+                    />
+                    <span class="form-hint">Shown in your tenant header bar and audit logs.</span>
                   </div>
-                  <div class="dash-kpi">
-                    <span id="dash-kpi-label-2" class="dash-kpi-label">Inclusion p95</span>
-                    <span id="dash-kpi-val-2" class="dash-kpi-val">Awaiting run</span>
-                  </div>
-                  <div class="dash-kpi">
-                    <span id="dash-kpi-label-3" class="dash-kpi-label">Max / Ledger</span>
-                    <span id="dash-kpi-val-3" class="dash-kpi-val">Awaiting run</span>
-                  </div>
-                </div>
 
-                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px">
-                  <span id="dash-a-digest-pill" class="pill-badge">WebCrypto SHA-256: Idle</span>
-                  <a
-                    id="dash-a-expert"
-                    href="https://stellar.expert/explorer/testnet"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="inline-link-btn"
-                    hidden
-                    >Stellar Expert ↗</a
-                  >
-                  <a
-                    id="dash-a-lab"
-                    href="https://lab.stellar.org"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="inline-link-btn"
-                    hidden
-                    >Stellar Lab ↗</a
-                  >
-                </div>
+                  <div class="form-field">
+                    <label for="setting-pay-to" class="form-label">
+                      Seller Pay-To Stellar Address (G...)
+                    </label>
+                    <input
+                      id="setting-pay-to"
+                      type="text"
+                      class="form-input mono"
+                      maxlength="64"
+                      placeholder="G..."
+                      autocomplete="off"
+                    />
+                    <span class="form-hint">
+                      Recipient Stellar public key for x402 USDC settlement verification.
+                    </span>
+                  </div>
 
-                <div id="dash-a-feedback" class="stage-feedback" hidden></div>
+                  <div class="form-field">
+                    <label for="setting-retention" class="form-label">
+                      Encrypted Payload Retention (seconds)
+                    </label>
+                    <input
+                      id="setting-retention"
+                      type="number"
+                      class="form-input mono"
+                      min="60"
+                      max="3600"
+                      step="1"
+                      value="600"
+                    />
+                    <span class="form-hint">
+                      AES-256-GCM ciphertext TTL between 60 and 3,600 seconds (default: 600s / 10
+                      minutes). Expired claims return HTTP 410 Gone with permanent tx proof.
+                    </span>
+                  </div>
 
-                <dl class="kv-list">
-                  <div class="kv-row">
-                    <dt>payment_id</dt>
-                    <dd id="dash-a-pid" class="hash">Awaiting live run</dd>
+                  <div class="form-actions-row">
+                    <button id="setting-save-btn" type="submit" class="btn-white btn-sm">
+                      Save Tenant Settings
+                    </button>
                   </div>
-                  <div class="kv-row">
-                    <dt>SHA-256 before</dt>
-                    <dd id="dash-a-sha-before" class="hash">Locked before /settle</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>SHA-256 after</dt>
-                    <dd id="dash-a-sha-after" class="hash">Verified on Ed25519 claim</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Counters</dt>
-                    <dd id="dash-a-counts" class="mono">compute: 0 · recovery: 0</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>recovery_ms</dt>
-                    <dd id="dash-a-ms" class="mono">Pending</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>settled_tx_hash</dt>
-                    <dd id="dash-a-tx" class="hash">Discovered via public RPC</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>settled_ledger</dt>
-                    <dd id="dash-a-ledger" class="mono">Pending</dd>
-                  </div>
-                </dl>
 
-                <details id="dash-a-details" class="raw-json-details">
-                  <summary>Inspect raw recovered Order A JSON</summary>
-                  <pre id="dash-a-raw-pre">// Run a live A/B test to inspect Order A payload JSON.</pre>
-                </details>
+                  <div id="setting-feedback" class="stage-feedback" hidden></div>
+                </form>
               </article>
 
-              <!-- ORDER B: TWIN UNPAID NEGATIVE CONTROL -->
+              <!-- PANEL B: TENANT API KEYS MANAGER -->
               <article class="inspector-card">
                 <div class="inspector-card-head">
                   <div>
-                    <h2 class="inspector-card-title">Order B — Twin Unpaid Negative Control</h2>
+                    <h3 class="inspector-card-title">Tenant API Keys</h3>
                     <p class="inspector-card-sub">
-                      Identical payer, recipient &amp; 0.01 USDC — must stay strictly locked
+                      Mint scoped keys for CI or backend middleware. Only SHA-256 hashes are stored
+                      at rest; plaintext is shown once.
                     </p>
                   </div>
-                  <span id="dash-b-badge" class="pill-badge is-rose">LOCKED · 409</span>
                 </div>
 
+                <form id="apikey-create-form" class="apikey-create-row" novalidate>
+                  <label for="apikey-label-input" class="sr-only">API Key Label</label>
+                  <input
+                    id="apikey-label-input"
+                    type="text"
+                    class="form-input"
+                    maxlength="64"
+                    placeholder="Key label (e.g. Production Seller, CI Auditor)"
+                    autocomplete="off"
+                  />
+                  <button id="apikey-create-btn" type="submit" class="btn-white btn-sm">
+                    + Generate API Key
+                  </button>
+                </form>
+
+                <!-- ONE-TIME PLAINTEXT KEY BANNER -->
+                <div id="apikey-once-banner" class="apikey-once-banner" hidden>
+                  <div class="apikey-once-title">
+                    ⚠ Copy your new API key now — it is shown once and cannot be retrieved again.
+                  </div>
+                  <div class="apikey-once-code-row">
+                    <code id="apikey-plaintext-value" class="apikey-once-code">enc_live_...</code>
+                    <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                      <button id="apikey-copy-btn" type="button" class="btn-white btn-sm">
+                        Copy Key
+                      </button>
+                      <button id="apikey-dismiss-btn" type="button" class="btn-ghost btn-sm">
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="apikey-feedback" class="stage-feedback" hidden></div>
+
                 <div class="table-scroll">
-                  <table class="xdr-diff-table" aria-label="Cryptographic XDR comparison">
+                  <table class="clean-table" aria-label="Tenant API keys">
                     <thead>
                       <tr>
-                        <th>Field</th>
-                        <th>Order A (Paid)</th>
-                        <th>Order B (Unpaid)</th>
-                        <th>Match</th>
+                        <th>Label</th>
+                        <th>Prefix</th>
+                        <th>Created</th>
+                        <th>Status</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="tenant-apikeys-tbody">
                       <tr>
-                        <td>USDC SAC</td>
-                        <td id="diff-sac-a" class="mono">CBIEL...QDAMA</td>
-                        <td id="diff-sac-b" class="mono">CBIEL...QDAMA</td>
-                        <td><span class="diff-tag is-same">SAME</span></td>
-                      </tr>
-                      <tr>
-                        <td>Payer</td>
-                        <td id="diff-payer-a" class="mono">Demo buyer</td>
-                        <td id="diff-payer-b" class="mono">Demo buyer</td>
-                        <td><span class="diff-tag is-same">SAME</span></td>
-                      </tr>
-                      <tr>
-                        <td>Recipient</td>
-                        <td id="diff-recip-a" class="mono">Seller payTo</td>
-                        <td id="diff-recip-b" class="mono">Seller payTo</td>
-                        <td><span class="diff-tag is-same">SAME</span></td>
-                      </tr>
-                      <tr>
-                        <td>Amount</td>
-                        <td id="diff-amt-a" class="mono">0.01 USDC</td>
-                        <td id="diff-amt-b" class="mono">0.01 USDC</td>
-                        <td><span class="diff-tag is-same">SAME</span></td>
-                      </tr>
-                      <tr class="is-diff-row">
-                        <td>Soroban Auth Nonce</td>
-                        <td id="diff-nonce-a" class="mono">Unique 64-bit</td>
-                        <td id="diff-nonce-b" class="mono">Distinct 64-bit</td>
-                        <td><span id="diff-nonce-tag" class="diff-tag is-diff">DIFFERS</span></td>
-                      </tr>
-                      <tr class="is-diff-row">
-                        <td>Auth XDR SHA-256</td>
-                        <td id="diff-fp-a" class="mono">Exact XDR hash</td>
-                        <td id="diff-fp-b" class="mono">Distinct XDR hash</td>
-                        <td><span id="diff-fp-tag" class="diff-tag is-diff">DIFFERS</span></td>
+                        <td colspan="5" class="mono" style="color: var(--text-muted)">
+                          Loading API keys...
+                        </td>
                       </tr>
                     </tbody>
                   </table>
                 </div>
-
-                <dl class="kv-list">
-                  <div class="kv-row">
-                    <dt>payment_id</dt>
-                    <dd id="dash-b-pid" class="hash">Awaiting live run</dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>settled_tx_hash</dt>
-                    <dd id="dash-b-tx" class="mono" style="color: var(--rose)">
-                      null (never credited)
-                    </dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Claim Verdict</dt>
-                    <dd id="dash-b-verdict" class="mono">HTTP 409 Conflict expected</dd>
-                  </div>
-                </dl>
-
-                <details id="dash-b-details" class="raw-json-details">
-                  <summary>Inspect raw HTTP 409 Conflict JSON</summary>
-                  <pre id="dash-b-raw-pre">// Run a live A/B test or click Attack Order B to inspect HTTP 409 JSON.</pre>
-                </details>
               </article>
-            </div>
-          </section>
+            </section>
 
-          <!-- VIEW 2: LIVE WIRE TRACE -->
-          <section class="workspace-view" data-view-panel="trace" hidden>
-            <div class="dash-toolbar">
-              <div>
-                <span class="eyebrow-tag">REAL-TIME PROTOCOL TELEMETRY</span>
-                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
-                  Live HTTP &amp; Stellar RPC Wire Trace
-                </h2>
-              </div>
-              <button id="dash-clear-trace-btn" type="button" class="btn-ghost btn-sm">
-                Clear Trace
-              </button>
-            </div>
-
-            <div id="dash-wire-trace" class="wire-trace-log" aria-live="polite">
-              <div class="trace-entry">
-                <span class="trace-time">READY</span>
-                <span class="trace-tag">SYSTEM</span>
-                <span class="trace-msg"
-                  >Start a live A/B test in Live Simulator to record every HTTP 402/202/409
-                  exchange, Stellar RPC scan poll, and Ed25519 recovery claim here.</span
-                >
-              </div>
-            </div>
-          </section>
-
-          <!-- VIEW 3: 20x TESTNET EVIDENCE -->
-          <section class="workspace-view" data-view-panel="evidence" hidden>
-            <div class="dash-toolbar">
-              <div>
-                <span class="eyebrow-tag">COMMITTED REGRESSION ARTIFACTS</span>
-                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
-                  20× Live Stellar Testnet Evidence
-                </h2>
-              </div>
-              <span id="dash-ev-badge" class="pill-badge is-emerald">LOADING...</span>
-            </div>
-
-            <div class="bench-chart-wrap" style="padding: 18px 0">
-              <div id="dash-bench-chart" class="bench-svg-host">
-                <p class="mono" style="color: var(--text-muted); font-size: 0.8rem">
-                  Loading 20-trial chart from /api/evidence/manifest...
-                </p>
-              </div>
-            </div>
-
-            <div id="dash-manifest-summary" class="dash-status-strip">
-              <span>Loading committed manifest summary...</span>
-            </div>
-
-            <div class="table-scroll">
-              <table class="clean-table" aria-label="20 live Stellar Testnet regression trials">
-                <thead>
-                  <tr>
-                    <th>Trial</th>
-                    <th>Status</th>
-                    <th>Recovery</th>
-                    <th>Mid-Flight Restart</th>
-                    <th>Order B (409)</th>
-                    <th>Settled Ledger</th>
-                    <th>Settled Tx Hash</th>
-                  </tr>
-                </thead>
-                <tbody id="dash-trials-tbody">
-                  <tr>
-                    <td colspan="7" class="mono" style="color: var(--text-muted)">
-                      Loading regression_trials...
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <!-- VIEW 4: VERIFY CLI -->
-          <section class="workspace-view" data-view-panel="cli" hidden>
-            <div class="dash-toolbar">
-              <div>
-                <span class="eyebrow-tag">INDEPENDENT VERIFICATION</span>
-                <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
-                  Verify Locally Against Public Stellar RPC
-                </h2>
-              </div>
-            </div>
-
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>1. Re-verify committed Testnet proof independently (no secrets required)</span>
-                <button type="button" class="code-copy-btn" data-copy-target="cli-verify-code">
-                  Copy
+            <!-- VIEW 4: LIVE WIRE TRACE -->
+            <section class="workspace-view" data-view-panel="trace" hidden>
+              <div class="dash-toolbar">
+                <div>
+                  <span class="eyebrow-tag">REAL-TIME PROTOCOL TELEMETRY</span>
+                  <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                    Live HTTP &amp; Stellar RPC Wire Trace
+                  </h2>
+                </div>
+                <button id="dash-clear-trace-btn" type="button" class="btn-ghost btn-sm">
+                  Clear Trace
                 </button>
               </div>
-              <pre id="cli-verify-code">cargo run --bin encore_verify -- --manifest evidence/manifest.json</pre>
-            </div>
 
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>2. Run the full clean-clone Encore402 stack locally via Docker Compose</span>
-                <button type="button" class="code-copy-btn" data-copy-target="cli-docker-code">
-                  Copy
-                </button>
+              <div id="dash-wire-trace" class="wire-trace-log" aria-live="polite">
+                <div class="trace-entry">
+                  <span class="trace-time">READY</span>
+                  <span class="trace-tag">SYSTEM</span>
+                  <span class="trace-msg"
+                    >Start a live A/B test in Live Simulator to record every HTTP 402/202/409
+                    exchange, Stellar RPC scan poll, and Ed25519 recovery claim here.</span
+                  >
+                </div>
               </div>
-              <pre id="cli-docker-code">git clone https://github.com/sieralabs/encore402.git && cd encore402
-cp .env.example .env
-docker compose up --build</pre>
-            </div>
+            </section>
 
-            <div class="code-block">
-              <div class="code-block-header">
-                <span>Live /api/evidence/manifest snapshot</span>
-                <button type="button" class="code-copy-btn" data-copy-target="cli-manifest-json">
-                  Copy JSON
-                </button>
+            <!-- VIEW 5: 20x EVIDENCE & VERIFY CLI -->
+            <section class="workspace-view" data-view-panel="evidence" hidden>
+              <div class="dash-toolbar">
+                <div>
+                  <span class="eyebrow-tag">COMMITTED REGRESSION ARTIFACTS &amp; INDEPENDENT CLI</span>
+                  <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
+                    20× Live Stellar Testnet Evidence &amp; Verifier CLI
+                  </h2>
+                </div>
+                <span id="dash-ev-badge" class="pill-badge is-emerald">LOADING...</span>
               </div>
-              <pre id="cli-manifest-json" style="max-height: 360px">// Loading /api/evidence/manifest...</pre>
-            </div>
-          </section>
+
+              <div class="bench-chart-wrap" style="padding: 18px 0">
+                <div id="dash-bench-chart" class="bench-svg-host">
+                  <p class="mono" style="color: var(--text-muted); font-size: 0.8rem">
+                    Loading 20-trial chart from /api/evidence/manifest...
+                  </p>
+                </div>
+              </div>
+
+              <div id="dash-manifest-summary" class="dash-status-strip">
+                <span>Loading committed manifest summary...</span>
+              </div>
+
+              <div class="table-scroll">
+                <table class="clean-table" aria-label="20 live Stellar Testnet regression trials">
+                  <thead>
+                    <tr>
+                      <th>Trial</th>
+                      <th>Status</th>
+                      <th>Recovery</th>
+                      <th>Mid-Flight Restart</th>
+                      <th>Order B (409)</th>
+                      <th>Settled Ledger</th>
+                      <th>Settled Tx Hash</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dash-trials-tbody">
+                    <tr>
+                      <td colspan="7" class="mono" style="color: var(--text-muted)">
+                        Loading regression_trials...
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-header">
+                  <span>1. Re-verify committed Testnet proof independently (no secrets required)</span>
+                  <button type="button" class="code-copy-btn" data-copy-target="cli-verify-code">
+                    Copy
+                  </button>
+                </div>
+                <pre id="cli-verify-code">cargo run --release --bin encore_verify -- --manifest evidence/manifest.json</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-header">
+                  <span>2. Run the full clean-clone Encore402 stack locally in one command</span>
+                  <button type="button" class="code-copy-btn" data-copy-target="cli-docker-code">
+                    Copy
+                  </button>
+                </div>
+                <pre id="cli-docker-code">git clone https://github.com/encore402/encore402.git &amp;&amp; cd encore402
+./scripts/up.sh</pre>
+              </div>
+
+              <div class="code-block">
+                <div class="code-block-header">
+                  <span>Live /api/evidence/manifest snapshot</span>
+                  <button type="button" class="code-copy-btn" data-copy-target="cli-manifest-json">
+                    Copy JSON
+                  </button>
+                </div>
+                <pre id="cli-manifest-json" style="max-height: 360px">// Loading /api/evidence/manifest...</pre>
+              </div>
+            </section>
+          </div>
         </div>
       </div>
     </main>
 
-    <footer class="page-footer">
-      <div class="page-footer-inner">
-        <div>Encore402 Operator Workspace · Stellar Testnet x402 Exact</div>
-        <div class="footer-links">
-          <a href="/">Overview</a>
-          <a href="/dashboard">Dashboard</a>
-          <a href="/docs">Docs</a>
-          <a href="/pitch">Pitch</a>
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <div class="site-footer-grid">
+          <div class="footer-brand-col">
+            <a href="/" class="brand">
+              <img src="/encore402-icon.svg" alt="Encore402" width="24" height="24" />
+              <span class="brand-name">Encore402</span>
+            </a>
+            <p class="footer-brand-desc">
+              Recovery-first x402 middleware for Stellar Protocol 30. Escrow encrypted responses
+              before settlement and recover via public RPC — never charge twice.
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Product</h3>
+            <ul class="footer-col-list">
+              <li><a href="/">Overview</a></li>
+              <li><a href="/dashboard">Tenant Dashboard</a></li>
+              <li><a href="/docs">Developer Docs</a></li>
+              <li><a href="/pitch">Judge Pitch Deck</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Protocol &amp; Proof</h3>
+            <ul class="footer-col-list">
+              <li><a href="/#benchmark">20× Testnet Benchmark</a></li>
+              <li>
+                <a
+                  href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Verified On-Chain Tx ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >USDC SAC Contract ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://testnet.rail402.dev"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Rail402 Facilitator ↗</a
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Open Source</h3>
+            <ul class="footer-col-list">
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >GitHub Repository ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/LICENSE"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >MIT License ↗</a
+                >
+              </li>
+              <li><a href="/docs#verifier">Independent Verifier CLI</a></li>
+              <li>
+                <a
+                  href="https://sieralabs.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >SIERA Labs ↗</a
+                >
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="site-footer-bottom">
+          <div>© 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit.</div>
+          <div class="footer-mono-tag">STELLAR PROTOCOL 30 · ZERO DOUBLE CHARGE</div>
         </div>
       </div>
     </footer>
+
+    <!-- STELLAR WALLET CONNECT MODAL -->
+    <div
+      id="wallet-modal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="wallet-modal-title"
+      hidden
+    >
+      <div class="wallet-modal">
+        <div class="wallet-modal-header">
+          <div>
+            <h2 id="wallet-modal-title" class="wallet-modal-title">Connect Stellar Wallet</h2>
+            <p class="wallet-modal-sub">
+              Sign in with Stellar (SIWS) to open your isolated tenant dashboard, API keys, and
+              private receipt ledger.
+            </p>
+          </div>
+          <button
+            id="wallet-modal-close"
+            type="button"
+            class="wallet-modal-close"
+            aria-label="Close wallet modal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div id="wallet-connected-panel" class="wallet-connected-card" hidden>
+          <div class="wallet-connected-top">
+            <span class="pill-badge is-emerald">● CONNECTED TENANT</span>
+            <span id="wallet-connected-provider" class="pill-badge">Provider</span>
+          </div>
+          <div id="wallet-connected-addr" class="wallet-connected-addr">—</div>
+          <div class="wallet-connected-actions">
+            <button id="wallet-modal-copy-addr" type="button" class="btn-ghost btn-sm">
+              Copy Address
+            </button>
+            <button id="wallet-modal-logout" type="button" class="btn-danger btn-sm">
+              Sign Out
+            </button>
+          </div>
+        </div>
+
+        <div class="wallet-option-list" role="list">
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="freighter"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">F</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Freighter</span>
+                <span class="pill-badge">SEP-43 SIWS</span>
+              </span>
+              <span class="wallet-option-desc">
+                Official Stellar Browser Extension · Sign domain-bound Ed25519 challenge
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="xbull"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">xB</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">xBull Wallet</span>
+                <span class="pill-badge">Extension</span>
+              </span>
+              <span class="wallet-option-desc">
+                Stellar Browser Extension · Connect public key &amp; verify SIWS signature
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="albedo"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">A</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Albedo</span>
+                <span class="pill-badge">Web Signer</span>
+              </span>
+              <span class="wallet-option-desc">
+                Web-based Stellar Signer — no browser extension required
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row is-recommended"
+            data-wallet-provider="guest"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">⚡</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Instant Testnet Tenant Pass</span>
+                <span class="pill-badge is-emerald">Recommended for Judges</span>
+              </span>
+              <span class="wallet-option-desc">
+                No extension needed — provisions an isolated Stellar G... tenant in PostgreSQL 16 in
+                &lt;200ms
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+
+        <div id="wallet-modal-status" class="wallet-modal-status" role="status" aria-live="polite" hidden></div>
+      </div>
+    </div>
 
     <script src="/app.js" defer></script>
   </body>

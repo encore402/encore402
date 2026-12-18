@@ -27,11 +27,11 @@
         </nav>
 
         <div class="topbar-right">
-          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet buyer status">
+          <div id="nav-status-pill" class="status-pill" title="Live Stellar Testnet network status">
             <span class="status-dot" aria-hidden="true"></span>
             <span id="nav-status-text" class="mono">Testnet · Checking...</span>
           </div>
-          <a href="/dashboard" class="nav-cta">Dashboard</a>
+          <button id="nav-wallet-btn" type="button" class="nav-cta">Connect Wallet</button>
         </div>
       </div>
     </header>
@@ -425,7 +425,7 @@
       </section>
 
       <!-- EDITORIAL BAND 02: 20/20 LIVE STELLAR TESTNET BENCHMARK -->
-      <section class="editorial-section" aria-labelledby="sec-bench-title">
+      <section id="benchmark" class="editorial-section" aria-labelledby="sec-bench-title">
         <div class="container">
           <div class="editorial-header">
             <span class="eyebrow-tag">02 / EMPIRICAL VERIFICATION</span>
@@ -556,19 +556,252 @@
           </div>
         </div>
       </section>
+      <!-- PRE-FOOTER CTA BANNER -->
+      <section class="prefooter-cta-section" aria-labelledby="prefooter-cta-title">
+        <div class="container">
+          <div class="prefooter-cta">
+            <div class="prefooter-cta-inner">
+              <span class="eyebrow-tag">STELLAR PROTOCOL 30 · TENANT READY</span>
+              <h2 id="prefooter-cta-title">
+                Ready to protect your Stellar x402 API from dropped replies?
+              </h2>
+              <p>
+                Connect your Stellar wallet to spin up an isolated tenant dashboard with API keys
+                and live receipt auditing — or deploy self-hosted in one command.
+              </p>
+              <div class="prefooter-cta-actions">
+                <button type="button" class="btn-white" data-open-wallet-modal>
+                  Connect Stellar Wallet →
+                </button>
+                <a href="/docs" class="btn-ghost">Read Developer Docs</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <footer class="page-footer">
-      <div class="page-footer-inner">
-        <div>Encore402 · Open-Source x402 Recovery Middleware for Stellar Protocol 30</div>
-        <div class="footer-links">
-          <a href="/">Overview</a>
-          <a href="/dashboard">Dashboard</a>
-          <a href="/docs">Docs</a>
-          <a href="/pitch">Pitch</a>
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <div class="site-footer-grid">
+          <div class="footer-brand-col">
+            <a href="/" class="brand">
+              <img src="/encore402-icon.svg" alt="Encore402" width="24" height="24" />
+              <span class="brand-name">Encore402</span>
+            </a>
+            <p class="footer-brand-desc">
+              Recovery-first x402 middleware for Stellar Protocol 30. Escrow encrypted responses
+              before settlement and recover via public RPC — never charge twice.
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Product</h3>
+            <ul class="footer-col-list">
+              <li><a href="/">Overview</a></li>
+              <li><a href="/dashboard">Tenant Dashboard</a></li>
+              <li><a href="/docs">Developer Docs</a></li>
+              <li><a href="/pitch">Judge Pitch Deck</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Protocol &amp; Proof</h3>
+            <ul class="footer-col-list">
+              <li><a href="/#benchmark">20× Testnet Benchmark</a></li>
+              <li>
+                <a
+                  href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Verified On-Chain Tx ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >USDC SAC Contract ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://testnet.rail402.dev"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Rail402 Facilitator ↗</a
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="footer-col">
+            <h3 class="footer-col-title">Open Source</h3>
+            <ul class="footer-col-list">
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >GitHub Repository ↗</a
+                >
+              </li>
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/LICENSE"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >MIT License ↗</a
+                >
+              </li>
+              <li><a href="/docs#verifier">Independent Verifier CLI</a></li>
+              <li>
+                <a
+                  href="https://sieralabs.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >SIERA Labs ↗</a
+                >
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="site-footer-bottom">
+          <div>© 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit.</div>
+          <div class="footer-mono-tag">STELLAR PROTOCOL 30 · ZERO DOUBLE CHARGE</div>
         </div>
       </div>
     </footer>
+
+    <!-- STELLAR WALLET CONNECT MODAL -->
+    <div
+      id="wallet-modal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="wallet-modal-title"
+      hidden
+    >
+      <div class="wallet-modal">
+        <div class="wallet-modal-header">
+          <div>
+            <h2 id="wallet-modal-title" class="wallet-modal-title">Connect Stellar Wallet</h2>
+            <p class="wallet-modal-sub">
+              Sign in with Stellar (SIWS) to open your isolated tenant dashboard, API keys, and
+              private receipt ledger.
+            </p>
+          </div>
+          <button
+            id="wallet-modal-close"
+            type="button"
+            class="wallet-modal-close"
+            aria-label="Close wallet modal"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div id="wallet-connected-panel" class="wallet-connected-card" hidden>
+          <div class="wallet-connected-top">
+            <span class="pill-badge is-emerald">● CONNECTED TENANT</span>
+            <span id="wallet-connected-provider" class="pill-badge">Provider</span>
+          </div>
+          <div id="wallet-connected-addr" class="wallet-connected-addr">—</div>
+          <div class="wallet-connected-actions">
+            <a href="/dashboard" class="btn-white btn-sm">Open My Dashboard</a>
+            <button id="wallet-modal-copy-addr" type="button" class="btn-ghost btn-sm">
+              Copy Address
+            </button>
+            <button id="wallet-modal-logout" type="button" class="btn-danger btn-sm">
+              Sign Out
+            </button>
+          </div>
+        </div>
+
+        <div class="wallet-option-list" role="list">
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="freighter"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">F</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Freighter</span>
+                <span class="pill-badge">SEP-43 SIWS</span>
+              </span>
+              <span class="wallet-option-desc">
+                Official Stellar Browser Extension · Sign domain-bound Ed25519 challenge
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="xbull"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">xB</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">xBull Wallet</span>
+                <span class="pill-badge">Extension</span>
+              </span>
+              <span class="wallet-option-desc">
+                Stellar Browser Extension · Connect public key &amp; verify SIWS signature
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row"
+            data-wallet-provider="albedo"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">A</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Albedo</span>
+                <span class="pill-badge">Web Signer</span>
+              </span>
+              <span class="wallet-option-desc">
+                Web-based Stellar Signer — no browser extension required
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+
+          <button
+            type="button"
+            class="wallet-option-row is-recommended"
+            data-wallet-provider="guest"
+            role="listitem"
+          >
+            <span class="wallet-option-icon" aria-hidden="true">⚡</span>
+            <span class="wallet-option-body">
+              <span class="wallet-option-head">
+                <span class="wallet-option-title">Instant Testnet Tenant Pass</span>
+                <span class="pill-badge is-emerald">Recommended for Judges</span>
+              </span>
+              <span class="wallet-option-desc">
+                No extension needed — provisions an isolated Stellar G... tenant in PostgreSQL 16 in
+                &lt;200ms
+              </span>
+            </span>
+            <span class="wallet-option-arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+
+        <div id="wallet-modal-status" class="wallet-modal-status" role="status" aria-live="polite" hidden></div>
+      </div>
+    </div>
 
     <script src="/app.js" defer></script>
   </body>

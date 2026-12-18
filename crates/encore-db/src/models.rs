@@ -51,6 +51,7 @@ pub struct ReceiptRecord {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub payload_expires_at: DateTime<Utc>,
+    pub tenant_id: Option<String>,
 }
 
 impl ReceiptRecord {
@@ -68,6 +69,47 @@ pub struct ChallengeRecord {
     pub expires_at: DateTime<Utc>,
     pub consumed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+pub struct TenantRecord {
+    pub tenant_id: String,
+    pub wallet_address: String,
+    pub wallet_provider: String,
+    pub display_name: String,
+    pub seller_pay_to: String,
+    pub payload_retention_seconds: i64,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+pub struct TenantAuthChallengeRecord {
+    pub nonce: String,
+    pub wallet_address: String,
+    pub domain: String,
+    pub expires_at: DateTime<Utc>,
+    pub consumed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+pub struct TenantApiKeyRecord {
+    pub key_id: String,
+    pub tenant_id: String,
+    pub label: String,
+    pub key_prefix: String,
+    pub key_hash: String,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TenantStats {
+    pub total_receipts: i64,
+    pub paid_receipts: i64,
+    pub locked_receipts: i64,
+    pub active_api_keys: i64,
 }
 
 #[derive(Debug, Clone)]

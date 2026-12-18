@@ -5,13 +5,15 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName};
+use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::response::IntoResponse;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
-use encore_db::{DbError, LockReceiptResult, NewPendingReceipt, ReceiptRecord};
+use encore_db::{
+    DbError, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord, TenantRecord,
+};
 use encore_receipt::{
     OwnershipChallenge, ReceiptStatus, canonical_challenge_message, compute_request_fingerprint,
     compute_sha256_hex, verify_challenge_signature,
@@ -26,6 +28,12 @@ use serde_json::{Value, json};
 use tracing::{error, info, warn};
 
 use crate::SellerState;
+use crate::tenant_auth::{
+    SESSION_TTL_SECONDS, SessionClaims, build_logout_cookie, build_session_cookie,
+    canonical_siws_message, extract_session_cookie, generate_ephemeral_guest_wallet,
+    generate_tenant_api_key, sign_session_token, validate_stellar_g_address, verify_session_token,
+    verify_siws_signature,
+};
 
 const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
 const PAYMENT_REQUIRED_HEADER: &str = "payment-required";
@@ -36,6 +44,7 @@ const ENCORE_DIGEST_HEADER: &str = "x-encore-digest";
 const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
 
 const RECOVERY_CHALLENGE_TTL_SECONDS: i64 = 120;
+const TENANT_AUTH_CHALLENGE_TTL_SECONDS: i64 = 180;
 const UNKNOWN_DO_NOT_REPAY_MESSAGE: &str = "Settlement status unknown — do not pay again";
 const MAX_DEMO_PROXY_BODY_BYTES: usize = 2 * 1024 * 1024;
 const DEMO_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -124,6 +133,70 @@ pub struct DemoRunRequest {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DemoRecoverRequest {
     pub payment_id: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PublicTenantResponse {
+    tenant_id: String,
+    wallet_address: String,
+    wallet_provider: String,
+    display_name: String,
+    seller_pay_to: String,
+    payload_retention_seconds: i64,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct PublicApiKeyResponse {
+    key_id: String,
+    label: String,
+    key_prefix: String,
+    created_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthChallengeRequest {
+    pub wallet_address: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthChallengeResponse {
+    nonce: String,
+    wallet_address: String,
+    domain: String,
+    expires_at_unix: i64,
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthVerifyRequest {
+    pub wallet_address: String,
+    pub nonce: String,
+    pub signature_b64: String,
+    #[serde(default)]
+    pub wallet_provider: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AuthGuestRequest {
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateTenantSettingsRequest {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub seller_pay_to: Option<String>,
+    #[serde(default)]
+    pub payload_retention_seconds: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateApiKeyRequest {
+    pub label: String,
 }
 
 pub async fn demo_index(method: Method) -> Response<Body> {
@@ -266,6 +339,7 @@ pub async fn demo_status(State(state): State<SellerState>) -> Response<Body> {
 
 pub async fn demo_run(
     State(state): State<SellerState>,
+    headers: HeaderMap,
     Json(req): Json<DemoRunRequest>,
 ) -> Response<Body> {
     let base_url = match require_demo_buyer_url(&state) {
@@ -273,8 +347,18 @@ pub async fn demo_run(
         Err(resp) => return resp,
     };
 
+    // Resolve optional authenticated tenant session so live demo runs attach to the caller's private ledger.
+    let session_tenant_id = match resolve_authenticated_tenant(&state, &headers).await {
+        Ok(Some(tenant)) => Some(tenant.tenant_id),
+        Ok(None) => None,
+        Err(err) => {
+            warn!(error = %err, "failed to resolve optional tenant session during /api/demo/run");
+            None
+        }
+    };
+
     let url = format!("{base_url}/run");
-    match state
+    let mut resp = match state
         .http
         .post(&url)
         .timeout(DEMO_RUN_TIMEOUT)
@@ -282,12 +366,50 @@ pub async fn demo_run(
         .send()
         .await
     {
-        Ok(resp) => forward_demo_buyer_response(resp).await,
+        Ok(resp) => resp,
         Err(err) => {
             warn!(error = %err, "demo buyer POST /run failed");
-            demo_buyer_bad_gateway("Failed to execute demo run via demo buyer")
+            return demo_buyer_bad_gateway("Failed to execute demo run via demo buyer");
+        }
+    };
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| HeaderValue::from_str(s).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+
+    let bytes = match read_bounded_demo_body(&mut resp).await {
+        Ok(b) => b,
+        Err(reason) => {
+            warn!(reason, "failed reading bounded demo buyer response body");
+            return demo_buyer_bad_gateway("Demo buyer response could not be read");
+        }
+    };
+
+    if let Some(tenant_id) = session_tenant_id {
+        for payment_id in extract_demo_run_payment_ids(&bytes) {
+            if let Err(err) = state
+                .db
+                .attach_receipt_to_tenant(&payment_id, &tenant_id)
+                .await
+            {
+                warn!(
+                    payment_id = %payment_id,
+                    tenant_id = %tenant_id,
+                    error = %err,
+                    "failed to attach demo run receipt to tenant"
+                );
+            }
         }
     }
+
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    response
 }
 
 pub async fn demo_recover(
@@ -939,35 +1061,7 @@ pub async fn get_receipt(
     Path(payment_id): Path<String>,
 ) -> Response<Body> {
     match state.db.get_receipt(&payment_id).await {
-        Ok(Some(rec)) => {
-            let payload_available = rec.payload_ciphertext.is_some()
-                && rec.payload_nonce.is_some()
-                && rec.payload_expires_at > Utc::now();
-            let body = PublicReceiptResponse {
-                payment_id: rec.payment_id,
-                status: rec.status,
-                payer: rec.payer_address,
-                recipient: rec.recipient_address,
-                network: rec.network,
-                asset_contract: rec.asset_contract,
-                amount_stroops: rec.amount_stroops,
-                auth_nonce: rec.auth_nonce,
-                signature_expiration_ledger: rec.signature_expiration_ledger,
-                start_ledger: rec.start_ledger,
-                payload_sha256: rec.payload_sha256,
-                settled_tx_hash: rec.settled_tx_hash,
-                settled_ledger: rec.settled_ledger,
-                settled_op_index: rec.settled_op_index,
-                compute_count: rec.compute_count,
-                recovery_count: rec.recovery_count,
-                last_error: rec.last_error,
-                payload_available,
-                created_at: rec.created_at,
-                updated_at: rec.updated_at,
-                payload_expires_at: rec.payload_expires_at,
-            };
-            (StatusCode::OK, Json(body)).into_response()
-        }
+        Ok(Some(rec)) => (StatusCode::OK, Json(receipt_to_public_response(rec))).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -979,6 +1073,518 @@ pub async fn get_receipt(
         Err(err) => {
             error!(payment_id = %payment_id, error = %err, "failed to load receipt");
             internal_error_response("Failed to load receipt")
+        }
+    }
+}
+
+pub async fn auth_challenge(
+    State(state): State<SellerState>,
+    Json(req): Json<AuthChallengeRequest>,
+) -> Response<Body> {
+    let wallet_address = match validate_stellar_g_address(&req.wallet_address) {
+        Ok(addr) => addr,
+        Err(reason) => {
+            return bad_request_response("invalid_wallet_address", reason);
+        }
+    };
+
+    let record = match state
+        .db
+        .create_tenant_auth_challenge(
+            &wallet_address,
+            &state.config.domain,
+            TENANT_AUTH_CHALLENGE_TTL_SECONDS,
+        )
+        .await
+    {
+        Ok(rec) => rec,
+        Err(err) => {
+            error!(error = %err, "failed to create tenant auth challenge");
+            return internal_error_response("Failed to create authentication challenge");
+        }
+    };
+
+    let expires_at_unix = record.expires_at.timestamp();
+    let message = canonical_siws_message(
+        &record.domain,
+        &record.wallet_address,
+        &record.nonce,
+        expires_at_unix,
+    );
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(AuthChallengeResponse {
+            nonce: record.nonce,
+            wallet_address: record.wallet_address,
+            domain: record.domain,
+            expires_at_unix,
+            message,
+        }),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn auth_verify(
+    State(state): State<SellerState>,
+    Json(req): Json<AuthVerifyRequest>,
+) -> Response<Body> {
+    let wallet_address = match validate_stellar_g_address(&req.wallet_address) {
+        Ok(addr) => addr,
+        Err(reason) => {
+            return bad_request_response("invalid_wallet_address", reason);
+        }
+    };
+
+    let nonce = req.nonce.trim();
+    if nonce.is_empty() || nonce.len() > 128 || nonce.chars().any(|c| c.is_control()) {
+        return bad_request_response(
+            "invalid_nonce",
+            "nonce must be a non-empty printable string",
+        );
+    }
+
+    if req.signature_b64.trim().is_empty() {
+        return bad_request_response("invalid_signature", "signature_b64 must not be empty");
+    }
+
+    let provider_raw = req
+        .wallet_provider
+        .as_deref()
+        .unwrap_or("other")
+        .trim()
+        .to_ascii_lowercase();
+    let wallet_provider = match provider_raw.as_str() {
+        "freighter" => "freighter",
+        "albedo" => "albedo",
+        "xbull" => "xbull",
+        "other" => "other",
+        _ => {
+            return bad_request_response(
+                "invalid_wallet_provider",
+                "wallet_provider must be one of: freighter, albedo, xbull, other",
+            );
+        }
+    };
+
+    let challenge = match state
+        .db
+        .consume_tenant_auth_challenge(nonce, &wallet_address, &state.config.domain)
+        .await
+    {
+        Ok(rec) => rec,
+        Err(DbError::ChallengeInvalid(_)) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "challenge_invalid",
+                    "message": "Sign-in challenge is invalid, expired, or already used"
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(error = %err, "failed to consume tenant auth challenge");
+            return internal_error_response("Failed to verify sign-in challenge");
+        }
+    };
+
+    if let Err(err) = verify_siws_signature(
+        &challenge.domain,
+        &challenge.wallet_address,
+        &challenge.nonce,
+        challenge.expires_at.timestamp(),
+        &req.signature_b64,
+        Utc::now().timestamp(),
+    ) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "invalid_signature",
+                "message": err.to_string()
+            })),
+        )
+            .into_response();
+    }
+
+    let tenant = match state
+        .db
+        .upsert_tenant(
+            &wallet_address,
+            wallet_provider,
+            &state.config.seller_pay_to,
+            state.config.payload_retention_seconds,
+        )
+        .await
+    {
+        Ok(rec) => rec,
+        Err(err) => {
+            error!(error = %err, "failed to upsert tenant after SIWS verification");
+            return internal_error_response("Failed to create tenant workspace");
+        }
+    };
+
+    authenticated_tenant_response(&state, tenant)
+}
+
+pub async fn auth_guest(
+    State(state): State<SellerState>,
+    body: Option<Json<AuthGuestRequest>>,
+) -> Response<Body> {
+    let custom_label = match body.and_then(|Json(req)| req.label) {
+        Some(raw) if !raw.trim().is_empty() => match validate_printable_label(&raw, "label") {
+            Ok(valid) => Some(valid),
+            Err(reason) => return bad_request_response("invalid_label", &reason),
+        },
+        _ => None,
+    };
+
+    let guest_wallet = generate_ephemeral_guest_wallet();
+    let mut tenant = match state
+        .db
+        .upsert_tenant(
+            &guest_wallet,
+            "guest_testnet",
+            &state.config.seller_pay_to,
+            state.config.payload_retention_seconds,
+        )
+        .await
+    {
+        Ok(rec) => rec,
+        Err(err) => {
+            error!(error = %err, "failed to create guest tenant");
+            return internal_error_response("Failed to provision guest tenant workspace");
+        }
+    };
+
+    if let Some(label) = custom_label {
+        match state
+            .db
+            .update_tenant_settings(&tenant.tenant_id, Some(&label), None, None)
+            .await
+        {
+            Ok(Some(updated)) => tenant = updated,
+            Ok(None) => {}
+            Err(err) => {
+                warn!(tenant_id = %tenant.tenant_id, error = %err, "failed to apply guest label");
+            }
+        }
+    }
+
+    authenticated_tenant_response(&state, tenant)
+}
+
+pub async fn auth_me(State(state): State<SellerState>, headers: HeaderMap) -> Response<Body> {
+    let tenant = match resolve_authenticated_tenant(&state, &headers).await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({
+                    "authenticated": false,
+                    "tenant": Value::Null
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return resp;
+        }
+        Err(err) => {
+            error!(error = %err, "database error loading session tenant");
+            return internal_error_response("Failed to load authenticated tenant");
+        }
+    };
+
+    let stats = match state.db.get_tenant_stats(&tenant.tenant_id).await {
+        Ok(s) => s,
+        Err(err) => {
+            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to load tenant stats");
+            return internal_error_response("Failed to load tenant workspace statistics");
+        }
+    };
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "authenticated": true,
+            "tenant": tenant_to_public_response(tenant),
+            "stats": {
+                "total_receipts": stats.total_receipts,
+                "paid_receipts": stats.paid_receipts,
+                "locked_receipts": stats.locked_receipts,
+                "active_api_keys": stats.active_api_keys
+            }
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn auth_logout(State(state): State<SellerState>) -> Response<Body> {
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "authenticated": false
+        })),
+    )
+        .into_response();
+    let clear_cookie = build_logout_cookie(&state.config.domain);
+    if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
+        resp.headers_mut().insert(SET_COOKIE, val);
+    }
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn tenant_receipts(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let tenant = match require_authenticated_tenant(&state, &headers).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let receipts = match state.db.list_tenant_receipts(&tenant.tenant_id, 100).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to list tenant receipts");
+            return internal_error_response("Failed to load tenant receipt ledger");
+        }
+    };
+
+    let public_receipts: Vec<PublicReceiptResponse> = receipts
+        .into_iter()
+        .map(receipt_to_public_response)
+        .collect();
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "tenant_id": tenant.tenant_id,
+            "receipts": public_receipts
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn tenant_update_settings(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateTenantSettingsRequest>,
+) -> Response<Body> {
+    let tenant = match require_authenticated_tenant(&state, &headers).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let display_name = match req.display_name {
+        Some(raw) => match validate_printable_label(&raw, "display_name") {
+            Ok(valid) => Some(valid),
+            Err(reason) => return bad_request_response("invalid_display_name", &reason),
+        },
+        None => None,
+    };
+
+    let seller_pay_to = match req.seller_pay_to {
+        Some(raw) => match validate_stellar_g_address(&raw) {
+            Ok(valid) => Some(valid),
+            Err(reason) => return bad_request_response("invalid_seller_pay_to", reason),
+        },
+        None => None,
+    };
+
+    if let Some(secs) = req.payload_retention_seconds
+        && !(60..=3_600).contains(&secs)
+    {
+        return bad_request_response(
+            "invalid_payload_retention_seconds",
+            "payload_retention_seconds must be between 60 and 3600",
+        );
+    }
+
+    let updated = match state
+        .db
+        .update_tenant_settings(
+            &tenant.tenant_id,
+            display_name.as_deref(),
+            seller_pay_to.as_deref(),
+            req.payload_retention_seconds,
+        )
+        .await
+    {
+        Ok(Some(rec)) => rec,
+        Ok(None) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "unauthorized",
+                    "message": "Tenant workspace no longer exists"
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to update tenant settings");
+            return internal_error_response("Failed to update tenant settings");
+        }
+    };
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "tenant": tenant_to_public_response(updated)
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn tenant_list_api_keys(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+) -> Response<Body> {
+    let tenant = match require_authenticated_tenant(&state, &headers).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let keys = match state.db.list_tenant_api_keys(&tenant.tenant_id).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to list tenant api keys");
+            return internal_error_response("Failed to list API keys");
+        }
+    };
+
+    let public_keys: Vec<PublicApiKeyResponse> =
+        keys.into_iter().map(api_key_to_public_response).collect();
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "api_keys": public_keys
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn tenant_create_api_key(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> Response<Body> {
+    let tenant = match require_authenticated_tenant(&state, &headers).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let label = match validate_printable_label(&req.label, "label") {
+        Ok(valid) => valid,
+        Err(reason) => return bad_request_response("invalid_label", &reason),
+    };
+
+    let (plaintext_key, key_prefix, key_hash) = generate_tenant_api_key();
+
+    let created = match state
+        .db
+        .create_tenant_api_key(&tenant.tenant_id, &label, &key_prefix, &key_hash)
+        .await
+    {
+        Ok(rec) => rec,
+        Err(DbError::InvalidState(msg)) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "api_key_limit_reached",
+                    "message": msg
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            error!(tenant_id = %tenant.tenant_id, error = %err, "failed to create tenant api key");
+            return internal_error_response("Failed to create API key");
+        }
+    };
+
+    let mut resp = (
+        StatusCode::CREATED,
+        Json(json!({
+            "api_key": api_key_to_public_response(created),
+            "plaintext_key": plaintext_key
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+pub async fn tenant_revoke_api_key(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    Path(key_id): Path<String>,
+) -> Response<Body> {
+    let tenant = match require_authenticated_tenant(&state, &headers).await {
+        Ok(t) => t,
+        Err(resp) => return resp,
+    };
+
+    let trimmed_key_id = key_id.trim();
+    if trimmed_key_id.is_empty() {
+        return bad_request_response("invalid_key_id", "key_id must not be empty");
+    }
+
+    match state
+        .db
+        .revoke_tenant_api_key(&tenant.tenant_id, trimmed_key_id)
+        .await
+    {
+        Ok(true) => {
+            let mut resp = (
+                StatusCode::OK,
+                Json(json!({
+                    "revoked": true,
+                    "key_id": trimmed_key_id
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "api_key_not_found",
+                "key_id": trimmed_key_id
+            })),
+        )
+            .into_response(),
+        Err(err) => {
+            error!(
+                tenant_id = %tenant.tenant_id,
+                key_id = %trimmed_key_id,
+                error = %err,
+                "failed to revoke tenant api key"
+            );
+            internal_error_response("Failed to revoke API key")
         }
     }
 }
@@ -1434,6 +2040,168 @@ fn paid_payload_response(
     resp
 }
 
+fn receipt_to_public_response(rec: ReceiptRecord) -> PublicReceiptResponse {
+    let payload_available = rec.payload_ciphertext.is_some()
+        && rec.payload_nonce.is_some()
+        && rec.payload_expires_at > Utc::now();
+    PublicReceiptResponse {
+        payment_id: rec.payment_id,
+        status: rec.status,
+        payer: rec.payer_address,
+        recipient: rec.recipient_address,
+        network: rec.network,
+        asset_contract: rec.asset_contract,
+        amount_stroops: rec.amount_stroops,
+        auth_nonce: rec.auth_nonce,
+        signature_expiration_ledger: rec.signature_expiration_ledger,
+        start_ledger: rec.start_ledger,
+        payload_sha256: rec.payload_sha256,
+        settled_tx_hash: rec.settled_tx_hash,
+        settled_ledger: rec.settled_ledger,
+        settled_op_index: rec.settled_op_index,
+        compute_count: rec.compute_count,
+        recovery_count: rec.recovery_count,
+        last_error: rec.last_error,
+        payload_available,
+        created_at: rec.created_at,
+        updated_at: rec.updated_at,
+        payload_expires_at: rec.payload_expires_at,
+    }
+}
+
+fn tenant_to_public_response(rec: TenantRecord) -> PublicTenantResponse {
+    PublicTenantResponse {
+        tenant_id: rec.tenant_id,
+        wallet_address: rec.wallet_address,
+        wallet_provider: rec.wallet_provider,
+        display_name: rec.display_name,
+        seller_pay_to: rec.seller_pay_to,
+        payload_retention_seconds: rec.payload_retention_seconds,
+        created_at: rec.created_at,
+    }
+}
+
+fn api_key_to_public_response(rec: TenantApiKeyRecord) -> PublicApiKeyResponse {
+    PublicApiKeyResponse {
+        key_id: rec.key_id,
+        label: rec.label,
+        key_prefix: rec.key_prefix,
+        created_at: rec.created_at,
+        revoked_at: rec.revoked_at,
+    }
+}
+
+fn authenticated_tenant_response(state: &SellerState, tenant: TenantRecord) -> Response<Body> {
+    let claims = SessionClaims {
+        tid: tenant.tenant_id.clone(),
+        wal: tenant.wallet_address.clone(),
+        exp: Utc::now().timestamp() + SESSION_TTL_SECONDS,
+    };
+    let token = match sign_session_token(&state.session_mac_key, &claims) {
+        Ok(tok) => tok,
+        Err(err) => {
+            error!(error = %err, "failed to sign tenant session token");
+            return internal_error_response("Failed to issue session cookie");
+        }
+    };
+
+    let cookie = build_session_cookie(&token, &state.config.domain);
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "authenticated": true,
+            "tenant": tenant_to_public_response(tenant)
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(SET_COOKIE, val);
+    }
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn resolve_authenticated_tenant(
+    state: &SellerState,
+    headers: &HeaderMap,
+) -> Result<Option<TenantRecord>, DbError> {
+    let Some(token) = extract_session_cookie(headers) else {
+        return Ok(None);
+    };
+    let Ok(claims) = verify_session_token(&state.session_mac_key, &token, Utc::now().timestamp())
+    else {
+        return Ok(None);
+    };
+    let Some(tenant) = state.db.get_tenant_by_id(&claims.tid).await? else {
+        return Ok(None);
+    };
+    if tenant.wallet_address != claims.wal {
+        return Ok(None);
+    }
+    Ok(Some(tenant))
+}
+
+async fn require_authenticated_tenant(
+    state: &SellerState,
+    headers: &HeaderMap,
+) -> Result<TenantRecord, Response<Body>> {
+    match resolve_authenticated_tenant(state, headers).await {
+        Ok(Some(tenant)) => Ok(tenant),
+        Ok(None) => Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({
+                "error": "unauthorized",
+                "message": "Authentication required"
+            })),
+        )
+            .into_response()),
+        Err(err) => {
+            error!(error = %err, "failed to verify tenant session");
+            Err(internal_error_response("Failed to verify session"))
+        }
+    }
+}
+
+fn validate_printable_label(raw: &str, field: &'static str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let char_len = trimmed.chars().count();
+    if !(1..=64).contains(&char_len) || trimmed.chars().any(|c| c.is_control()) {
+        return Err(format!("{field} must be 1..=64 printable characters"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn extract_demo_run_payment_ids(body_bytes: &[u8]) -> Vec<String> {
+    let Ok(val) = serde_json::from_slice::<Value>(body_bytes) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for key in ["order_a", "order_b"] {
+        if let Some(pid) = val
+            .get(key)
+            .and_then(|order| order.get("payment_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ids.push(pid.to_string());
+        }
+    }
+    ids
+}
+
+fn bad_request_response(code: &str, message: &str) -> Response<Body> {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": code,
+            "message": message
+        })),
+    )
+        .into_response()
+}
+
 fn internal_error_response(message: &str) -> Response<Body> {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1566,5 +2334,262 @@ mod tests {
         assert_eq!(parsed["regression_trials"][0]["passed"], true);
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+
+    #[test]
+    fn extract_demo_run_payment_ids_parses_order_a_and_order_b() {
+        let sample = br#"{
+            "order_a": { "payment_id": "pay-alpha-1" },
+            "order_b": { "payment_id": "pay-beta-2" }
+        }"#;
+        assert_eq!(
+            extract_demo_run_payment_ids(sample),
+            vec!["pay-alpha-1".to_string(), "pay-beta-2".to_string()]
+        );
+        assert!(extract_demo_run_payment_ids(b"not-json").is_empty());
+        assert!(extract_demo_run_payment_ids(br#"{"order_a":{}}"#).is_empty());
+    }
+
+    #[test]
+    fn validate_printable_label_enforces_length_and_control_chars() {
+        assert_eq!(
+            validate_printable_label("  Prod Key 1  ", "label").unwrap(),
+            "Prod Key 1"
+        );
+        assert!(validate_printable_label("   ", "label").is_err());
+        assert!(validate_printable_label(&"a".repeat(64), "label").is_ok());
+        assert!(validate_printable_label(&"a".repeat(65), "label").is_err());
+        assert!(validate_printable_label("bad\nlabel", "label").is_err());
+    }
+
+    #[tokio::test]
+    async fn tenant_auth_and_isolation_http_end_to_end() {
+        let Ok(db_url) = std::env::var("DATABASE_URL") else {
+            eprintln!("Skipping seller tenant HTTP e2e test (DATABASE_URL not set)");
+            return;
+        };
+        if db_url.trim().is_empty() {
+            return;
+        }
+
+        use ed25519_dalek::{Signer, SigningKey};
+        use rand::rngs::OsRng;
+        use sha2::{Digest, Sha256};
+        use stellar_strkey::ed25519::PublicKey;
+
+        let config = crate::SellerConfig {
+            bind_addr: "127.0.0.1:0".to_string(),
+            database_url: db_url,
+            encryption_key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+                .to_string(),
+            stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
+            facilitator_url: "http://127.0.0.1:4021".to_string(),
+            seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
+            domain: "localhost:4020".to_string(),
+            payload_retention_seconds: 600,
+            price_stroops: 100_000,
+            allow_demo_fault_header: false,
+            demo_buyer_url: None,
+            evidence_dir: "evidence".to_string(),
+        };
+
+        let state = crate::SellerState::from_config(config)
+            .await
+            .expect("build seller state");
+        let app = crate::build_router(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral port");
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // 1. Unauthenticated /api/auth/me returns 200 { authenticated: false, tenant: null }.
+        let me_unauth: Value = client
+            .get(format!("{base}/api/auth/me"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me_unauth["authenticated"], false);
+        assert!(me_unauth["tenant"].is_null());
+
+        // 2. Unauthenticated /api/tenant/receipts returns 401.
+        let rec_unauth = client
+            .get(format!("{base}/api/tenant/receipts"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rec_unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. SIWS challenge + SEP-43 Freighter signature verify for Tenant A.
+        let sk_a = SigningKey::generate(&mut OsRng);
+        let wallet_a = PublicKey(sk_a.verifying_key().to_bytes())
+            .to_string()
+            .as_str()
+            .to_owned();
+
+        let ch_resp = client
+            .post(format!("{base}/api/auth/challenge"))
+            .json(&json!({ "wallet_address": wallet_a }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ch_resp.status(), StatusCode::OK);
+        // Same-origin route must NOT emit wildcard CORS header.
+        assert!(
+            ch_resp
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
+        let ch_json: Value = ch_resp.json().await.unwrap();
+        let nonce = ch_json["nonce"].as_str().unwrap();
+        let message = ch_json["message"].as_str().unwrap();
+
+        let mut sep43 = Sha256::new();
+        sep43.update(b"Stellar Signed Message:\n");
+        sep43.update(message.as_bytes());
+        let sep43_sig = sk_a.sign(&sep43.finalize());
+        let sig_b64 = BASE64_STANDARD.encode(sep43_sig.to_bytes());
+
+        let verify_resp = client
+            .post(format!("{base}/api/auth/verify"))
+            .json(&json!({
+                "wallet_address": wallet_a,
+                "nonce": nonce,
+                "signature_b64": sig_b64,
+                "wallet_provider": "freighter"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(verify_resp.status(), StatusCode::OK);
+        let cookie_a = verify_resp
+            .headers()
+            .get(SET_COOKIE)
+            .expect("set-cookie present")
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert!(cookie_a.starts_with("encore_session="));
+        let verify_json: Value = verify_resp.json().await.unwrap();
+        assert_eq!(verify_json["authenticated"], true);
+        assert_eq!(verify_json["tenant"]["wallet_provider"], "freighter");
+
+        // 4. Tenant A updates settings and creates an API key.
+        let patch_resp = client
+            .patch(format!("{base}/api/tenant/settings"))
+            .header("cookie", &cookie_a)
+            .json(&json!({
+                "display_name": "Freighter Desk",
+                "payload_retention_seconds": 900
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        let patch_json: Value = patch_resp.json().await.unwrap();
+        assert_eq!(patch_json["tenant"]["display_name"], "Freighter Desk");
+        assert_eq!(patch_json["tenant"]["payload_retention_seconds"], 900);
+
+        let key_resp = client
+            .post(format!("{base}/api/tenant/api-keys"))
+            .header("cookie", &cookie_a)
+            .json(&json!({ "label": "Production API" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(key_resp.status(), StatusCode::CREATED);
+        let key_json: Value = key_resp.json().await.unwrap();
+        let key_id_a = key_json["api_key"]["key_id"].as_str().unwrap().to_string();
+        assert!(
+            key_json["plaintext_key"]
+                .as_str()
+                .unwrap()
+                .starts_with("enc_live_")
+        );
+
+        // 5. Guest Tenant B provisions an isolated workspace.
+        let guest_resp = client
+            .post(format!("{base}/api/auth/guest"))
+            .json(&json!({ "label": "Guest Sandbox" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(guest_resp.status(), StatusCode::OK);
+        let cookie_b = guest_resp
+            .headers()
+            .get(SET_COOKIE)
+            .expect("guest set-cookie")
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let guest_json: Value = guest_resp.json().await.unwrap();
+        assert_eq!(guest_json["tenant"]["wallet_provider"], "guest_testnet");
+        assert_eq!(guest_json["tenant"]["display_name"], "Guest Sandbox");
+
+        // 6. Tenant B cannot see or revoke Tenant A's API key!
+        let keys_b: Value = client
+            .get(format!("{base}/api/tenant/api-keys"))
+            .header("cookie", &cookie_b)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(keys_b["api_keys"].as_array().unwrap().len(), 0);
+
+        let cross_revoke = client
+            .delete(format!("{base}/api/tenant/api-keys/{key_id_a}"))
+            .header("cookie", &cookie_b)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_revoke.status(), StatusCode::NOT_FOUND);
+
+        // 7. Tenant A revokes its own API key and logs out.
+        let own_revoke = client
+            .delete(format!("{base}/api/tenant/api-keys/{key_id_a}"))
+            .header("cookie", &cookie_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(own_revoke.status(), StatusCode::OK);
+        let own_revoke_json: Value = own_revoke.json().await.unwrap();
+        assert_eq!(own_revoke_json["revoked"], true);
+
+        let logout_resp = client
+            .post(format!("{base}/api/auth/logout"))
+            .header("cookie", &cookie_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(logout_resp.status(), StatusCode::OK);
+        assert!(
+            logout_resp
+                .headers()
+                .get(SET_COOKIE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+
+        server.abort();
     }
 }

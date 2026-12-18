@@ -53,8 +53,72 @@
     };
   }
 
+  function formatTimestamp(iso) {
+    if (typeof iso !== "string" || !iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+  }
+
+  function formatProviderLabel(provider) {
+    const p = String(provider || "").toLowerCase();
+    if (p === "freighter") return "Freighter";
+    if (p === "xbull") return "xBull";
+    if (p === "albedo") return "Albedo";
+    if (p === "guest" || p === "testnet_guest" || p === "ephemeral") return "Testnet Guest";
+    return provider ? String(provider) : "Stellar Wallet";
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin);
+  }
+
+  function hexToBase64(hexStr) {
+    const clean = hexStr.trim();
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytesToBase64(out);
+  }
+
+  function normalizeSignatureToBase64(rawSig) {
+    if (!rawSig) return "";
+    if (typeof rawSig === "string") {
+      const trimmed = rawSig.trim();
+      if (/^[0-9a-fA-F]{128}$/.test(trimmed)) {
+        return hexToBase64(trimmed);
+      }
+      return trimmed;
+    }
+    if (rawSig instanceof Uint8Array) {
+      return bytesToBase64(rawSig);
+    }
+    if (rawSig instanceof ArrayBuffer) {
+      return bytesToBase64(new Uint8Array(rawSig));
+    }
+    if (typeof rawSig === "object") {
+      if (rawSig.signedMessage !== undefined) return normalizeSignatureToBase64(rawSig.signedMessage);
+      if (rawSig.signature !== undefined) return normalizeSignatureToBase64(rawSig.signature);
+      if (Array.isArray(rawSig.data)) return bytesToBase64(new Uint8Array(rawSig.data));
+    }
+    return "";
+  }
+
   async function fetchJson(url, options = {}) {
     const resp = await fetch(url, {
+      credentials: "same-origin",
       ...options,
       headers: {
         Accept: "application/json",
@@ -368,6 +432,509 @@
         window.setTimeout(() => {
           btn.textContent = orig;
         }, 1800);
+      });
+    });
+  }
+
+  /* ========================================================================
+     SHARED STELLAR WALLET CONNECT (SIWS) & TENANT SESSION MANAGER
+     ======================================================================== */
+
+  const authState = {
+    loaded: false,
+    authenticated: false,
+    tenant: null,
+    stats: null,
+    busy: false,
+  };
+  const authListeners = new Set();
+
+  function onAuthChange(fn) {
+    authListeners.add(fn);
+    if (authState.loaded) fn(authState);
+  }
+
+  function notifyAuthListeners() {
+    renderNavWalletButton();
+    renderWalletModalConnectedPanel();
+    authListeners.forEach((fn) => {
+      try {
+        fn(authState);
+      } catch {
+        // isolate subscriber errors
+      }
+    });
+  }
+
+  function renderNavWalletButton() {
+    const btn = el("nav-wallet-btn");
+    if (!btn) return;
+    btn.replaceChildren();
+
+    if (authState.authenticated && authState.tenant && authState.tenant.wallet_address) {
+      btn.className = "nav-cta is-connected";
+      const dot = document.createElement("span");
+      dot.className = "wallet-dot";
+      dot.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.textContent = `${shortStr(authState.tenant.wallet_address, 4, 4)} · My Dashboard`;
+      btn.append(dot, label);
+      btn.title = `Connected: ${authState.tenant.wallet_address}`;
+    } else {
+      btn.className = "nav-cta";
+      btn.textContent = "Connect Wallet";
+      btn.title = "Connect Stellar Wallet (SIWS)";
+    }
+  }
+
+  function renderWalletModalConnectedPanel() {
+    const panel = el("wallet-connected-panel");
+    const addrNode = el("wallet-connected-addr");
+    const provNode = el("wallet-connected-provider");
+    if (!panel) return;
+
+    if (authState.authenticated && authState.tenant) {
+      panel.hidden = false;
+      if (addrNode) {
+        addrNode.textContent = authState.tenant.wallet_address || "—";
+      }
+      if (provNode) {
+        provNode.textContent = formatProviderLabel(authState.tenant.wallet_provider);
+      }
+    } else {
+      panel.hidden = true;
+    }
+  }
+
+  function setWalletModalStatus(tone, text, linkInfo = null) {
+    const box = el("wallet-modal-status");
+    if (!box) return;
+    box.replaceChildren();
+    if (!text) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.className = tone ? `wallet-modal-status is-${tone}` : "wallet-modal-status";
+    box.appendChild(document.createTextNode(text));
+    if (linkInfo && linkInfo.href && linkInfo.label) {
+      box.appendChild(document.createTextNode(" "));
+      const a = document.createElement("a");
+      a.href = linkInfo.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = linkInfo.label;
+      box.appendChild(a);
+    }
+  }
+
+  function setWalletButtonsBusy(busy) {
+    authState.busy = busy;
+    document.querySelectorAll("[data-wallet-provider]").forEach((btn) => {
+      btn.disabled = busy;
+    });
+    const guestGate = el("gate-guest-btn");
+    if (guestGate) guestGate.disabled = busy;
+  }
+
+  function openWalletModal() {
+    const modal = el("wallet-modal");
+    if (!modal) return;
+    renderWalletModalConnectedPanel();
+    setWalletModalStatus("", "");
+    modal.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeWalletModal() {
+    const modal = el("wallet-modal");
+    if (!modal) return;
+    modal.hidden = true;
+    document.body.style.overflow = "";
+  }
+
+  async function refreshAuthMe() {
+    try {
+      const res = await fetchJson("/api/auth/me");
+      if (res.ok && res.json && res.json.authenticated && res.json.tenant) {
+        authState.loaded = true;
+        authState.authenticated = true;
+        authState.tenant = res.json.tenant;
+        authState.stats = res.json.stats || null;
+      } else {
+        authState.loaded = true;
+        authState.authenticated = false;
+        authState.tenant = null;
+        authState.stats = null;
+      }
+    } catch {
+      authState.loaded = true;
+      authState.authenticated = false;
+      authState.tenant = null;
+      authState.stats = null;
+    }
+    notifyAuthListeners();
+    return authState;
+  }
+
+  async function logoutTenant() {
+    try {
+      await fetchJson("/api/auth/logout", { method: "POST" });
+    } catch {
+      // clear local state even if network glitches
+    }
+    authState.loaded = true;
+    authState.authenticated = false;
+    authState.tenant = null;
+    authState.stats = null;
+    notifyAuthListeners();
+    closeWalletModal();
+  }
+
+  async function finishWalletSignIn(tenant) {
+    authState.loaded = true;
+    authState.authenticated = true;
+    authState.tenant = tenant;
+    await refreshAuthMe();
+    closeWalletModal();
+    if (document.body?.dataset?.page !== "dashboard") {
+      window.location.href = "/dashboard";
+    }
+  }
+
+  async function runSiwsChallengeAndVerify(walletAddress, provider, signMessageFn) {
+    if (typeof walletAddress !== "string" || !walletAddress.startsWith("G") || walletAddress.length < 56) {
+      throw new Error("Wallet did not return a valid Stellar public key (G...).");
+    }
+
+    setWalletModalStatus("", `Requesting SIWS challenge for ${shortStr(walletAddress, 6, 4)}...`);
+    const chalRes = await fetchJson("/api/auth/challenge", {
+      method: "POST",
+      body: JSON.stringify({ wallet_address: walletAddress }),
+    });
+    if (!chalRes.ok || !chalRes.json || !chalRes.json.nonce || !chalRes.json.message) {
+      throw new Error(chalRes.json?.message || `Failed to create challenge (HTTP ${chalRes.status}).`);
+    }
+
+    setWalletModalStatus("", `Approve the Ed25519 sign-in message in ${formatProviderLabel(provider)}...`);
+    const rawSig = await signMessageFn(chalRes.json.message, walletAddress);
+    const signatureB64 = normalizeSignatureToBase64(rawSig);
+    if (!signatureB64) {
+      throw new Error(`${formatProviderLabel(provider)} did not return a signature.`);
+    }
+
+    setWalletModalStatus("", "Verifying Ed25519 signature and creating tenant session...");
+    const verifyRes = await fetchJson("/api/auth/verify", {
+      method: "POST",
+      body: JSON.stringify({
+        wallet_address: walletAddress,
+        nonce: chalRes.json.nonce,
+        signature_b64: signatureB64,
+        wallet_provider: provider,
+      }),
+    });
+    if (!verifyRes.ok || !verifyRes.json || !verifyRes.json.authenticated || !verifyRes.json.tenant) {
+      throw new Error(
+        verifyRes.json?.message || `SIWS verification failed (HTTP ${verifyRes.status}).`,
+      );
+    }
+
+    setWalletModalStatus("emerald", "Signed in! Opening your isolated tenant workspace...");
+    await finishWalletSignIn(verifyRes.json.tenant);
+  }
+
+  async function connectFreighter() {
+    const api = window.freighterApi;
+    if (!api) {
+      setWalletModalStatus(
+        "amber",
+        "Freighter browser extension was not detected. Use the Instant Testnet Tenant Pass below, or install Freighter:",
+        { href: "https://www.freighter.app/", label: "freighter.app ↗" },
+      );
+      return;
+    }
+
+    setWalletButtonsBusy(true);
+    try {
+      setWalletModalStatus("", "Requesting public key access from Freighter...");
+      let address = "";
+      if (typeof api.requestAccess === "function") {
+        const res = await api.requestAccess();
+        if (typeof res === "string") address = res;
+        else if (res && res.error) throw new Error(String(res.error));
+        else if (res && res.address) address = res.address;
+      }
+      if (!address && typeof api.getAddress === "function") {
+        const res = await api.getAddress();
+        if (typeof res === "string") address = res;
+        else if (res && res.address) address = res.address;
+      }
+      if (!address && typeof api.getPublicKey === "function") {
+        address = await api.getPublicKey();
+      }
+      if (!address) {
+        throw new Error("Could not retrieve Stellar public key from Freighter.");
+      }
+
+      await runSiwsChallengeAndVerify(address, "freighter", async (message, pubkey) => {
+        if (typeof api.signMessage === "function") {
+          const signed = await api.signMessage(message, { address: pubkey });
+          if (signed && signed.error) throw new Error(String(signed.error));
+          return signed;
+        }
+        if (typeof api.signBlob === "function") {
+          const msgBytes = new TextEncoder().encode(message);
+          return api.signBlob(bytesToBase64(msgBytes), { address: pubkey });
+        }
+        throw new Error(
+          "Your Freighter version does not expose SEP-43 signMessage(). Update Freighter or use the Instant Testnet Tenant Pass.",
+        );
+      });
+    } catch (err) {
+      setWalletModalStatus("rose", err?.message || "Freighter sign-in was cancelled or failed.");
+    } finally {
+      setWalletButtonsBusy(false);
+    }
+  }
+
+  async function connectXBull() {
+    const sdk = window.xBullSDK;
+    if (!sdk) {
+      setWalletModalStatus(
+        "amber",
+        "xBull Wallet extension was not detected. Use the Instant Testnet Tenant Pass below, or install xBull:",
+        { href: "https://xbull.app/", label: "xbull.app ↗" },
+      );
+      return;
+    }
+
+    setWalletButtonsBusy(true);
+    try {
+      setWalletModalStatus("", "Connecting to xBull Wallet...");
+      if (typeof sdk.connect === "function") {
+        await sdk.connect({ canRequestPublicKey: true, canRequestSign: true });
+      }
+      const pubkey = typeof sdk.getPublicKey === "function" ? await sdk.getPublicKey() : "";
+      if (!pubkey) {
+        throw new Error("Could not retrieve Stellar public key from xBull Wallet.");
+      }
+
+      await runSiwsChallengeAndVerify(pubkey, "xbull", async (message, addr) => {
+        if (typeof sdk.signMessage === "function") {
+          return sdk.signMessage({ message, publicKey: addr });
+        }
+        throw new Error(
+          "This xBull extension build does not support raw Ed25519 message signing. Use Freighter, Albedo, or the Instant Testnet Tenant Pass.",
+        );
+      });
+    } catch (err) {
+      setWalletModalStatus("rose", err?.message || "xBull sign-in was cancelled or failed.");
+    } finally {
+      setWalletButtonsBusy(false);
+    }
+  }
+
+  function requestAlbedoPopup(popup, params) {
+    return new Promise((resolve, reject) => {
+      const token =
+        window.crypto && typeof window.crypto.randomUUID === "function"
+          ? window.crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const query = new URLSearchParams({
+        ...params,
+        token,
+        app_origin: window.location.origin,
+      });
+
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener("message", onMessage);
+        window.clearInterval(closedCheck);
+        window.clearTimeout(timeoutId);
+      };
+
+      const onMessage = (event) => {
+        if (event.origin !== "https://albedo.link") return;
+        const data = event.data;
+        if (!data || typeof data !== "object") return;
+        if (data.token && data.token !== token) return;
+        settled = true;
+        cleanup();
+        if (data.error || data.error_message) {
+          reject(new Error(data.error_message || data.error || "Albedo request rejected."));
+        } else {
+          resolve(data);
+        }
+      };
+
+      const closedCheck = window.setInterval(() => {
+        if (settled) return;
+        if (popup.closed) {
+          settled = true;
+          cleanup();
+          reject(new Error("Albedo window was closed before completing sign-in."));
+        }
+      }, 450);
+
+      const timeoutId = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Albedo sign-in timed out. Try again or use Instant Testnet Tenant Pass."));
+      }, 90000);
+
+      window.addEventListener("message", onMessage);
+      popup.location.href = `https://albedo.link/confirm?${query.toString()}`;
+    });
+  }
+
+  async function connectAlbedo() {
+    setWalletButtonsBusy(true);
+    let popup = null;
+    try {
+      popup = window.open(
+        "about:blank",
+        "encore402_albedo",
+        "width=460,height=680,resizable=yes,scrollbars=yes",
+      );
+      if (!popup) {
+        setWalletModalStatus(
+          "amber",
+          "Browser blocked the Albedo popup window. Allow popups for this site or use the Instant Testnet Tenant Pass below.",
+        );
+        return;
+      }
+
+      setWalletModalStatus("", "Waiting for Albedo public key approval...");
+      const keyRes = await requestAlbedoPopup(popup, { intent: "public_key" });
+      const pubkey = keyRes?.pubkey || "";
+      if (!pubkey) {
+        throw new Error("Albedo did not return a Stellar public key.");
+      }
+
+      await runSiwsChallengeAndVerify(pubkey, "albedo", async (message, addr) => {
+        const signRes = await requestAlbedoPopup(popup, {
+          intent: "sign_message",
+          message,
+          pubkey: addr,
+        });
+        return signRes?.message_signature || signRes?.signature || "";
+      });
+    } catch (err) {
+      setWalletModalStatus(
+        "rose",
+        err?.message || "Albedo sign-in failed. You can also use Instant Testnet Tenant Pass below.",
+      );
+    } finally {
+      if (popup && !popup.closed) {
+        try {
+          popup.close();
+        } catch {
+          // ignore
+        }
+      }
+      setWalletButtonsBusy(false);
+    }
+  }
+
+  async function connectGuestTenant(statusElOverride = null) {
+    if (authState.busy) return;
+    setWalletButtonsBusy(true);
+    const setStatus = (tone, msg) => {
+      if (statusElOverride) {
+        statusElOverride.hidden = !msg;
+        statusElOverride.className = tone ? `wallet-modal-status is-${tone}` : "wallet-modal-status";
+        statusElOverride.textContent = msg;
+      } else {
+        setWalletModalStatus(tone, msg);
+      }
+    };
+
+    try {
+      setStatus("", "Provisioning isolated Stellar G... tenant in PostgreSQL 16...");
+      const res = await fetchJson("/api/auth/guest", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (!res.ok || !res.json || !res.json.authenticated || !res.json.tenant) {
+        throw new Error(
+          res.json?.message || `Could not provision Testnet Tenant Pass (HTTP ${res.status}).`,
+        );
+      }
+      setStatus("emerald", "Tenant provisioned! Opening isolated workspace...");
+      await finishWalletSignIn(res.json.tenant);
+    } catch (err) {
+      setStatus("rose", err?.message || "Failed to provision Testnet Tenant Pass.");
+    } finally {
+      setWalletButtonsBusy(false);
+    }
+  }
+
+  function wireWalletModal() {
+    const navBtn = el("nav-wallet-btn");
+    if (navBtn) {
+      navBtn.addEventListener("click", () => {
+        if (
+          authState.authenticated &&
+          authState.tenant &&
+          document.body?.dataset?.page !== "dashboard"
+        ) {
+          window.location.href = "/dashboard";
+        } else {
+          openWalletModal();
+        }
+      });
+    }
+
+    document.querySelectorAll("[data-open-wallet-modal]").forEach((trigger) => {
+      trigger.addEventListener("click", () => openWalletModal());
+    });
+
+    const modal = el("wallet-modal");
+    const closeBtn = el("wallet-modal-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => closeWalletModal());
+    }
+    if (modal) {
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal) closeWalletModal();
+      });
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && modal && !modal.hidden) {
+        closeWalletModal();
+      }
+    });
+
+    const copyAddrBtn = el("wallet-modal-copy-addr");
+    if (copyAddrBtn) {
+      copyAddrBtn.addEventListener("click", async () => {
+        const addr = authState.tenant?.wallet_address;
+        if (!addr) return;
+        const ok = await copyText(addr);
+        const orig = copyAddrBtn.textContent;
+        copyAddrBtn.textContent = ok ? "Copied!" : "Failed";
+        window.setTimeout(() => {
+          copyAddrBtn.textContent = orig;
+        }, 1600);
+      });
+    }
+
+    const modalLogoutBtn = el("wallet-modal-logout");
+    if (modalLogoutBtn) {
+      modalLogoutBtn.addEventListener("click", () => {
+        void logoutTenant();
+      });
+    }
+
+    document.querySelectorAll("[data-wallet-provider]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (authState.busy) return;
+        const prov = btn.getAttribute("data-wallet-provider");
+        if (prov === "freighter") void connectFreighter();
+        else if (prov === "xbull") void connectXBull();
+        else if (prov === "albedo") void connectAlbedo();
+        else if (prov === "guest") void connectGuestTenant();
       });
     });
   }
@@ -1089,6 +1656,8 @@
       clientSha256A: null,
       traceCount: 0,
       pollCount: 0,
+      loadedTenantId: null,
+      lastPlaintextKey: "",
     };
 
     function switchView(viewName) {
@@ -1433,7 +2002,7 @@
       }
     }
 
-    function finishDashRun() {
+    function finishDashRun(shouldRefreshTenant = false) {
       state.running = false;
       const btn = el("dash-run-btn");
       if (btn) {
@@ -1443,6 +2012,10 @@
       document.querySelectorAll("[data-dash-endpoint], [data-dash-mode]").forEach((b) => {
         b.disabled = false;
       });
+      if (shouldRefreshTenant && authState.authenticated) {
+        void loadTenantReceipts();
+        void refreshAuthMe();
+      }
     }
 
     async function pollDashSettlement(mySeq) {
@@ -1508,7 +2081,7 @@
               setDashStep(5, "error", "Claim failed");
               setDashStatus("rose", "Order A settled on-chain, but Ed25519 recovery claim failed.");
             }
-            finishDashRun();
+            finishDashRun(true);
             return;
           }
 
@@ -1516,7 +2089,7 @@
             stopTimers();
             setDashStep(4, "error", statusA);
             setDashStatus("rose", `Order A ended with status ${statusA}: ${state.receiptA?.last_error || ""}`);
-            finishDashRun();
+            finishDashRun(true);
             return;
           }
         } catch {
@@ -1658,7 +2231,7 @@
             "emerald",
             `Normal 200 OK completed in ${formatDurationMs(state.recoveryElapsedMs)}. You can still test Re-Claim A (0 new tx) and Attack Order B (409).`,
           );
-          finishDashRun();
+          finishDashRun(true);
           return;
         }
 
@@ -1871,11 +2444,448 @@
       }
     }
 
+    /* ---- 1-USER-1-TENANT WORKSPACE: RECEIPTS, SETTINGS, API KEYS ---- */
+
+    function renderTenantHeader(tenant, stats) {
+      if (!tenant) return;
+      const nameNode = el("tenant-display-name");
+      const idPill = el("tenant-id-pill");
+      const provPill = el("tenant-provider-pill");
+      const addrNode = el("tenant-wallet-addr");
+
+      if (nameNode) {
+        nameNode.textContent = tenant.display_name || "My Stellar Workspace";
+      }
+      if (idPill) {
+        idPill.textContent = tenant.tenant_id || "ten_...";
+      }
+      if (provPill) {
+        provPill.textContent = formatProviderLabel(tenant.wallet_provider);
+      }
+      if (addrNode) {
+        addrNode.textContent = tenant.wallet_address || "—";
+      }
+
+      if (stats && typeof stats === "object") {
+        const setNum = (id, val) => {
+          const n = el(id);
+          if (n && val !== undefined && val !== null) n.textContent = String(val);
+        };
+        setNum("tenant-stat-total", stats.total_receipts ?? 0);
+        setNum("tenant-stat-paid", stats.paid_receipts ?? 0);
+        setNum("tenant-stat-locked", stats.locked_receipts ?? 0);
+        setNum("tenant-stat-keys", stats.active_api_keys ?? 0);
+        setNum("sidebar-receipts-count", stats.total_receipts ?? 0);
+        setNum("sidebar-keys-count", stats.active_api_keys ?? 0);
+      }
+    }
+
+    function populateSettingsForm(tenant) {
+      if (!tenant) return;
+      const nameInput = el("setting-display-name");
+      const payToInput = el("setting-pay-to");
+      const retInput = el("setting-retention");
+      if (nameInput && document.activeElement !== nameInput) {
+        nameInput.value = tenant.display_name || "";
+      }
+      if (payToInput && document.activeElement !== payToInput) {
+        payToInput.value = tenant.seller_pay_to || "";
+      }
+      if (retInput && document.activeElement !== retInput) {
+        retInput.value = String(tenant.payload_retention_seconds ?? 600);
+      }
+    }
+
+    function buildReceiptStatusPill(status) {
+      const s = String(status || "unknown").toLowerCase();
+      const pill = document.createElement("span");
+      if (s === "paid") {
+        pill.className = "pill-badge is-emerald";
+        pill.textContent = "✓ PAID";
+      } else if (s === "unknown_do_not_repay" || s === "pending_settle") {
+        pill.className = "pill-badge is-amber";
+        pill.textContent = "⏳ PENDING";
+      } else if (s === "locked" || s === "unpaid" || s === "negative_control") {
+        pill.className = "pill-badge is-rose";
+        pill.textContent = "🔒 LOCKED 409";
+      } else {
+        pill.className = "pill-badge is-rose";
+        pill.textContent = s.toUpperCase();
+      }
+      return pill;
+    }
+
+    async function loadTenantReceipts() {
+      const tbody = el("tenant-receipts-tbody");
+      const emptyBox = el("receipts-empty-state");
+      const tableWrap = el("receipts-table-wrap");
+      if (!tbody) return;
+
+      try {
+        const res = await fetchJson("/api/tenant/receipts");
+        if (!res.ok || !res.json) {
+          tbody.replaceChildren();
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 7;
+          td.className = "mono";
+          td.style.color = "var(--rose)";
+          td.textContent = `Could not load receipts (HTTP ${res.status}).`;
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        const receipts = Array.isArray(res.json.receipts) ? res.json.receipts : [];
+        const countEl = el("sidebar-receipts-count");
+        if (countEl) countEl.textContent = String(receipts.length);
+
+        const totalNode = el("tenant-stat-total");
+        const paidNode = el("tenant-stat-paid");
+        const lockedNode = el("tenant-stat-locked");
+        if (totalNode) totalNode.textContent = String(receipts.length);
+        if (paidNode) {
+          paidNode.textContent = String(
+            receipts.filter((r) => String(r.status || "").toLowerCase() === "paid").length,
+          );
+        }
+        if (lockedNode) {
+          lockedNode.textContent = String(
+            receipts.filter((r) => String(r.status || "").toLowerCase() !== "paid").length,
+          );
+        }
+
+        if (receipts.length === 0) {
+          if (emptyBox) emptyBox.hidden = false;
+          if (tableWrap) tableWrap.hidden = true;
+          tbody.replaceChildren();
+          return;
+        }
+
+        if (emptyBox) emptyBox.hidden = true;
+        if (tableWrap) tableWrap.hidden = false;
+        tbody.replaceChildren();
+
+        receipts.forEach((r) => {
+          const tr = document.createElement("tr");
+
+          const tdPid = document.createElement("td");
+          tdPid.className = "mono col-highlight";
+          tdPid.title = String(r.payment_id || "");
+          tdPid.textContent = shortStr(String(r.payment_id || "—"), 14, 6);
+
+          const tdStatus = document.createElement("td");
+          tdStatus.appendChild(buildReceiptStatusPill(r.status));
+
+          const tdAmt = document.createElement("td");
+          tdAmt.className = "mono";
+          tdAmt.textContent = formatUsdcStroops(r.amount_stroops);
+
+          const tdLedger = document.createElement("td");
+          tdLedger.className = "mono";
+          tdLedger.textContent =
+            r.settled_ledger !== null && r.settled_ledger !== undefined
+              ? `#${formatNumber(r.settled_ledger)}`
+              : "—";
+
+          const tdCounts = document.createElement("td");
+          tdCounts.className = "mono";
+          tdCounts.textContent = `c:${r.compute_count ?? 0} · r:${r.recovery_count ?? 0}`;
+
+          const tdTx = document.createElement("td");
+          tdTx.className = "mono";
+          const links = safeTxLinks(r.settled_tx_hash);
+          if (links) {
+            const a = document.createElement("a");
+            a.href = links.expert;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.style.borderBottom = "1px solid var(--border-strong)";
+            a.textContent = `${shortStr(r.settled_tx_hash, 8, 6)} ↗`;
+            tdTx.appendChild(a);
+          } else {
+            tdTx.className = "cell-muted mono";
+            tdTx.textContent = "Unpaid (locked)";
+          }
+
+          const tdCreated = document.createElement("td");
+          tdCreated.className = "mono";
+          tdCreated.textContent = formatTimestamp(r.created_at);
+
+          tr.append(tdPid, tdStatus, tdAmt, tdLedger, tdCounts, tdTx, tdCreated);
+          tbody.appendChild(tr);
+        });
+      } catch {
+        // leave current table intact on transient failure
+      }
+    }
+
+    async function loadTenantApiKeys() {
+      const tbody = el("tenant-apikeys-tbody");
+      if (!tbody) return;
+
+      try {
+        const res = await fetchJson("/api/tenant/api-keys");
+        if (!res.ok || !res.json) {
+          tbody.replaceChildren();
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 5;
+          td.className = "mono";
+          td.style.color = "var(--rose)";
+          td.textContent = `Failed to load API keys (HTTP ${res.status}).`;
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        const keys = Array.isArray(res.json.api_keys) ? res.json.api_keys : [];
+        const activeCount = keys.filter((k) => !k.revoked_at).length;
+        const sideCount = el("sidebar-keys-count");
+        const statCount = el("tenant-stat-keys");
+        if (sideCount) sideCount.textContent = String(activeCount);
+        if (statCount) statCount.textContent = String(activeCount);
+
+        tbody.replaceChildren();
+        if (keys.length === 0) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 5;
+          td.className = "mono";
+          td.style.color = "var(--text-muted)";
+          td.textContent = "No API keys yet — enter a label above and generate your first tenant key.";
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        keys.forEach((k) => {
+          const tr = document.createElement("tr");
+          const isRevoked = Boolean(k.revoked_at);
+
+          const tdLabel = document.createElement("td");
+          tdLabel.className = "col-highlight";
+          tdLabel.textContent = k.label || "Untitled key";
+
+          const tdPrefix = document.createElement("td");
+          tdPrefix.className = "mono";
+          tdPrefix.textContent = `${k.key_prefix || "enc_live_"}…`;
+
+          const tdCreated = document.createElement("td");
+          tdCreated.className = "mono";
+          tdCreated.textContent = formatTimestamp(k.created_at);
+
+          const tdStatus = document.createElement("td");
+          const pill = document.createElement("span");
+          pill.className = isRevoked ? "pill-badge" : "pill-badge is-emerald";
+          pill.textContent = isRevoked ? "Revoked" : "Active";
+          tdStatus.appendChild(pill);
+
+          const tdAct = document.createElement("td");
+          if (isRevoked) {
+            tdAct.className = "cell-muted mono";
+            tdAct.textContent = "—";
+          } else {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn-danger btn-sm";
+            btn.textContent = "Revoke";
+            btn.addEventListener("click", () => {
+              void revokeApiKey(k.key_id, btn);
+            });
+            tdAct.appendChild(btn);
+          }
+
+          tr.append(tdLabel, tdPrefix, tdCreated, tdStatus, tdAct);
+          tbody.appendChild(tr);
+        });
+      } catch {
+        // ignore transient network error
+      }
+    }
+
+    async function revokeApiKey(keyId, btn) {
+      if (!keyId) return;
+      const fb = el("apikey-feedback");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Revoking...";
+      }
+      try {
+        const res = await fetchJson(`/api/tenant/api-keys/${encodeURIComponent(keyId)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          throw new Error(res.json?.message || `Revoke failed (HTTP ${res.status}).`);
+        }
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback";
+          fb.textContent = `✓ API key revoked (${shortStr(String(keyId), 10, 4)}).`;
+        }
+        await Promise.all([loadTenantApiKeys(), refreshAuthMe()]);
+      } catch (err) {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback is-error";
+          fb.textContent = `✕ ${err?.message || "Could not revoke API key."}`;
+        }
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "Revoke";
+        }
+      }
+    }
+
+    async function handleSaveSettings(e) {
+      e.preventDefault();
+      const saveBtn = el("setting-save-btn");
+      const fb = el("setting-feedback");
+      const displayName = (el("setting-display-name")?.value || "").trim();
+      const sellerPayTo = (el("setting-pay-to")?.value || "").trim();
+      const retentionRaw = Number(el("setting-retention")?.value);
+
+      if (!Number.isFinite(retentionRaw) || retentionRaw < 60 || retentionRaw > 3600) {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback is-error";
+          fb.textContent = "✕ Payload retention must be between 60 and 3600 seconds.";
+        }
+        return;
+      }
+
+      const payload = {
+        payload_retention_seconds: Math.round(retentionRaw),
+      };
+      if (displayName) payload.display_name = displayName;
+      if (sellerPayTo) payload.seller_pay_to = sellerPayTo;
+
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+      }
+      try {
+        const res = await fetchJson("/api/tenant/settings", {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok || !res.json || !res.json.tenant) {
+          throw new Error(res.json?.message || `Failed to save settings (HTTP ${res.status}).`);
+        }
+        authState.tenant = res.json.tenant;
+        renderTenantHeader(authState.tenant, authState.stats);
+        populateSettingsForm(authState.tenant);
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback";
+          fb.textContent = "✓ Tenant settings saved to PostgreSQL.";
+        }
+      } catch (err) {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback is-error";
+          fb.textContent = `✕ ${err?.message || "Failed to update settings."}`;
+        }
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save Tenant Settings";
+        }
+      }
+    }
+
+    async function handleCreateApiKey(e) {
+      e.preventDefault();
+      const input = el("apikey-label-input");
+      const createBtn = el("apikey-create-btn");
+      const fb = el("apikey-feedback");
+      const banner = el("apikey-once-banner");
+      const keyCode = el("apikey-plaintext-value");
+
+      const label = (input?.value || "").trim() || "Workspace Key";
+      if (createBtn) {
+        createBtn.disabled = true;
+        createBtn.textContent = "Generating...";
+      }
+      if (fb) fb.hidden = true;
+
+      try {
+        const res = await fetchJson("/api/tenant/api-keys", {
+          method: "POST",
+          body: JSON.stringify({ label }),
+        });
+        if (!res.ok || !res.json || !res.json.plaintext_key) {
+          throw new Error(res.json?.message || `Could not create API key (HTTP ${res.status}).`);
+        }
+
+        state.lastPlaintextKey = String(res.json.plaintext_key);
+        if (keyCode) keyCode.textContent = state.lastPlaintextKey;
+        if (banner) banner.hidden = false;
+        if (input) input.value = "";
+
+        await Promise.all([loadTenantApiKeys(), refreshAuthMe()]);
+      } catch (err) {
+        if (fb) {
+          fb.hidden = false;
+          fb.className = "stage-feedback is-error";
+          fb.textContent = `✕ ${err?.message || "Failed to generate API key."}`;
+        }
+      } finally {
+        if (createBtn) {
+          createBtn.disabled = false;
+          createBtn.textContent = "+ Generate API Key";
+        }
+      }
+    }
+
+    function syncDashboardAuthView(auth) {
+      const loadingEl = el("dash-auth-loading");
+      const gateEl = el("dash-auth-gate");
+      const wsEl = el("dash-workspace");
+
+      if (!auth.loaded) {
+        if (loadingEl) loadingEl.hidden = false;
+        if (gateEl) gateEl.hidden = true;
+        if (wsEl) wsEl.hidden = true;
+        return;
+      }
+
+      if (loadingEl) loadingEl.hidden = true;
+
+      if (!auth.authenticated || !auth.tenant) {
+        state.loadedTenantId = null;
+        state.lastPlaintextKey = "";
+        if (gateEl) gateEl.hidden = false;
+        if (wsEl) wsEl.hidden = true;
+        const onceBanner = el("apikey-once-banner");
+        if (onceBanner) onceBanner.hidden = true;
+        return;
+      }
+
+      if (gateEl) gateEl.hidden = true;
+      if (wsEl) wsEl.hidden = false;
+
+      renderTenantHeader(auth.tenant, auth.stats);
+      populateSettingsForm(auth.tenant);
+
+      if (state.loadedTenantId !== auth.tenant.tenant_id) {
+        state.loadedTenantId = auth.tenant.tenant_id;
+        void loadTenantReceipts();
+        void loadTenantApiKeys();
+      }
+    }
+
     // Bind sidebar tabs
     document.querySelectorAll("[data-view-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const view = btn.getAttribute("data-view-tab");
-        if (view) switchView(view);
+        if (!view) return;
+        switchView(view);
+        if (view === "receipts" && authState.authenticated) {
+          void loadTenantReceipts();
+        } else if (view === "settings" && authState.authenticated) {
+          void loadTenantApiKeys();
+        }
       });
     });
 
@@ -1909,7 +2919,12 @@
     });
 
     el("dash-run-btn")?.addEventListener("click", () => void runDashDemo());
-    el("dash-reclaim-btn")?.addEventListener("click", () => void recoverA(true));
+    el("dash-reclaim-btn")?.addEventListener("click", async () => {
+      const ok = await recoverA(true);
+      if (ok && authState.authenticated) {
+        void loadTenantReceipts();
+      }
+    });
     el("dash-attack-b-btn")?.addEventListener("click", () => void attackOrderB(true));
     el("dash-copy-proof-btn")?.addEventListener("click", () => void copyProofJson());
     el("dash-clear-trace-btn")?.addEventListener("click", () => {
@@ -1923,6 +2938,51 @@
       }
     });
 
+    // Pre-dashboard Wallet Gate 1-click guest pass
+    el("gate-guest-btn")?.addEventListener("click", () => {
+      void connectGuestTenant(el("gate-status-msg"));
+    });
+
+    // Tenant Header Disconnect
+    el("tenant-disconnect-btn")?.addEventListener("click", () => {
+      void logoutTenant();
+    });
+
+    // Receipts toolbar & empty state buttons
+    el("receipts-refresh-btn")?.addEventListener("click", () => {
+      void loadTenantReceipts();
+    });
+    el("receipts-goto-sim-btn")?.addEventListener("click", () => switchView("simulator"));
+    el("receipts-empty-sim-btn")?.addEventListener("click", () => switchView("simulator"));
+
+    // Settings & API keys forms
+    el("tenant-settings-form")?.addEventListener("submit", (e) => {
+      void handleSaveSettings(e);
+    });
+    el("apikey-create-form")?.addEventListener("submit", (e) => {
+      void handleCreateApiKey(e);
+    });
+    el("apikey-copy-btn")?.addEventListener("click", async () => {
+      if (!state.lastPlaintextKey) return;
+      const btn = el("apikey-copy-btn");
+      const ok = await copyText(state.lastPlaintextKey);
+      if (btn) {
+        const orig = btn.textContent;
+        btn.textContent = ok ? "✓ Copied!" : "Copy Failed";
+        window.setTimeout(() => {
+          btn.textContent = orig;
+        }, 1800);
+      }
+    });
+    el("apikey-dismiss-btn")?.addEventListener("click", () => {
+      state.lastPlaintextKey = "";
+      const keyCode = el("apikey-plaintext-value");
+      if (keyCode) keyCode.textContent = "";
+      const banner = el("apikey-once-banner");
+      if (banner) banner.hidden = true;
+    });
+
+    onAuthChange(syncDashboardAuthView);
     void loadDashboardEvidence();
   }
 
@@ -2022,8 +3082,9 @@
      ======================================================================== */
 
   document.addEventListener("DOMContentLoaded", () => {
-    void loadNavWalletStatus();
+    wireWalletModal();
     wireCodeCopyButtons();
+    void loadNavWalletStatus();
 
     const page = document.body?.dataset?.page || "landing";
     if (page === "landing") {
@@ -2035,5 +3096,7 @@
     } else if (page === "pitch") {
       initPitchPage();
     }
+
+    void refreshAuthMe();
   });
 })();
