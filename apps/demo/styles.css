@@ -3197,6 +3197,18 @@ code {
 }
 
 /* Dashboard Frictionless Guest Banner & Inline Tab Auth Prompts */
+.dash-public-banner[hidden],
+.tab-auth-prompt[hidden],
+.settings-private-stack[hidden] {
+  display: none !important;
+}
+
+.settings-private-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
 .dash-public-banner {
   margin-bottom: 18px;
   padding: 14px 18px;

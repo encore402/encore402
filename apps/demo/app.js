@@ -1184,8 +1184,11 @@
     const plotW = width - padLeft - padRight;
     const plotH = height - padTop - padBottom;
 
-    const maxTrialMs = trials.reduce((acc, t) => Math.max(acc, Number(t.recovery_ms || 0)), 0);
-    const yMax = Math.max(15000, Math.ceil((maxTrialMs + 1500) / 5000) * 5000);
+    const maxTrialMs = trials.reduce((acc, t) => {
+      const n = Number(t.recovery_ms ?? 0);
+      return Number.isFinite(n) && n >= 0 ? Math.max(acc, n) : acc;
+    }, 0);
+    const yMax = Math.min(120000, Math.max(15000, Math.ceil((maxTrialMs + 1500) / 5000) * 5000));
 
     const svg = svgEl("svg", {
       viewBox: `0 0 ${width} ${height}`,
@@ -1193,9 +1196,10 @@
       "aria-label": `${trials.length}-trial Stellar Testnet recovery latency chart`,
     });
 
-    // Horizontal grid lines (0s, 5s, 10s, 15s active scale)
+    // Horizontal grid lines (bounded active scale: 0s, 5s, 10s, 15s...)
+    const tickStep = yMax > 45000 ? 15000 : 5000;
     const ticks = [];
-    for (let tickMs = 0; tickMs <= yMax; tickMs += 5000) {
+    for (let tickMs = 0; tickMs <= yMax; tickMs += tickStep) {
       ticks.push(tickMs);
     }
     for (const tickMs of ticks) {
@@ -1207,7 +1211,7 @@
           y1: y,
           x2: width - padRight,
           y2: y,
-          stroke: isCeiling ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.06)",
+          stroke: isCeiling ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.08)",
           "stroke-width": isCeiling ? "1.2" : "1",
           ...(isCeiling ? { "stroke-dasharray": "5 5" } : {}),
         }),
@@ -1217,7 +1221,7 @@
         x: padLeft - 10,
         y: y + 4,
         "text-anchor": "end",
-        fill: isCeiling ? "#a1a1aa" : "#71717a",
+        fill: isCeiling ? "#c9d3df" : "#9ca8b8",
         "font-size": "10.5",
         "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
       });
@@ -1229,7 +1233,7 @@
           x: width - padRight,
           y: y - 7,
           "text-anchor": "end",
-          fill: "#a1a1aa",
+          fill: "#c9d3df",
           "font-size": "10",
           "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
         });
@@ -1248,7 +1252,7 @@
     trials.forEach((t, idx) => {
       const ms = Math.max(0, Number(t.recovery_ms ?? 0));
       const isRestart = Boolean(t.restart_triggered);
-      const passed = t.passed !== false;
+      const passed = t.passed === true;
       const rawH = (ms / yMax) * plotH;
       const barH = Math.min(plotH, Math.max(4, rawH));
       const x = padLeft + idx * slotW + (slotW - barW) / 2;
@@ -1587,7 +1591,11 @@
       setField("rec-a-payment-id", String(pidA), pidA);
       setField(
         "rec-a-sha",
-        shaMatch ? `✓ ${shortStr(shaAfter, 10, 8)} (matched)` : "✓ verified",
+        shaMatch
+          ? `✓ ${shortStr(shaAfter, 10, 8)} (matched)`
+          : shaBefore && shaAfter
+            ? "✕ SHA-256 mismatch"
+            : "Pending verification",
         shaAfter || undefined,
       );
       setField("rec-a-tx", txHash ? shortStr(txHash, 10, 8) : "—", txHash || undefined);
@@ -1603,7 +1611,11 @@
 
       setField(
         "rec-b-status-badge",
-        bStatus === 409 ? "🔒 HTTP 409 CONFLICT · LOCKED" : "🔒 LOCKED",
+        bStatus === 409
+          ? "🔒 HTTP 409 CONFLICT · LOCKED"
+          : bStatus
+            ? `⚠ HTTP ${bStatus}`
+            : "Awaiting 409 check",
       );
       setField("rec-b-payment-id", String(pidB), pidB);
       setField(
@@ -1630,12 +1642,18 @@
         "rec-b-verdict",
         bStatus === 409
           ? "HTTP 409 Conflict — encrypted payload strictly locked (0 USDC charged)"
-          : "Locked — unpaid order rejected",
+          : bStatus
+            ? `Unexpected HTTP ${bStatus} on Order B claim check`
+            : "Pending live Order B negative-control check",
       );
       setField(
         "rec-b-raw-json",
         JSON.stringify(
-          state.claimB?.raw || state.claimB || { status: 409, error: "receipt_not_paid" },
+          state.claimB?.raw ||
+            state.claimB || {
+              status: "pending",
+              message: "Awaiting live Order B negative-control claim response",
+            },
           null,
           2,
         ),
