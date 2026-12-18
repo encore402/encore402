@@ -2140,10 +2140,6 @@
           ? "Unwrapped FeeBumpTransaction → inner V1 matched"
           : "Direct V1 envelope matched",
       );
-      setTxt(
-        "xdr-feebump-b",
-        `Not found across ${recB.unique_candidate_txs ?? 0} scanned candidate txs`,
-      );
       setTxt("xdr-nonce-a", expA.nonce ?? "—");
       setTxt("xdr-nonce-b", expB.nonce ?? "—");
       setTxt("xdr-entry-a", expA.auth_entry_fingerprint || "—");
@@ -2169,29 +2165,39 @@
 
       const checksA = Array.isArray(recA.candidate_checks) ? recA.candidate_checks : [];
       const checksB = Array.isArray(recB.candidate_checks) ? recB.candidate_checks : [];
-      const mapA = new Map(checksA.map((c) => [c.tx_hash, c]));
-      const mapB = new Map(checksB.map((c) => [c.tx_hash, c]));
+      const mapA = new Map();
+      checksA.forEach((c) => {
+        if (c && c.tx_hash && !mapA.has(c.tx_hash)) mapA.set(c.tx_hash, c);
+      });
+      const mapB = new Map();
+      checksB.forEach((c) => {
+        if (c && c.tx_hash && !mapB.has(c.tx_hash)) mapB.set(c.tx_hash, c);
+      });
 
-      // Union of all scanned candidate txs in chronological order (ledgers 6303641..6303644 -> 7 rows)
+      // Single source of truth for both the diff table and candidate scan log
       const orderedHashes = [];
       const seenHashes = new Set();
-      [...checksA, ...checksB].forEach((c) => {
-        if (c && c.tx_hash && !seenHashes.has(c.tx_hash)) {
-          seenHashes.add(c.tx_hash);
-          orderedHashes.push(c.tx_hash);
+      [...mapA.keys(), ...mapB.keys()].forEach((hash) => {
+        if (!seenHashes.has(hash)) {
+          seenHashes.add(hash);
+          orderedHashes.push(hash);
         }
       });
 
       const totalScanned = orderedHashes.length;
-      const scannedA = recA.unique_candidate_txs ?? checksA.length;
-      const scannedB = recB.unique_candidate_txs ?? checksB.length;
+      const scannedA = mapA.size;
+      const matchedA = Array.from(mapA.values()).filter((c) => Boolean(c.matched)).length;
+      const scannedB = mapB.size;
+      const matchedB = Array.from(mapB.values()).filter((c) => Boolean(c.matched)).length;
       setTxt(
         "xdr-feebump-b",
-        `Not found across ${scannedB} scanned candidate txs (ledgers ${recB.start_ledger ?? "—"}–${recB.latest_ledger ?? "—"})`,
+        matchedB === 0
+          ? `Not found across ${scannedB} scanned candidate txs (ledgers ${recB.start_ledger ?? "—"}–${recB.latest_ledger ?? "—"})`
+          : `${matchedB} unexpected match across ${scannedB} scanned candidate txs`,
       );
       setTxt(
         "xdr-candidates-count",
-        `${totalScanned} candidate txs (Order A: ${scannedA} scanned, 1 matched · Order B: ${scannedB} scanned, 0 matched)`,
+        `${totalScanned} candidate txs (Order A: ${scannedA} scanned, ${matchedA} matched · Order B: ${scannedB} scanned, ${matchedB} matched)`,
       );
 
       const tbody = el("xdr-candidates-tbody");

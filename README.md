@@ -48,7 +48,7 @@ Every claim in this repository is live at **[https://encore402.sieralabs.com](ht
 | **0–15s** | **[`/` — Overview & Magic Stage](https://encore402.sieralabs.com/)** | View the 3D Stellar Orbital Vault and **Before/After** contrast strip (`$0.02` double-charge vs `$0.01` total at `3.7s` median). Click **Drop `/settle` & Recover** to fire a real `0.01 USDC` Testnet transfer whose `/settle` reply is dropped in flight (`HTTP 202`, `0 txHash`), watch pure public-RPC recovery unlock the exact Soroban Fee Market JSON, click **Re-Claim (0 New Tx)**, and inspect the clickable **Stellar Expert** / **Stellar Lab** links. Scroll down to explore the interactive **3D 20-Trial Telemetry Deck** (`30s` SLA ceiling, hover/drag orbit). |
 | **15–35s** | **[`/dashboard` — Multi-Tenant Operator Console](https://encore402.sieralabs.com/dashboard)** | Click **Connect Stellar Wallet** to sign in via **SIWS / SEP-43** (**Freighter v6 SDK**, **Albedo**, **xBull**, or **LOBSTR**) — or choose **Continue as Demo User** (1-click isolated PostgreSQL 16 tenant workspace, rate-limited to 1 active API key). Run the **Side-by-Side Order A / Order B Live Simulator** to watch paid Order A unlock with matching WebCrypto SHA-256 while identical unpaid twin Order B stays strictly locked (`HTTP 409 Conflict`). Inspect **My Receipts**, mint/revoke `enc_live_...` **API Keys**, trace raw frames in **Live Wire Trace**, and audit **20× Evidence & CLI**. |
 | **35–50s** | **[`/docs` — Developer Documentation](https://encore402.sieralabs.com/docs)** | Review the one-command `./scripts/up.sh` quickstart, 5-step cryptographic recovery invariant, Axum middleware integration snippet, full HTTP API reference, and `encore_verify` standalone RPC auditor CLI. |
-| **50–60s** | **[`/pitch` — Interactive Judge Pitch Deck](https://encore402.sieralabs.com/pitch)** | Step through the 8-slide narrative deck covering the x402 non-delivery problem, target builders, 7-crate Rust architecture, why a plain SQL table fails on Stellar Soroban, 20/20 live Testnet results, and the planned 0% take-rate open-core roadmap. |
+| **50–60s** | **[`/pitch` — Interactive Judge Pitch Deck](https://encore402.sieralabs.com/pitch)** | Step through the 8-slide narrative deck covering the x402 non-delivery problem, target builders, 7-crate Rust architecture, why a plain SQL table fails on Stellar Soroban, 20/20 live Testnet results, and the pay-per-recovery over x402 business model (free MIT core, optional cloud layer second). |
 
 ### Visual Product Tour
 
@@ -311,16 +311,18 @@ Everything in this repository was engineered from scratch during **Stellar Hacks
 
 ---
 
-## Post-Hackathon Roadmap & Open-Core Model
+## Business Model & Post-Hackathon Roadmap
 
-Encore402 is currently an **unaudited Stellar Testnet reference middleware with zero mainnet or commercial users**. Post-hackathon, the planned sustainability model is **Open-Core Reliability Infrastructure** with a **0% per-transaction take rate**:
+Encore402 is currently an **unaudited Stellar Testnet reference implementation with zero customers, zero mainnet deployments, and zero revenue**. The Stellar x402 market is still very small today — pricing is designed for when agent API volume arrives, staying natively aligned with x402's zero-account, pay-per-call economics (**pay-per-recovery first, optional SaaS second**):
 
-- **Open-Source Middleware Core (Available Today · `$0` · MIT License):** Self-hosted Rust crates, Docker Compose stack, PostgreSQL migrations, JS/TS SDK, MCP/A2A endpoints, and the `encore_verify` RPC auditor CLI remain permanently free with zero percentage tax on USDC payment volume.
-- **Team Reliability Cloud — Post-Hackathon Roadmap (Planned, Post-Audit · target `$29–$99 / team / month`):** Planned managed operational tooling to be offered only *after* an independent security audit and KMS-backed envelope encryption — scheduled drop-recovery regression CI, reconciliation SLA alerting (`<30s` monitors), multi-endpoint compliance audit trails, fleet operator dashboards, and KMS/HSM key management.
-- **Post-Hackathon Distribution Milestones:**
-  1. Ship drop-in middleware adapters alongside the Rust/Axum reference server (TypeScript/Node x402 middleware + reverse-proxy sidecar mode so *any* language stack gets Encore402 recovery without rewriting handlers).
-  2. Integrate into **Stellar x402** starter templates, facilitator partner docs (e.g., `Rail402` and Soroban agentic payment guides), and Stellar Developer Discord / Soroban hackathons.
-  3. Complete an independent third-party cryptography/security audit and KMS-backed envelope encryption before any **Stellar Mainnet** release.
+1. **Headline Monetization — Pay-Per-Recovery via x402 (Planned, Post-Audit · `$0.001–$0.01 USDC` per successful recovery):** Settled directly over Stellar x402 with no accounts and no subscriptions. Sellers pay a micro-fee **only when Encore402 successfully recovers a dropped-reply response** — **no recovery, no fee** (a micro-fee per protected API call is also supported as an alternative pricing unit).
+2. **Open-Source Middleware Core (Available Today · `$0` · MIT License):** Self-hosted Rust crates, Docker Compose stack, PostgreSQL 16 migrations, JS/TS SDK, MCP/A2A endpoints, and the `encore_verify` RPC auditor CLI remain permanently free to self-host.
+3. **Optional Layer 2 — Team Reliability Cloud (Planned, Post-Audit · `$29–$99 / team / month`):** Secondary optional managed layer for teams that want hosted fleet dashboards, a facilitator failure atlas, reconciliation SLA monitoring (`<30s`), and alerting on top of the pay-per-recovery core (offered only after an independent security audit and KMS-backed envelope encryption).
+
+### Post-Hackathon Distribution Milestones
+1. Ship drop-in middleware adapters alongside the Rust/Axum reference server (TypeScript/Node x402 middleware + reverse-proxy sidecar mode so *any* language stack gets Encore402 recovery without rewriting handlers).
+2. Integrate into **Stellar x402** starter templates, facilitator partner docs (e.g., `Rail402` and Soroban agentic payment guides), and Stellar Developer Discord / Soroban hackathons.
+3. Complete an independent third-party cryptography/security audit and KMS-backed envelope encryption before any **Stellar Mainnet** release.
 
 ---
 
