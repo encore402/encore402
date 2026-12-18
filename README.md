@@ -18,12 +18,13 @@
 </p>
 
 <p align="center">
+  <a href="#why-encore402"><strong>Why Encore402</strong></a> ·
   <a href="https://encore402.sieralabs.com"><strong>Live Demo (/)</strong></a> ·
-  <a href="https://encore402.sieralabs.com/dashboard"><strong>Operator Dashboard (/dashboard)</strong></a> ·
-  <a href="https://encore402.sieralabs.com/docs"><strong>Developer Docs (/docs)</strong></a> ·
-  <a href="https://encore402.sieralabs.com/pitch"><strong>8-Slide Pitch Deck (/pitch)</strong></a> ·
-  <a href="#independently-verify-the-evidence-yourself"><strong>Verify On-Chain</strong></a> ·
-  <a href="SECURITY.md"><strong>Security Policy (SECURITY.md)</strong></a>
+  <a href="https://encore402.sieralabs.com/dashboard?view=inspector"><strong>Full XDR Inspector</strong></a> ·
+  <a href="https://encore402.sieralabs.com/docs"><strong>Developer Docs</strong></a> ·
+  <a href="https://encore402.sieralabs.com/pitch"><strong>Pitch Deck</strong></a> ·
+  <a href="#repository-structure"><strong>Folder Structure</strong></a> ·
+  <a href="SECURITY.md"><strong>SECURITY.md</strong></a>
 </p>
 
 ---
@@ -36,6 +37,15 @@ Encore402 computes and escrows the **AES-256-GCM encrypted** response *before* s
 
 - **Empirically Verified on Stellar Testnet:** `20/20` live dropped-`/settle` recoveries (`median 3.67s`, all `< 30s`), `5/5` twin unpaid Order B `HTTP 409` locks, and Trial `#10` mid-flight restart survival — all committed under `evidence/` and independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json`.
 - **Not Claimed Yet:** Stellar Testnet only · **zero mainnet users** · **unaudited prototype** — do not deploy with Mainnet USDC or real funds without an external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model, implemented controls, pinned cryptographic dependencies, and vulnerability reporting process.
+
+---
+
+## Why Encore402
+
+- **The Agent & Seller Problem (By the Data):** In documented live x402 telemetry (`x402#4367`), **1,080 of 25,011 paid calls (`4.3%`)** resulted in paid-but-undelivered responses when HTTP replies dropped between seller and facilitator, and **5 of 10** tested x402 sellers double-charged AI agents that retried after uncertain timeouts. Because Stellar USDC settlement is irreversible once included in a ledger, blind retries turn a `$0.01` API call into `$0.02` (`2×` buyer spend) and waste duplicate upstream/LLM compute on the seller.
+- **Why a Plain Payments Table Fails on Stellar:** When `/settle` drops in flight, neither seller nor buyer receives a `txHash`. A naive SQL ledger or amount-only RPC scan matching `(payer, recipient, amount)` falsely unlocks unpaid twin orders (`$0.01` from the same agent to the same seller). Encore402 computes and AES-256-GCM escrows the exact response *before* `/settle`, unwraps `FeeBumpTransaction` envelopes directly from public Stellar Soroban RPC (`getEvents` + `getTransaction`), and requires an exact match on the 64-bit `SorobanAuthorizationEntry` `nonce` and canonical XDR SHA-256 fingerprint — with zero private facilitator APIs.
+- **Empirically Proven on Live Stellar Testnet:** Across committed Testnet evidence ([`evidence/manifest.json`](evidence/manifest.json) and [`evidence/regression_20x.json`](evidence/regression_20x.json)), Encore402 recovered **`20/20` (`100%`)** consecutive dropped `/settle` replies (`3.67s` median, `13.04s` max — all under the `30s` SLA), strictly locked **`5/5`** identical unpaid twin orders at `HTTP 409 Conflict` (`Soroban auth nonce mismatch`), and survived a mid-flight seller + worker restart on **Trial `#10`** (`3.32s` recovery). Anyone can independently re-verify the proof against live public Soroban RPC via `cargo run --bin encore_verify`.
+- **Native x402 Economics & Honest Boundaries:** Self-hosting the MIT Rust middleware stays **`$0`** forever, while hosted recovery pins a post-audit launch fee of **`$0.001 USDC` per successful recovery** settled natively via x402 (**no recovery, no fee** — `$4.30` total across `4,300` dropped calls out of `100,000` calls at `4.3%`, preventing `$43.00` in double-charge risk). Today, Encore402 is an **unaudited Stellar Testnet reference implementation** with zero mainnet users or revenue.
 
 ---
 
@@ -180,6 +190,53 @@ flowchart LR
 | `encore-seller` | x402 protected API server (`:4020`), encrypted response escrow, recovery challenge/claim endpoints, SIWS/SEP-43 + API-key tenant auth, per-IP demo rate limiting, embedded 4-page web UI (`apps/demo`), and committed evidence manifest endpoint. |
 | `encore-worker` | Pure public-RPC reconciliation daemon polling pending receipts against Stellar RPC `getEvents` + `getTransaction`, plus expired payload cleanup. |
 | `encore-buyer` | Isolated Testnet buyer service (`:4022`) that auto-generates and auto-funds an ephemeral Stellar Testnet keypair (Friendbot + DEX USDC swap), signs x402 `PAYMENT-SIGNATURE` payloads, and signs Ed25519 recovery claims. |
+
+### Repository Structure
+
+```text
+encore402/
+├── apps/
+│   └── demo/                        # Embedded 4-page web UI served by encore-seller
+│       ├── index.html               # Overview, 4-step cursor walkthrough, Order A/B stage, 3D telemetry & Evidence Card
+│       ├── dashboard.html           # Public XDR Inspector (?view=inspector), Live Simulator, Tenant Receipts & API Keys
+│       ├── docs.html                # Quickstart, SDK/MCP/A2A integration, HTTP API reference & security boundaries
+│       ├── pitch.html               # 8-slide interactive hackathon pitch deck
+│       ├── app.js                   # Client state, WebCrypto SHA-256 verification, SIWS auth & XDR Inspector wiring
+│       ├── landing-motion.js        # Three.js r170 orbital vault + 3D 20-trial telemetry deck & Motion choreography
+│       ├── styles.css               # Dark editorial design system, responsive desktop & mobile bottom-nav layout
+│       └── encore402-icon.svg       # Vector brand mark
+├── crates/                          # 7-crate Rust Edition 2024 workspace
+│   ├── encore-stellar/              # Protocol 30 XDR parser, FeeBump unwrap, Soroban RPC reconciler & encore_verify CLI
+│   ├── encore-receipt/              # Receipt state machine, AES-256-GCM AAD escrow & Ed25519 ownership challenges
+│   ├── encore-db/                   # sqlx PostgreSQL 16 repository, atomic tx claims, tenant & API key storage + tests
+│   ├── encore-proxy/                # Transparent x402 facilitator proxy (:4021) with controlled /settle reply-drop
+│   ├── encore-seller/               # Protected API server (:4020), /mcp, /a2a, /.well-known/agent.json, /sdk & tenant auth
+│   ├── encore-worker/               # Pure public-RPC reconciliation daemon & expired payload retention sweeper
+│   └── encore-buyer/                # Isolated Testnet demo buyer (:4022) & 20-trial regression runner
+├── sdk/
+│   └── js/                          # Zero-dependency ESM client SDK (also served live at /sdk/encore402.mjs)
+│       ├── encore402.mjs            # encoreFetch(), EncoreTenantClient, computeSha256Hex() & EncoreRecoveryError
+│       ├── encore402.d.ts           # TypeScript declarations
+│       ├── encore402.test.mjs       # Node test suite (8/8 unit & security guard tests)
+│       └── package.json             # Package metadata
+├── db/
+│   └── migrations/                  # PostgreSQL 16 schema migrations (0001_init.sql, 0002_tenants.sql)
+├── evidence/
+│   ├── manifest.json                # Committed Stellar Testnet Order A vs Twin Order B proof (Ledger 6303643)
+│   └── regression_20x.json          # Committed 20/20 dropped-reply regression log including Trial #10 restart
+├── docs/
+│   └── screenshots/                 # Verified UI & cover banner captures embedded in README
+├── scripts/
+│   ├── up.sh                        # One-command local Docker Compose bootstrap with generated encryption key
+│   └── protect-main.sh              # Idempotent GitHub Branch Protection setup script for main
+├── .github/
+│   ├── workflows/                   # CI (Rust fmt/clippy/Postgres tests, Gitleaks, Docker), Evidence Verifier & AI Review
+│   └── dependabot.yml               # Grouped Actions & pinned crypto crate dependency policy
+├── Cargo.toml / Cargo.lock          # Rust workspace manifest and locked dependencies
+├── Dockerfile / compose.yaml        # Multi-stage Rust build & 5-service stack (postgres, proxy, seller, worker, buyer)
+├── SECURITY.md                      # Threat model, implemented controls, pinned crypto deps & disclosure process
+└── README.md                        # Project overview, Why Encore402, evidence, API, SDK & roadmap
+```
 
 ---
 

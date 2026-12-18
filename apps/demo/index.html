@@ -1488,6 +1488,48 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
       </div>
     </footer>
 
+    <!-- MOBILE BOTTOM NAVIGATION (ACCOUNT ON FAR RIGHT) -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <a href="/" class="mobile-bottom-item is-active" aria-current="page">
+        <svg class="mobile-bottom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 10.5 12 3l9 7.5" />
+          <path d="M5 9.5V20h5v-6h4v6h5V9.5" />
+        </svg>
+        <span>Overview</span>
+      </a>
+      <a href="/dashboard?view=inspector" class="mobile-bottom-item">
+        <svg class="mobile-bottom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3 4 7v5c0 5 3.4 8.5 8 9 4.6-.5 8-4 8-9V7l-8-4Z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <span>Inspector</span>
+      </a>
+      <a href="/docs" class="mobile-bottom-item">
+        <svg class="mobile-bottom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5Z" />
+          <path d="M8 7h8M8 11h8M8 15h5" />
+        </svg>
+        <span>Docs</span>
+      </a>
+      <a href="/pitch" class="mobile-bottom-item">
+        <svg class="mobile-bottom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="12" rx="2" />
+          <path d="M12 16v4M8 20h8M8 11l2.5-2.5L13 11l3-3" />
+        </svg>
+        <span>Pitch</span>
+      </a>
+      <button id="mobile-nav-account-btn" type="button" class="mobile-bottom-item is-account" aria-label="Account — Connect Wallet">
+        <span class="mobile-account-icon-wrap" aria-hidden="true">
+          <svg class="mobile-bottom-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4.5 20a7.5 7.5 0 0 1 15 0" />
+          </svg>
+          <span id="mobile-nav-account-dot" class="mobile-account-dot" hidden></span>
+        </span>
+        <span>Account</span>
+      </button>
+    </nav>
+
     <!-- STELLAR WALLET CONNECT MODAL -->
     <div
       id="wallet-modal"
