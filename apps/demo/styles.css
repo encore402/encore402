@@ -2939,13 +2939,13 @@ code {
 .xdr-diff-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
 }
 
 .xdr-diff-table th {
-  padding: 8px 8px 8px 0;
+  padding: 8px 6px 8px 0;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: 0.64rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -2955,7 +2955,7 @@ code {
 }
 
 .xdr-diff-table td {
-  padding: 8px 8px 8px 0;
+  padding: 8px 6px 8px 0;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   vertical-align: middle;
@@ -3238,11 +3238,14 @@ code {
 
 .pitch-stage {
   position: relative;
-  min-height: 520px;
+  height: 600px;
+  min-height: 600px;
+  max-height: 600px;
+  overflow-y: auto;
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
-  padding: 48px 52px;
+  padding: 38px 48px;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -3252,7 +3255,7 @@ code {
 .pitch-slide {
   display: none;
   flex-direction: column;
-  gap: 22px;
+  gap: 18px;
   opacity: 1;
   transform: none;
   animation: none;
@@ -3268,7 +3271,7 @@ code {
 .pitch-slide h1,
 .pitch-slide h2 {
   margin: 0;
-  font-size: clamp(1.9rem, 4vw, 3.1rem);
+  font-size: clamp(1.75rem, 3.4vw, 2.65rem);
   font-weight: 700;
   line-height: 1.08;
   letter-spacing: -0.038em;
@@ -3276,22 +3279,22 @@ code {
 
 .pitch-slide p {
   margin: 0;
-  max-width: 760px;
-  font-size: 1.05rem;
-  line-height: 1.65;
+  max-width: 780px;
+  font-size: 0.98rem;
+  line-height: 1.6;
   color: var(--text-secondary);
 }
 
 .pitch-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  margin-top: 8px;
+  gap: 16px;
+  margin-top: 4px;
 }
 
 .pitch-stat {
   min-width: 0;
-  padding: 20px;
+  padding: 16px 18px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.02);
@@ -3315,7 +3318,7 @@ code {
    RESPONSIVE BREAKPOINTS (ZERO OVERFLOW DOWN TO 390px)
    ========================================================================== */
 
-@media (max-width: 1180px) {
+@media (max-width: 1240px) {
   .inspector-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3398,8 +3401,11 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
   .pitch-stage {
-    padding: 28px 22px;
+    height: auto;
     min-height: 440px;
+    max-height: none;
+    overflow-y: visible;
+    padding: 28px 22px;
   }
   .site-footer-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
