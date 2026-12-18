@@ -1507,6 +1507,129 @@ function initBenchmarkThreeDeck() {
 }
 
 /* ============================================================================
+   4. MAGIC STAGE AMBIENT PREVIEW LOOP (STOPS IMMEDIATELY ON REAL TESTNET RUN)
+   ============================================================================ */
+
+function initStagePreviewLoop() {
+  const readyState = document.getElementById("stage-state-ready");
+  const ribbon = document.getElementById("stage-preview-ribbon");
+  const stepEl = document.getElementById("preview-ribbon-step");
+  const msgEl = document.getElementById("preview-ribbon-msg");
+  const wireSteps = Array.from(document.querySelectorAll(".wire-step[data-wire-step]"));
+  if (!readyState || !ribbon || !stepEl || !msgEl || wireSteps.length === 0) return;
+
+  const frames = [
+    {
+      step: 1,
+      tone: "active",
+      ribbonClass: "",
+      label: "STEP 1/5 · 402 OFFER",
+      msg: "AI agent signs a 0.01 USDC exact Soroban transfer authorization.",
+    },
+    {
+      step: 2,
+      tone: "active",
+      ribbonClass: "",
+      label: "STEP 2/5 · AES-256 VAULT",
+      msg: "Seller computes once, encrypts response + SHA-256 in Postgres BEFORE /settle.",
+    },
+    {
+      step: 3,
+      tone: "warning",
+      ribbonClass: "is-amber",
+      label: "STEP 3/5 · ⚡ /SETTLE DROPPED",
+      msg: "Facilitator reply drops mid-flight (0 txHash). HTTP 202 tells agent: do not pay again.",
+    },
+    {
+      step: 4,
+      tone: "active",
+      ribbonClass: "",
+      label: "STEP 4/5 · PUBLIC STELLAR RPC",
+      msg: "Worker scans getEvents, unwraps FeeBump XDR, and matches exact Soroban auth nonce.",
+    },
+    {
+      step: 5,
+      tone: "done",
+      ribbonClass: "is-emerald",
+      label: "STEP 5/5 · ✓ RECOVERED ($0.01)",
+      msg: "Ed25519 claim unlocks byte-identical response — twin unpaid Order B stays locked (409).",
+    },
+  ];
+
+  let idx = 0;
+  let liveActive = false;
+  let timerId = null;
+
+  function clearPreviewWireAttrs() {
+    for (const el of wireSteps) {
+      el.removeAttribute("data-preview");
+    }
+  }
+
+  function applyFrame(i) {
+    if (liveActive || readyState.hidden) {
+      clearPreviewWireAttrs();
+      return;
+    }
+    const f = frames[i % frames.length];
+    stepEl.textContent = f.label;
+    msgEl.textContent = f.msg;
+    ribbon.classList.remove("is-amber", "is-emerald");
+    if (f.ribbonClass) ribbon.classList.add(f.ribbonClass);
+
+    for (const el of wireSteps) {
+      const n = Number(el.getAttribute("data-wire-step"));
+      if (n === f.step) {
+        el.setAttribute("data-preview", f.tone);
+      } else {
+        el.removeAttribute("data-preview");
+      }
+    }
+  }
+
+  function startLoop() {
+    if (REDUCED_MOTION || timerId !== null) return;
+    applyFrame(idx);
+    timerId = window.setInterval(() => {
+      if (liveActive || readyState.hidden || document.hidden) return;
+      idx = (idx + 1) % frames.length;
+      applyFrame(idx);
+    }, 2400);
+  }
+
+  function stopLoop() {
+    if (timerId !== null) {
+      window.clearInterval(timerId);
+      timerId = null;
+    }
+    clearPreviewWireAttrs();
+  }
+
+  window.addEventListener("encore:stage-state", (ev) => {
+    const st = ev.detail?.state;
+    if (st === "idle") {
+      liveActive = false;
+      startLoop();
+    } else {
+      liveActive = true;
+      stopLoop();
+    }
+  });
+
+  // Also sync dynamic median latency into the Hero contrast strip once manifest loads
+  window.addEventListener("encore:bench-data", (ev) => {
+    const medianMs = ev.detail?.summary?.recovery_latency?.median_ms;
+    const outcomeEl = document.getElementById("hero-contrast-outcome");
+    if (outcomeEl && typeof medianMs === "number" && Number.isFinite(medianMs)) {
+      outcomeEl.textContent = `✓ $0.01 Total · ${(medianMs / 1000).toFixed(1)}s Median`;
+    }
+  });
+
+  applyFrame(0);
+  startLoop();
+}
+
+/* ============================================================================
    BOOT
    ============================================================================ */
 
@@ -1515,6 +1638,7 @@ function boot() {
   initMotionChoreography();
   initHeroThreeScene();
   initBenchmarkThreeDeck();
+  initStagePreviewLoop();
 }
 
 if (document.readyState === "loading") {

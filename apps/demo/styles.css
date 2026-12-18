@@ -943,7 +943,7 @@ code {
 .hero {
   position: relative;
   overflow: hidden;
-  padding: 96px 24px 64px;
+  padding: 58px 24px 36px;
   text-align: center;
   isolation: isolate;
 }
@@ -1010,8 +1010,8 @@ code {
 }
 
 .hero h1 {
-  margin: 0 0 22px;
-  font-size: clamp(2.45rem, 6vw, 4.35rem);
+  margin: 0 0 18px;
+  font-size: clamp(2.35rem, 5.6vw, 4.05rem);
   font-weight: 700;
   line-height: 1.05;
   letter-spacing: -0.04em;
@@ -1028,10 +1028,10 @@ code {
 }
 
 .hero-lead {
-  margin: 0 0 34px;
-  max-width: 640px;
-  font-size: clamp(1rem, 1.8vw, 1.125rem);
-  line-height: 1.65;
+  margin: 0 0 26px;
+  max-width: 660px;
+  font-size: clamp(0.98rem, 1.7vw, 1.08rem);
+  line-height: 1.62;
   color: var(--text-secondary);
 }
 
@@ -1041,7 +1041,202 @@ code {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  margin-bottom: 30px;
+  margin-bottom: 24px;
+}
+
+/* 3-Second Instant Before/After Contrast Strip (Clean Stacked Rows, Zero Box-Slop) */
+.hero-contrast {
+  width: min(760px, 100%);
+  margin: 0 auto 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: rgba(12, 12, 16, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  overflow: hidden;
+  text-align: left;
+  box-shadow: 0 18px 46px -22px rgba(0, 0, 0, 0.85);
+}
+
+.contrast-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 11px 16px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.contrast-row + .contrast-row {
+  border-top: 1px solid var(--border);
+}
+
+.contrast-row.is-without {
+  background: rgba(251, 113, 133, 0.04);
+}
+
+.contrast-row.is-with {
+  background: rgba(52, 211, 153, 0.065);
+}
+
+.contrast-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  flex-shrink: 0;
+}
+
+.contrast-tag.is-rose {
+  border: 1px solid var(--rose-border);
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+.contrast-tag.is-emerald {
+  border: 1px solid var(--emerald-border);
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.contrast-flow {
+  flex: 1 1 260px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.contrast-row.is-with .contrast-flow {
+  color: var(--text);
+}
+
+.contrast-outcome {
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.contrast-outcome.is-rose {
+  color: var(--rose);
+}
+
+.contrast-outcome.is-emerald {
+  color: var(--emerald);
+}
+
+/* Ambient Live Protocol Preview Ribbon inside Magic Stage Ready State */
+.stage-preview-ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 11px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.stage-preview-ribbon.is-amber {
+  border-color: var(--amber-border);
+  background: rgba(251, 191, 36, 0.06);
+}
+
+.stage-preview-ribbon.is-emerald {
+  border-color: var(--emerald-border);
+  background: rgba(52, 211, 153, 0.065);
+}
+
+.preview-ribbon-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.preview-ribbon-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--indigo);
+  box-shadow: 0 0 8px rgba(129, 140, 248, 0.75);
+  flex-shrink: 0;
+}
+
+.stage-preview-ribbon.is-amber .preview-ribbon-dot {
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.stage-preview-ribbon.is-emerald .preview-ribbon-dot {
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+}
+
+.preview-ribbon-step {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.stage-preview-ribbon.is-amber .preview-ribbon-step {
+  color: var(--amber);
+}
+
+.stage-preview-ribbon.is-emerald .preview-ribbon-step {
+  color: var(--emerald);
+}
+
+.preview-ribbon-msg {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.preview-ribbon-tag {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.wire-step[data-preview="active"] {
+  background: rgba(129, 140, 248, 0.075);
+}
+
+.wire-step[data-preview="active"] .wire-num {
+  border-color: var(--indigo);
+  color: var(--indigo);
+}
+
+.wire-step[data-preview="warning"] {
+  background: var(--amber-soft);
+}
+
+.wire-step[data-preview="warning"] .wire-num {
+  border-color: var(--amber);
+  background: var(--amber);
+  color: #09090b;
+}
+
+.wire-step[data-preview="done"] {
+  background: rgba(52, 211, 153, 0.06);
+}
+
+.wire-step[data-preview="done"] .wire-num {
+  border-color: var(--emerald);
+  background: var(--emerald-soft);
+  color: var(--emerald);
 }
 
 .hero-proof-strip {
@@ -1335,7 +1530,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  opacity: 0.62;
+  opacity: 0.88;
 }
 
 .gauge-label {

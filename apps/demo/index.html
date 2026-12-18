@@ -47,7 +47,7 @@
         <div class="hero-inner">
           <div class="hero-pill" data-motion-hero>
             <span class="hero-pill-dot" aria-hidden="true"></span>
-            <span>STELLAR PROTOCOL 30 · x402 EXACT · 20/20 LIVE TESTNET VERIFIED</span>
+            <span>FOR AI AGENTS &amp; PAID APIs ON STELLAR · 4.3% x402 NON-DELIVERY SOLVED</span>
           </div>
 
           <h1 data-motion-hero>
@@ -56,9 +56,9 @@
           </h1>
 
           <p class="hero-lead" data-motion-hero>
-            When an AI agent pays for an API on Stellar and the facilitator reply drops in flight,
-            Encore402 recovers the exact original response via public Stellar RPC — zero txHash
-            needed, zero double charges.
+            AI agents lose USDC whenever an x402 facilitator reply drops in flight — and 5 of 10
+            paid APIs double-charge on retry. Encore402 escrows the encrypted response before
+            settlement and recovers exact bytes via public Stellar RPC.
           </p>
 
           <div class="hero-actions" data-motion-hero>
@@ -68,10 +68,30 @@
             <a href="/dashboard" class="btn-ghost">Open Operator Dashboard</a>
           </div>
 
+          <!-- 3-SECOND INSTANT BEFORE / AFTER VALUE CONTRAST (STACKED TIMELINE ROWS) -->
+          <div class="hero-contrast" data-motion-hero aria-label="Before and after Encore402">
+            <div class="contrast-row is-without">
+              <span class="contrast-tag is-rose">WITHOUT ENCORE402</span>
+              <span class="contrast-flow">
+                Agent pays $0.01 → Reply drops (0 txHash) → Blind retry
+              </span>
+              <span class="contrast-outcome is-rose">✕ $0.02 Charged (2×)</span>
+            </div>
+            <div class="contrast-row is-with">
+              <span class="contrast-tag is-emerald">WITH ENCORE402</span>
+              <span class="contrast-flow">
+                Agent pays $0.01 → Reply drops → Public Stellar RPC verifies XDR
+              </span>
+              <span class="contrast-outcome is-emerald" id="hero-contrast-outcome"
+                >✓ $0.01 Total · 3.7s Median</span
+              >
+            </div>
+          </div>
+
           <div class="hero-proof-strip" data-motion-hero aria-label="Verified highlights">
-            <span>4.3% x402 non-delivery rate solved</span>
-            <span class="hero-proof-sep" aria-hidden="true">·</span>
             <span>Zero private facilitator APIs</span>
+            <span class="hero-proof-sep" aria-hidden="true">·</span>
+            <span>Survives mid-flight server restart</span>
             <span class="hero-proof-sep" aria-hidden="true">·</span>
             <span id="hero-median-stat">20/20 live Testnet recoveries (3.7s median)</span>
           </div>
@@ -174,7 +194,21 @@
                     Live Stellar Soroban Fee Market · 0.01 USDC
                   </h2>
                 </div>
-                <span class="pill-badge">HTTP 402 · Ready for live run</span>
+                <span class="pill-badge is-emerald" id="stage-preview-badge"
+                  >● LIVE PREVIEW · READY FOR REAL TX</span
+                >
+              </div>
+
+              <!-- AMBIENT LIVE PROTOCOL WALKTHROUGH RIBBON (STOPS ON REAL TESTNET RUN) -->
+              <div id="stage-preview-ribbon" class="stage-preview-ribbon" aria-live="off">
+                <div class="preview-ribbon-left">
+                  <span id="preview-ribbon-dot" class="preview-ribbon-dot" aria-hidden="true"></span>
+                  <span id="preview-ribbon-step" class="preview-ribbon-step">STEP 1/5 · 402 OFFER</span>
+                  <span id="preview-ribbon-msg" class="preview-ribbon-msg"
+                    >AI agent signs 0.01 USDC exact Soroban transfer authorization.</span
+                  >
+                </div>
+                <span class="preview-ribbon-tag">AUTO-PREVIEW · CLICK ABOVE FOR LIVE TX</span>
               </div>
 
               <div class="preview-gauges" aria-hidden="true">
