@@ -672,7 +672,7 @@ mod tests {
         let mut bad_prefix = HeaderMap::new();
         bad_prefix.insert(
             AUTHORIZATION,
-            HeaderValue::from_static("Bearer sk_live_0123456789abcdef"),
+            HeaderValue::from_static("Bearer bad_prefix_0123456789abcdef"),
         );
         assert!(extract_api_key_header(&bad_prefix).is_none());
 

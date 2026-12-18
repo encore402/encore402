@@ -42,4 +42,6 @@ paths = [
 regexes = [
   '''"(auth_entry_fingerprint|auth_intent_fingerprint|observed_auth_fingerprint|fee_stats_payload_sha256)"\s*:\s*"[0-9a-f]{64}"''',
   '''(ENCORE_ENCRYPTION_KEY|KEY_PLACEHOLDER)=["']?REPLACE_WITH_[A-Z0-9_]+["']?''',
+  '''Authorization:\s*Bearer\s+enc_live_(\.\.\.|your_key_here|&lt;your_key&gt;|<hex>)''',
+  '''HeaderValue::from_static\("Bearer sk_live_0123456789abcdef"\)''',
 ]
