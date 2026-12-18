@@ -517,7 +517,7 @@ name = "encore-buyer"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "encore-receipt",
@@ -567,7 +567,7 @@ name = "encore-receipt"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hex",
  "rand 0.8.8",
@@ -582,7 +582,7 @@ name = "encore-seller"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "ed25519-dalek",
  "encore-db",
@@ -606,7 +606,7 @@ dependencies = [
 name = "encore-stellar"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hex",
  "rand 0.8.8",
