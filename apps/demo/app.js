@@ -173,7 +173,12 @@
     let json = null;
     if (text) {
       try {
-        json = JSON.parse(text);
+        // Preserve exact 64-bit Soroban auth nonces (> Number.MAX_SAFE_INTEGER) as strings.
+        const safeText = text.replace(
+          /"(nonce|observed_nonce|auth_nonce)"\s*:\s*(-?\d{16,})/g,
+          '"$1":"$2"',
+        );
+        json = JSON.parse(safeText);
       } catch {
         json = { raw: text };
       }

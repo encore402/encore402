@@ -3216,6 +3216,35 @@ code {
   padding: 28px 24px 72px;
 }
 
+.xdr-diff-table.is-full-inspector {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.xdr-diff-table.is-full-inspector th:nth-child(1),
+.xdr-diff-table.is-full-inspector td:nth-child(1) {
+  width: 20%;
+}
+
+.xdr-diff-table.is-full-inspector th:nth-child(2),
+.xdr-diff-table.is-full-inspector td:nth-child(2),
+.xdr-diff-table.is-full-inspector th:nth-child(3),
+.xdr-diff-table.is-full-inspector td:nth-child(3) {
+  width: 34%;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.xdr-diff-table.is-full-inspector th:nth-child(4),
+.xdr-diff-table.is-full-inspector td:nth-child(4) {
+  width: 12%;
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* Dashboard Frictionless Guest Banner & Inline Tab Auth Prompts */
 .dash-public-banner[hidden],
 .tab-auth-prompt[hidden],
@@ -4496,6 +4525,9 @@ code {
   }
   .dash-public-banner {
     padding: 14px;
+  }
+  .xdr-diff-table.is-full-inspector {
+    min-width: 620px;
   }
   .walkthrough-bar {
     flex-direction: column;
