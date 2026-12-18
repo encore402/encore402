@@ -57,6 +57,7 @@ const DEMO_DOCS_HTML: &str = include_str!("../../../apps/demo/docs.html");
 const DEMO_PITCH_HTML: &str = include_str!("../../../apps/demo/pitch.html");
 const DEMO_STYLES_CSS: &str = include_str!("../../../apps/demo/styles.css");
 const DEMO_APP_JS: &str = include_str!("../../../apps/demo/app.js");
+const DEMO_LANDING_MOTION_JS: &str = include_str!("../../../apps/demo/landing-motion.js");
 const DEMO_ICON_SVG: &str = include_str!("../../../apps/demo/encore402-icon.svg");
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +222,14 @@ pub async fn demo_styles(method: Method) -> Response<Body> {
 
 pub async fn demo_app_js(method: Method) -> Response<Body> {
     serve_embedded_static(method, "application/javascript; charset=utf-8", DEMO_APP_JS)
+}
+
+pub async fn demo_landing_motion_js(method: Method) -> Response<Body> {
+    serve_embedded_static(
+        method,
+        "application/javascript; charset=utf-8",
+        DEMO_LANDING_MOTION_JS,
+    )
 }
 
 pub async fn demo_icon_svg(method: Method) -> Response<Body> {

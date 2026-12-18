@@ -941,11 +941,40 @@ code {
 
 /* Hero */
 .hero {
-  padding: 88px 24px 56px;
+  position: relative;
+  overflow: hidden;
+  padding: 96px 24px 64px;
   text-align: center;
+  isolation: isolate;
+}
+
+.hero-canvas-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+#hero-three-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0.92;
+}
+
+.hero-canvas-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 68% 62% at 50% 48%, rgba(9, 9, 11, 0.12) 0%, rgba(9, 9, 11, 0.72) 72%, #09090b 100%),
+    linear-gradient(180deg, rgba(9, 9, 11, 0.35) 0%, transparent 18%, transparent 78%, #09090b 100%);
+  pointer-events: none;
 }
 
 .hero-inner {
+  position: relative;
+  z-index: 2;
   max-width: 820px;
   margin: 0 auto;
   display: flex;
@@ -1689,7 +1718,262 @@ code {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
+}
+
+.bench-legend-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 18px;
+}
+
+.bench-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bench-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.bench-ctrl-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.bench-ctrl-btn.is-active {
+  border-color: var(--emerald-border);
+  background: rgba(52, 211, 153, 0.1);
+  color: var(--emerald);
+}
+
+.bench-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.bench-mode-btn {
+  padding: 3px 9px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.bench-mode-btn.is-active {
+  background: rgba(255, 255, 255, 0.13);
+  color: var(--text);
+}
+
+/* Interactive 3D Three.js Telemetry Stage */
+.bench-3d-wrap {
+  position: relative;
+  width: 100%;
+  height: 340px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(ellipse 72% 75% at 50% 80%, rgba(52, 211, 153, 0.07) 0%, transparent 65%),
+    radial-gradient(ellipse 50% 45% at 50% 18%, rgba(129, 140, 248, 0.07) 0%, transparent 70%),
+    rgba(9, 9, 12, 0.88);
+  overflow: hidden;
+  user-select: none;
+  touch-action: pan-y;
+}
+
+#landing-bench-3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+#landing-bench-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.bench-3d-sla-tag {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(9, 9, 11, 0.76);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.bench-3d-hint {
+  position: absolute;
+  bottom: 11px;
+  right: 14px;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.bench-3d-restart-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(20, 16, 8, 0.88);
+  backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fbbf24;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6), 0 0 18px rgba(251, 191, 36, 0.18);
+  will-change: transform;
+}
+
+.bench-3d-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  min-width: 175px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: rgba(15, 15, 20, 0.94);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.bench-tt-title {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.bench-tt-val {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--emerald);
+}
+
+.bench-tt-sub {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+/* Live Active Trial Telemetry Bar */
+.bench-telemetry-bar {
+  margin-top: 14px;
+  padding: 11px 15px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.022);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.bench-tel-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  min-width: 0;
+}
+
+.bench-tel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+  flex-shrink: 0;
+}
+
+.bench-tel-num {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.bench-tel-ms {
+  font-weight: 600;
+  color: var(--emerald);
+}
+
+.bench-tel-ms.is-amber {
+  color: var(--amber);
+}
+
+.bench-tel-meta {
+  color: var(--text-secondary);
+}
+
+.bench-tel-sep {
+  color: rgba(255, 255, 255, 0.2);
+}
+
+.bench-tel-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.bench-tel-link {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.bench-tel-link:hover {
+  color: var(--emerald);
 }
 
 .legend-dot {
@@ -2847,7 +3131,16 @@ code {
     padding: 48px 16px 32px;
   }
   .hero {
-    padding: 52px 16px 36px;
+    padding: 58px 16px 40px;
+  }
+  .bench-3d-wrap {
+    height: 270px;
+  }
+  .bench-3d-hint {
+    display: none;
+  }
+  .bench-telemetry-bar {
+    padding: 10px 12px;
   }
   .hero-pill {
     font-size: 0.65rem;

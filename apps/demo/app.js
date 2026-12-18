@@ -1068,18 +1068,43 @@
         }),
       );
 
-      // Value label above restart bar
+      // Clean elevated pill badge + leader line above restart bar (prevents neighbor overlap)
       if (isRestart) {
+        const cx = x + barW / 2;
+        const badgeY = Math.max(24, y - 34);
+        g.appendChild(
+          svgEl("line", {
+            x1: cx.toFixed(1),
+            y1: (badgeY + 9).toFixed(1),
+            x2: cx.toFixed(1),
+            y2: Math.max(badgeY + 12, y - 3).toFixed(1),
+            stroke: "rgba(251, 191, 36, 0.55)",
+            "stroke-width": "1",
+            "stroke-dasharray": "2 2",
+          }),
+        );
+        g.appendChild(
+          svgEl("rect", {
+            x: (cx - 58).toFixed(1),
+            y: (badgeY - 10).toFixed(1),
+            width: "116",
+            height: "18",
+            rx: "9",
+            fill: "rgba(24, 24, 27, 0.94)",
+            stroke: "rgba(251, 191, 36, 0.45)",
+            "stroke-width": "1",
+          }),
+        );
         const badgeTxt = svgEl("text", {
-          x: (x + barW / 2).toFixed(1),
-          y: Math.max(14, y - 8).toFixed(1),
+          x: cx.toFixed(1),
+          y: (badgeY + 2).toFixed(1),
           "text-anchor": "middle",
           fill: "#fbbf24",
-          "font-size": "9.5",
+          "font-size": "9",
           "font-weight": "700",
           "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
         });
-        badgeTxt.textContent = "RESTART SURVIVED";
+        badgeTxt.textContent = "★ RESTART SURVIVED";
         g.appendChild(badgeTxt);
       }
 
@@ -1133,6 +1158,11 @@
       for (const [key, node] of Object.entries(views)) {
         if (node) node.hidden = key !== view;
       }
+      window.dispatchEvent(
+        new CustomEvent("encore:stage-state", {
+          detail: { state: view === "ready" ? "idle" : view },
+        }),
+      );
     }
 
     function setWireStep(stepNum, st, subText) {
@@ -1544,6 +1574,12 @@
         const { manifest, regression_summary: summary, regression_trials: trials } = res.json;
         const chartTrials = Array.isArray(trials) ? trials : [];
         renderBenchmarkChart(el("landing-bench-chart"), chartTrials);
+        window.__ENCORE_BENCH_TRIALS__ = chartTrials;
+        window.dispatchEvent(
+          new CustomEvent("encore:bench-data", {
+            detail: { trials: chartTrials, summary, manifest },
+          }),
+        );
 
         if (summary && typeof summary === "object") {
           const passed = summary.trials_passed ?? chartTrials.filter((t) => t.passed).length ?? 20;

@@ -101,6 +101,7 @@ pub fn build_router(state: SellerState) -> Router {
         .route("/pitch", get(handlers::demo_pitch))
         .route("/styles.css", get(handlers::demo_styles))
         .route("/app.js", get(handlers::demo_app_js))
+        .route("/landing-motion.js", get(handlers::demo_landing_motion_js))
         .route("/encore402-icon.svg", get(handlers::demo_icon_svg))
         .route("/api/demo/status", get(handlers::demo_status))
         .route("/api/demo/run", post(handlers::demo_run))

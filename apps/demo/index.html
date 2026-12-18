@@ -39,31 +39,36 @@
     <main class="landing-main">
       <!-- HERO -->
       <section class="hero">
+        <div class="hero-canvas-layer" aria-hidden="true">
+          <canvas id="hero-three-canvas"></canvas>
+          <div class="hero-canvas-vignette"></div>
+        </div>
+
         <div class="hero-inner">
-          <div class="hero-pill">
+          <div class="hero-pill" data-motion-hero>
             <span class="hero-pill-dot" aria-hidden="true"></span>
             <span>STELLAR PROTOCOL 30 · x402 EXACT · 20/20 LIVE TESTNET VERIFIED</span>
           </div>
 
-          <h1>
+          <h1 data-motion-hero>
             Paid. Connection dropped.
             <span class="hero-accent">Recover the response — never pay twice.</span>
           </h1>
 
-          <p class="hero-lead">
+          <p class="hero-lead" data-motion-hero>
             When an AI agent pays for an API on Stellar and the facilitator reply drops in flight,
             Encore402 recovers the exact original response via public Stellar RPC — zero txHash
             needed, zero double charges.
           </p>
 
-          <div class="hero-actions">
+          <div class="hero-actions" data-motion-hero>
             <button id="hero-run-btn" type="button" class="btn-white">
               Simulate Dropped Payment →
             </button>
             <a href="/dashboard" class="btn-ghost">Open Operator Dashboard</a>
           </div>
 
-          <div class="hero-proof-strip" aria-label="Verified highlights">
+          <div class="hero-proof-strip" data-motion-hero aria-label="Verified highlights">
             <span>4.3% x402 non-delivery rate solved</span>
             <span class="hero-proof-sep" aria-hidden="true">·</span>
             <span>Zero private facilitator APIs</span>
@@ -441,26 +446,122 @@
           <div class="bench-chart-wrap">
             <div class="bench-chart-legend">
               <span>RECOVERY LATENCY ACROSS 20 LIVE STELLAR TESTNET TRIALS (MS)</span>
-              <div class="legend-items">
-                <span
-                  ><span class="legend-dot" style="background: #34d399"></span>Recovered
-                  (normal)</span
-                >
-                <span
-                  ><span class="legend-dot" style="background: #fbbf24"></span>Trial #10 · Restart
-                  Survived</span
-                >
-                <span
-                  ><span class="legend-dot" style="background: rgba(255, 255, 255, 0.35)"></span>30s
-                  SLA Reference</span
-                >
+              <div class="bench-legend-right">
+                <div class="legend-items">
+                  <span
+                    ><span class="legend-dot" style="background: #34d399"></span>Recovered
+                    (normal)</span
+                  >
+                  <span
+                    ><span class="legend-dot" style="background: #fbbf24"></span>Trial #10 ·
+                    Restart Survived</span
+                  >
+                  <span
+                    ><span class="legend-dot" style="background: rgba(255, 255, 255, 0.35)"></span
+                    >30s SLA</span
+                  >
+                </div>
+
+                <div class="bench-controls" role="group" aria-label="3D chart controls">
+                  <button
+                    id="bench-replay-btn"
+                    type="button"
+                    class="bench-ctrl-btn"
+                    title="Replay staggered 3D latency wave"
+                  >
+                    ↻ Replay
+                  </button>
+                  <button
+                    id="bench-orbit-btn"
+                    type="button"
+                    class="bench-ctrl-btn is-active"
+                    aria-pressed="true"
+                    title="Toggle live 3D camera orbit"
+                  >
+                    ◉ Orbit
+                  </button>
+                  <div class="bench-mode-switch">
+                    <button
+                      type="button"
+                      class="bench-mode-btn is-active"
+                      data-bench-mode="3d"
+                      aria-pressed="true"
+                    >
+                      3D
+                    </button>
+                    <button
+                      type="button"
+                      class="bench-mode-btn"
+                      data-bench-mode="2d"
+                      aria-pressed="false"
+                    >
+                      2D
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div id="landing-bench-chart" class="bench-svg-host" role="img" aria-label="20-trial Stellar Testnet recovery latency bar chart">
+            <!-- INTERACTIVE 3D THREE.JS TELEMETRY DECK (enabled automatically when WebGL loads) -->
+            <div
+              id="landing-bench-3d-wrap"
+              class="bench-3d-wrap"
+              aria-label="Interactive 3D recovery latency visualization"
+              hidden
+            >
+              <canvas id="landing-bench-3d-canvas"></canvas>
+
+              <div class="bench-3d-sla-tag" aria-hidden="true">30s RECOVERY SLA CEILING</div>
+              <div class="bench-3d-hint" aria-hidden="true">Hover bars to inspect · Drag to orbit</div>
+
+              <div id="bench-3d-restart-pin" class="bench-3d-restart-pin" hidden>
+                ★ #10 · RESTART SURVIVED
+              </div>
+
+              <div id="bench-3d-tooltip" class="bench-3d-tooltip" hidden>
+                <div class="bench-tt-title" data-tt-title>Trial #10</div>
+                <div class="bench-tt-val" data-tt-val>3,319 ms</div>
+                <div class="bench-tt-sub" data-tt-sub>Ledger 6304950</div>
+              </div>
+            </div>
+
+            <!-- 2D SVG FALLBACK / TOGGLE -->
+            <div
+              id="landing-bench-chart"
+              class="bench-svg-host"
+              role="img"
+              aria-label="20-trial Stellar Testnet recovery latency bar chart"
+            >
               <p class="mono" style="color: var(--text-muted); font-size: 0.8rem">
                 Loading verified Testnet regression trials from /api/evidence/manifest...
               </p>
+            </div>
+
+            <!-- LIVE ACTIVE TRIAL TELEMETRY READOUT -->
+            <div id="bench-telemetry-bar" class="bench-telemetry-bar" aria-live="polite">
+              <div class="bench-tel-left">
+                <span class="bench-tel-dot" aria-hidden="true"></span>
+                <span id="bt-trial-num" class="bench-tel-num">TRIAL #10</span>
+                <span id="bt-trial-ms" class="bench-tel-ms is-amber">3,319 ms (3.32s)</span>
+                <span class="bench-tel-sep" aria-hidden="true">·</span>
+                <span id="bt-trial-ledger" class="bench-tel-meta">Ledger 6304950</span>
+                <span class="bench-tel-sep" aria-hidden="true">·</span>
+                <span id="bt-trial-tx" class="bench-tel-meta">tx 7184c9ec…1d5208</span>
+              </div>
+              <div class="bench-tel-right">
+                <span id="bt-trial-badge" class="pill-badge is-amber"
+                  >★ MID-FLIGHT RESTART SURVIVED</span
+                >
+                <a
+                  id="bt-trial-link"
+                  href="https://stellar.expert/explorer/testnet"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="bench-tel-link"
+                  hidden
+                  >Inspect Tx ↗</a
+                >
+              </div>
             </div>
           </div>
 
@@ -804,5 +905,6 @@
     </div>
 
     <script src="/app.js" defer></script>
+    <script type="module" src="/landing-motion.js"></script>
   </body>
 </html>
