@@ -495,12 +495,17 @@ pub async fn demo_recover(
     Json(req): Json<DemoRecoverRequest>,
 ) -> Response<Body> {
     let payment_id = req.payment_id.trim();
-    if payment_id.is_empty() {
+    if payment_id.is_empty()
+        || payment_id.len() > 128
+        || payment_id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_payment_id",
-                "message": "payment_id must not be empty"
+                "message": "payment_id must be 1..=128 non-whitespace printable characters"
             })),
         )
             .into_response();
@@ -529,6 +534,197 @@ pub async fn demo_recover(
             demo_buyer_bad_gateway("Failed to execute recovery via demo buyer")
         }
     }
+}
+
+pub(crate) struct DemoRunExecResult {
+    pub(crate) status: StatusCode,
+    pub(crate) body: Value,
+    pub(crate) attachment_failures: Vec<String>,
+}
+
+/// Shared execution core used by MCP (`encore_run_testnet_recovery`) and Google A2A
+/// (`tasks/send` / `message/send` with `action = "run_testnet_recovery"`).
+/// Enforces the same per-caller rate limit, bounded response read, and tenant receipt attachment
+/// as the human dashboard `POST /api/demo/run` endpoint.
+pub(crate) async fn execute_demo_run_for_tenant(
+    state: &SellerState,
+    rate_limit_key: &str,
+    tenant_id: Option<&str>,
+    req: DemoRunRequest,
+) -> Result<DemoRunExecResult, (StatusCode, Value)> {
+    if let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(rate_limit_key) {
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({
+                "error": "rate_limit_exceeded",
+                "retry_after_seconds": retry_after_seconds,
+                "message": format!("Too many live Testnet executions; retry after {retry_after_seconds}s")
+            }),
+        ));
+    }
+
+    let base_url = match state.config.demo_buyer_url.as_deref() {
+        Some(url) if !url.is_empty() => url,
+        _ => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "demo_buyer_not_configured",
+                    "message": "Live Stellar Testnet buyer service is not configured on this instance"
+                }),
+            ));
+        }
+    };
+
+    let url = format!("{base_url}/run");
+    let mut resp = state
+        .http
+        .post(&url)
+        .timeout(DEMO_RUN_TIMEOUT)
+        .json(&req)
+        .send()
+        .await
+        .map_err(|err| {
+            warn!(error = %err, "agent live demo buyer POST /run failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                json!({
+                    "error": "demo_buyer_unreachable",
+                    "message": "Failed to execute live Testnet settlement via demo buyer"
+                }),
+            )
+        })?;
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let bytes = read_bounded_demo_body(&mut resp).await.map_err(|reason| {
+        warn!(
+            reason,
+            "agent failed reading bounded demo buyer response body"
+        );
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "error": "demo_buyer_invalid_response",
+                "message": "Demo buyer response exceeded bounds or could not be read"
+            }),
+        )
+    })?;
+
+    let mut attachment_failures = Vec::new();
+    if let Some(tid) = tenant_id {
+        for payment_id in extract_demo_run_payment_ids(&bytes) {
+            if let Err(err) = state.db.attach_receipt_to_tenant(&payment_id, tid).await {
+                warn!(
+                    payment_id = %payment_id,
+                    tenant_id = %tid,
+                    error = %err,
+                    "failed to attach agent live run receipt to tenant"
+                );
+                attachment_failures.push(payment_id);
+            }
+        }
+    }
+
+    let body_json: Value = serde_json::from_slice(&bytes).map_err(|err| {
+        warn!(error = %err, "demo buyer POST /run returned non-JSON payload");
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "error": "demo_buyer_invalid_json",
+                "message": "Demo buyer returned a non-JSON response"
+            }),
+        )
+    })?;
+
+    Ok(DemoRunExecResult {
+        status,
+        body: body_json,
+        attachment_failures,
+    })
+}
+
+/// Shared recovery/claim execution core used by MCP (`encore_recover_payment`) and Google A2A
+/// (`tasks/send` / `message/send` with `action = "recover_payment"`).
+pub(crate) async fn execute_demo_recover(
+    state: &SellerState,
+    payment_id: &str,
+) -> Result<(StatusCode, Value), (StatusCode, Value)> {
+    let trimmed = payment_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_payment_id",
+                "message": "payment_id must be 1..=128 non-whitespace printable characters"
+            }),
+        ));
+    }
+
+    let base_url = match state.config.demo_buyer_url.as_deref() {
+        Some(url) if !url.is_empty() => url,
+        _ => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "error": "demo_buyer_not_configured",
+                    "message": "Live Stellar Testnet buyer service is not configured on this instance"
+                }),
+            ));
+        }
+    };
+
+    let forward_body = DemoRecoverRequest {
+        payment_id: trimmed.to_string(),
+    };
+    let url = format!("{base_url}/recover");
+    let mut resp = state
+        .http
+        .post(&url)
+        .timeout(DEMO_RECOVER_TIMEOUT)
+        .json(&forward_body)
+        .send()
+        .await
+        .map_err(|err| {
+            warn!(error = %err, "agent live demo buyer POST /recover failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                json!({
+                    "error": "demo_buyer_unreachable",
+                    "message": "Failed to execute recovery via demo buyer"
+                }),
+            )
+        })?;
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let bytes = read_bounded_demo_body(&mut resp).await.map_err(|reason| {
+        warn!(
+            reason,
+            "agent failed reading bounded demo recover response body"
+        );
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "error": "demo_buyer_invalid_response",
+                "message": "Demo buyer recovery response exceeded bounds or could not be read"
+            }),
+        )
+    })?;
+
+    let body_json: Value = serde_json::from_slice(&bytes).map_err(|err| {
+        warn!(error = %err, "demo buyer POST /recover returned non-JSON payload");
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({
+                "error": "demo_buyer_invalid_json",
+                "message": "Demo buyer recovery returned a non-JSON response"
+            }),
+        )
+    })?;
+
+    Ok((status, body_json))
 }
 
 fn require_demo_buyer_url(state: &SellerState) -> Result<&str, Response<Body>> {
@@ -1705,12 +1901,17 @@ pub async fn create_recovery_challenge(
     Json(req): Json<RecoveryChallengeRequest>,
 ) -> Response<Body> {
     let payment_id = req.payment_id.trim();
-    if payment_id.is_empty() {
+    if payment_id.is_empty()
+        || payment_id.len() > 128
+        || payment_id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_payment_id",
-                "message": "payment_id must not be empty"
+                "message": "payment_id must be 1..=128 non-whitespace printable characters"
             })),
         )
             .into_response();

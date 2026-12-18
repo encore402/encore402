@@ -250,6 +250,23 @@ export interface McpToolCallResult {
   [key: string]: unknown;
 }
 
+export interface A2ATaskOptions {
+  action?: "x402_offer" | "run_testnet_recovery" | "recover_payment";
+  endpoint?: "/api/fee-stats" | "/api/ledger-head";
+  mode?: "drop_reply" | "normal";
+  paymentId?: string;
+}
+
+export interface A2ATaskResult {
+  id: string;
+  status: { state: string; [key: string]: unknown };
+  artifacts?: Array<{
+    name?: string;
+    parts?: Array<{ kind: string; data?: unknown; text?: string }>;
+  }>;
+  metadata?: Record<string, unknown>;
+}
+
 export declare class EncoreTenantClient {
   readonly baseUrl: string;
   readonly apiKey: string | null;
@@ -264,4 +281,10 @@ export declare class EncoreTenantClient {
   getAgentCard(): Promise<AgentCard>;
   mcpListTools(): Promise<McpToolsListResult>;
   mcpCall(name: string, args?: Record<string, unknown>): Promise<McpToolCallResult>;
+  runTestnetRecoveryViaMcp(options?: {
+    endpoint?: "/api/fee-stats" | "/api/ledger-head";
+    mode?: "drop_reply" | "normal";
+  }): Promise<McpToolCallResult>;
+  recoverPaymentViaMcp(paymentId: string): Promise<McpToolCallResult>;
+  sendA2ATask(options?: A2ATaskOptions): Promise<A2ATaskResult>;
 }

@@ -700,9 +700,10 @@ export async function encoreFetch(url, options = {}) {
     );
   }
 
-  // Step 4: Claim exact decrypted payload.
+  // Step 4: Claim exact decrypted payload (never follow redirects with Ed25519 claim signature).
   const claimResp = await callFetch(fetchImpl, `${origin}/api/recovery/claim`, {
     method: "POST",
+    redirect: "error",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
@@ -1042,5 +1043,93 @@ export class EncoreTenantClient {
       name,
       arguments: args,
     });
+  }
+
+  /**
+   * Executes a live 0.01 USDC Stellar Testnet drop-recovery and 409 twin control via MCP (`encore_run_testnet_recovery`).
+   * Requires `apiKey` to be configured on the client.
+   * Explicitly provided options (including invalid empty strings) are forwarded so the server can reject them;
+   * omitted options use server defaults (`/api/fee-stats`, `drop_reply`).
+   * @param {{ endpoint?: "/api/fee-stats" | "/api/ledger-head", mode?: "drop_reply" | "normal" }} [options]
+   */
+  async runTestnetRecoveryViaMcp(options = {}) {
+    const args = {};
+    if (options.endpoint !== undefined) args.endpoint = options.endpoint;
+    if (options.mode !== undefined) args.mode = options.mode;
+    return this.mcpCall("encore_run_testnet_recovery", args);
+  }
+
+  /**
+   * Executes a live Ed25519 recovery claim via MCP (`encore_recover_payment`).
+   * `/mcp` responds HTTP 200 with `isError: false` for both valid outcomes; inspect
+   * `structuredContent.http_status` (`200` or `409`) and `structuredContent.verdict`
+   * (`"recovered_200"` on paid Order A vs `"blocked_409"` on unpaid Twin Order B).
+   * @param {string} paymentId
+   */
+  async recoverPaymentViaMcp(paymentId) {
+    if (!paymentId || typeof paymentId !== "string") {
+      throw new TypeError("paymentId must be a non-empty string");
+    }
+    return this.mcpCall("encore_recover_payment", { payment_id: paymentId });
+  }
+
+  /**
+   * Sends a Google A2A JSON-RPC 2.0 task (`POST /a2a` -> `tasks/send`).
+   * Supports `action: "x402_offer" | "run_testnet_recovery" | "recover_payment"`.
+   * Explicitly supplied options (even empty strings) are forwarded so server validation rejects invalid input.
+   * @param {{ action?: string, endpoint?: string, mode?: string, paymentId?: string }} [options]
+   */
+  async sendA2ATask(options = {}) {
+    this._rpcId += 1;
+    const reqId = this._rpcId;
+    const params = {};
+    if (options.action !== undefined) params.action = options.action;
+    if (options.endpoint !== undefined) params.endpoint = options.endpoint;
+    if (options.mode !== undefined) params.mode = options.mode;
+    if (options.paymentId !== undefined) params.payment_id = options.paymentId;
+
+    const rpc = await this._request("/a2a", {
+      method: "POST",
+      body: {
+        jsonrpc: "2.0",
+        id: reqId,
+        method: "tasks/send",
+        params,
+      },
+    });
+
+    if (!rpc || typeof rpc !== "object" || rpc.jsonrpc !== "2.0" || rpc.id !== reqId) {
+      throw new EncoreRecoveryError("A2A endpoint returned an invalid JSON-RPC 2.0 envelope", {
+        code: "invalid_a2a_response",
+        details: rpc,
+      });
+    }
+
+    if (rpc.error) {
+      throw new EncoreRecoveryError(rpc.error.message || "A2A JSON-RPC error (tasks/send)", {
+        code: "a2a_rpc_error",
+        status: typeof rpc.error.code === "number" ? rpc.error.code : null,
+        details: rpc.error,
+      });
+    }
+
+    if (
+      !rpc.result ||
+      typeof rpc.result !== "object" ||
+      typeof rpc.result.id !== "string" ||
+      !rpc.result.status ||
+      typeof rpc.result.status !== "object" ||
+      typeof rpc.result.status.state !== "string"
+    ) {
+      throw new EncoreRecoveryError(
+        "A2A JSON-RPC response missing valid task id or status.state for tasks/send",
+        {
+          code: "invalid_a2a_response",
+          details: rpc,
+        }
+      );
+    }
+
+    return rpc.result;
   }
 }

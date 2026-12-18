@@ -253,9 +253,9 @@ encore402/
 | `POST /api/recovery/challenge` | Mint a short-lived, single-use Ed25519 ownership challenge bound to `payment_id`, domain, and payer address. |
 | `POST /api/recovery/claim` | Verify the payer's Ed25519 signature over the challenge and return the exact original paid response bytes (or `409 Conflict` if unpaid, or `410 Gone` with settlement proof after payload retention expiry). |
 | `GET /sdk/encore402.mjs` | Serves the zero-dependency drop-in ESM SDK (`encoreFetch`, `EncoreTenantClient`, `computeSha256Hex`). |
-| `POST /mcp` | Live Streamable HTTP Model Context Protocol (JSON-RPC 2.0) server exposing `encore_x402_offer`, `encore_get_receipt`, `encore_list_tenant_receipts`, and `encore_get_verified_evidence`. |
-| `GET /.well-known/agent.json` | Google A2A discovery Agent Card publishing Encore402's paid endpoints, MCP server, SDK URL, and recovery/audit skills. |
-| `POST /a2a` | Google A2A JSON-RPC endpoint supporting discovery, receipt status lookup, and verified evidence queries. |
+| `POST /mcp` | Live Streamable HTTP Model Context Protocol (JSON-RPC 2.0) server exposing 6 tools with full human-UI parity: `encore_x402_offer`, `encore_get_receipt`, `encore_list_tenant_receipts`, `encore_get_verified_evidence`, plus authenticated live execution tools `encore_run_testnet_recovery` and `encore_recover_payment`. |
+| `GET /.well-known/agent.json` | Google A2A discovery Agent Card publishing Encore402's paid endpoints, MCP server, SDK URL, and live execution/recovery/audit skills. |
+| `POST /a2a` | Google A2A v0.2.0 JSON-RPC endpoint supporting x402 offer quotes (`message/send`) and authenticated live Testnet recovery execution & Ed25519 claim verification (`tasks/send` with `action: "run_testnet_recovery"` or `"recover_payment"`). |
 | `GET /api/evidence/manifest` | Serve the committed [`evidence/manifest.json`](evidence/manifest.json) on-chain proof bundle. |
 
 ### 2. Multi-Tenant Authentication (SIWS / SEP-43 & Guest Sandbox — Same-Origin)
@@ -339,7 +339,7 @@ node --test sdk/js/encore402.test.mjs
 ### 2. Live MCP Server (`POST /mcp`) & A2A Agent Card (`GET /.well-known/agent.json`)
 
 ```bash
-# Discover MCP tools (encore_x402_offer, encore_get_receipt, encore_list_tenant_receipts, encore_get_verified_evidence)
+# Discover all 6 MCP tools (read + authenticated live execution)
 curl -sS -X POST https://encore402.sieralabs.com/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq .
