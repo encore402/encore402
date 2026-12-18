@@ -467,6 +467,31 @@ const offer = await client.mcpCall("encore_x402_offer", { endpoint: "/api/fee-st
                     20/20 dropped-settle regression summary.
                   </td>
                 </tr>
+                <tr>
+                  <td class="mono">encore_run_testnet_recovery</td>
+                  <td><span class="mono">Bearer enc_live_...</span></td>
+                  <td>
+                    Executes a live <span class="mono">0.01 USDC</span> Stellar Testnet x402
+                    payment with dropped <span class="mono">/settle</span> reply, recovers Order A
+                    via public Stellar RPC, verifies unpaid Twin Order B stays blocked at
+                    <span class="mono">HTTP 409</span>, and attaches receipts to the tenant ledger.
+                  </td>
+                </tr>
+                <tr>
+                  <td class="mono">encore_recover_payment</td>
+                  <td><span class="mono">Bearer enc_live_...</span></td>
+                  <td>
+                    Executes a live Ed25519 recovery claim for a tenant-scoped
+                    <span class="mono">payment_id</span>. The MCP HTTP response returns
+                    <span class="mono">200</span> with <span class="mono">isError: false</span> for
+                    both valid verdicts; inspect
+                    <span class="mono">structuredContent.http_status</span>
+                    (<span class="mono">200</span> / <span class="mono">409</span>) and
+                    <span class="mono">structuredContent.verdict</span>
+                    (<span class="mono">recovered_200</span> vs
+                    <span class="mono">blocked_409</span>).
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>

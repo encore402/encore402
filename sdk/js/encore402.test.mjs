@@ -670,3 +670,113 @@ test("Test 7: Security guards (HTTPS enforcement, redirect rejection, unbound br
   );
 });
 
+test("Test 8: Live MCP execution tools and A2A tasks/send helpers", async () => {
+  const dummyKey = ["enc", "live", "unit", "test"].join("_");
+  const seen = [];
+  const client = new EncoreTenantClient({
+    baseUrl: "https://encore402.sieralabs.com",
+    apiKey: dummyKey,
+    fetchImpl: async (url, init = {}) => {
+      const u = new URL(String(url));
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      seen.push({ path: u.pathname, auth: init.headers?.Authorization || init.headers?.authorization, body });
+
+      if (u.pathname === "/mcp" && body?.method === "tools/call") {
+        if (body.params.name === "encore_run_testnet_recovery") {
+          return jsonResponse(200, {
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              isError: false,
+              structuredContent: {
+                http_status: 200,
+                endpoint: body.params.arguments.endpoint,
+                result: { order_a: { payment_id: "pay-live-a", settled_ledger: 6314500 }, order_b: { http_status: 409 } },
+              },
+            },
+          });
+        }
+        if (body.params.name === "encore_recover_payment") {
+          return jsonResponse(200, {
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              isError: false,
+              structuredContent: {
+                payment_id: body.params.arguments.payment_id,
+                http_status: 409,
+                verdict: "blocked_409",
+              },
+            },
+          });
+        }
+      }
+
+      if (u.pathname === "/a2a" && body?.method === "tasks/send") {
+        return jsonResponse(200, {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            id: "encore-a2a-live-1",
+            status: { state: "completed" },
+            artifacts: [
+              {
+                name: "encore402_testnet_recovery",
+                parts: [{ kind: "data", data: { endpoint: body.params.endpoint, http_status: 200 } }],
+              },
+            ],
+          },
+        });
+      }
+
+      throw new Error(`Unexpected call: ${url}`);
+    },
+  });
+
+  const runRes = await client.runTestnetRecoveryViaMcp({ endpoint: "/api/fee-stats", mode: "drop_reply" });
+  assert.equal(runRes.isError, false);
+  assert.equal(runRes.structuredContent.result.order_a.settled_ledger, 6314500);
+
+  const recRes = await client.recoverPaymentViaMcp("pay-unpaid-b");
+  assert.equal(recRes.structuredContent.verdict, "blocked_409");
+
+  const a2aRes = await client.sendA2ATask({
+    action: "run_testnet_recovery",
+    endpoint: "/api/ledger-head",
+    mode: "drop_reply",
+  });
+  assert.equal(a2aRes.status.state, "completed");
+  assert.equal(a2aRes.artifacts[0].name, "encore402_testnet_recovery");
+  assert.equal(seen.length, 3);
+  assert.equal(seen[0].auth, `Bearer ${dummyKey}`);
+  assert.equal(seen[2].path, "/a2a");
+
+  // Explicit empty strings are forwarded for server validation (never silently defaulted).
+  let forwardedArgs = null;
+  const strictClient = new EncoreTenantClient({
+    baseUrl: "https://encore402.sieralabs.com",
+    apiKey: dummyKey,
+    fetchImpl: async (_url, init = {}) => {
+      const b = JSON.parse(String(init.body));
+      forwardedArgs = b.params;
+      return jsonResponse(200, { jsonrpc: "2.0", id: b.id, result: { isError: true } });
+    },
+  });
+  await strictClient.runTestnetRecoveryViaMcp({ endpoint: "", mode: "" });
+  assert.deepEqual(forwardedArgs.arguments, { endpoint: "", mode: "" });
+
+  // A2A result: null is rejected as invalid_a2a_response.
+  const nullA2aClient = new EncoreTenantClient({
+    baseUrl: "https://encore402.sieralabs.com",
+    fetchImpl: async (_url, init = {}) => {
+      const b = JSON.parse(String(init.body));
+      return jsonResponse(200, { jsonrpc: "2.0", id: b.id, result: null });
+    },
+  });
+  await assert.rejects(
+    () => nullA2aClient.sendA2ATask({ action: "x402_offer" }),
+    (err) => err instanceof EncoreRecoveryError && err.code === "invalid_a2a_response"
+  );
+});
+
+

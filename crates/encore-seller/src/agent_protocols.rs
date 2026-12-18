@@ -10,7 +10,8 @@ use serde_json::{Map, Value, json};
 use tracing::{error, warn};
 
 use crate::handlers::{
-    EvidenceLoadError, load_evidence_bundle, receipt_to_public_response,
+    DemoRunRequest, EvidenceLoadError, TenantAuthMethod, execute_demo_recover,
+    execute_demo_run_for_tenant, load_evidence_bundle, receipt_to_public_response,
     resolve_cookie_or_api_key_tenant,
 };
 use crate::tenant_auth::{extract_api_key_header, extract_session_cookie};
@@ -27,6 +28,8 @@ const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
+const JSONRPC_UNAUTHORIZED: i64 = -32001;
+const JSONRPC_SERVER_ERROR: i64 = -32000;
 
 /// Computes the canonical public base URL for a configured domain.
 /// Maps `localhost` to `http://localhost:4020`, preserves `http://` for local loopback
@@ -108,6 +111,16 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
                 ]
             },
             {
+                "id": "live_testnet_recovery_execution",
+                "name": "Execute Live Stellar Testnet x402 Recovery & 409 Verification",
+                "description": "Execute a real 0.01 USDC Stellar Testnet payment with forced /settle reply drop (0 txHash), recover the exact SHA-256 response via public Stellar RPC, and verify unpaid Twin Order B is blocked with HTTP 409. Requires Bearer or X-API-Key authentication.",
+                "tags": ["execute", "testnet", "x402", "recovery", "409-negative-control", "mcp", "a2a"],
+                "examples": [
+                    "Run a live 0.01 USDC dropped-reply recovery on /api/fee-stats via MCP or A2A tasks/send",
+                    "Re-claim a settled Order A receipt with zero second transfer or verify unpaid Order B returns HTTP 409"
+                ]
+            },
+            {
                 "id": "rpc_settlement_recovery",
                 "name": "Public Stellar RPC Settlement Recovery",
                 "description": "Reconcile dropped /settle replies directly against public Stellar Soroban RPC events and transaction envelopes, then recover the exact AES-256-GCM encrypted payload via Ed25519 ownership proof without repaying.",
@@ -152,11 +165,20 @@ pub async fn a2a_agent_card(State(state): State<SellerState>) -> Response<Body> 
 }
 
 /// `POST /a2a` — Google A2A v0.2.0 JSON-RPC 2.0 endpoint referenced by `/.well-known/agent.json`.
-pub async fn a2a_rpc(State(state): State<SellerState>, body: Bytes) -> Response<Body> {
-    handle_a2a_rpc(&state.config, body).await
+pub async fn a2a_rpc(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
+    handle_a2a_rpc(&state.config, Some(&state), &headers, body).await
 }
 
-async fn handle_a2a_rpc(config: &SellerConfig, body: Bytes) -> Response<Body> {
+async fn handle_a2a_rpc(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response<Body> {
     if body.len() > MAX_MCP_BODY_BYTES {
         return jsonrpc_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -222,17 +244,113 @@ async fn handle_a2a_rpc(config: &SellerConfig, body: Bytes) -> Response<Body> {
         );
     };
 
+    let params = obj.get("params");
+
     match method {
         "agent/authenticatedExtendedCard" => {
             jsonrpc_result_response(response_id, build_a2a_agent_card(config))
         }
         "message/send" | "tasks/send" => {
-            let base = public_base_url(&config.domain);
+            handle_a2a_task_send(config, state, headers, response_id, params).await
+        }
+        unknown => jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_METHOD_NOT_FOUND,
+            &format!("A2A method not found: {unknown}"),
+        ),
+    }
+}
+
+fn extract_a2a_action(
+    params: Option<&Value>,
+) -> Result<(Option<String>, Map<String, Value>), &'static str> {
+    let mut merged = Map::new();
+    let Some(params_obj) = params.and_then(Value::as_object) else {
+        return Ok((None, merged));
+    };
+
+    if let Some(parts) = params_obj
+        .get("message")
+        .and_then(|m| m.get("parts"))
+        .and_then(Value::as_array)
+    {
+        for part in parts {
+            if let Some(data_obj) = part.get("data").and_then(Value::as_object) {
+                for (k, v) in data_obj {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    if let Some(meta_obj) = params_obj.get("metadata").and_then(Value::as_object) {
+        for (k, v) in meta_obj {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    for key in ["action", "endpoint", "mode", "payment_id"] {
+        if let Some(val) = params_obj.get(key) {
+            merged.insert(key.to_string(), val.clone());
+        }
+    }
+
+    let action = match merged.get("action") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(_) => return Err("action must be a non-empty string when provided"),
+    };
+    Ok((action, merged))
+}
+
+async fn handle_a2a_task_send(
+    config: &SellerConfig,
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    response_id: Value,
+    params: Option<&Value>,
+) -> Response<Body> {
+    let base = public_base_url(&config.domain);
+    let (action, args) = match extract_a2a_action(params) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            return jsonrpc_error_response(
+                StatusCode::OK,
+                response_id,
+                JSONRPC_INVALID_PARAMS,
+                msg,
+            );
+        }
+    };
+    let task_id = format!("encore-a2a-{}", uuid::Uuid::new_v4().simple());
+
+    match action.as_deref() {
+        None | Some("x402_offer") => {
+            let endpoint = match args.get("endpoint") {
+                None | Some(Value::Null) => "/api/fee-stats",
+                Some(Value::String(s)) => s.as_str(),
+                Some(_) => {
+                    return jsonrpc_error_response(
+                        StatusCode::OK,
+                        response_id,
+                        JSONRPC_INVALID_PARAMS,
+                        "endpoint must be a string ('/api/fee-stats' or '/api/ledger-head')",
+                    );
+                }
+            };
             let offer = tool_x402_offer(
                 config,
-                &Map::from_iter([("endpoint".to_string(), json!("/api/fee-stats"))]),
+                &Map::from_iter([("endpoint".to_string(), json!(endpoint))]),
             );
-            let task_id = format!("encore-a2a-{}", uuid::Uuid::new_v4().simple());
+            if offer["isError"].as_bool().unwrap_or(false) {
+                return jsonrpc_error_response(
+                    StatusCode::OK,
+                    response_id,
+                    JSONRPC_INVALID_PARAMS,
+                    offer["structuredContent"]["message"]
+                        .as_str()
+                        .unwrap_or("Invalid endpoint"),
+                );
+            }
             jsonrpc_result_response(
                 response_id,
                 json!({
@@ -259,11 +377,113 @@ async fn handle_a2a_rpc(config: &SellerConfig, body: Bytes) -> Response<Body> {
                 }),
             )
         }
-        unknown => jsonrpc_error_response(
+        Some("run_testnet_recovery") => {
+            let tool_res = tool_run_testnet_recovery(state, headers, &args).await;
+            let structured = tool_res["structuredContent"].clone();
+            let attachment_incomplete = structured["ledger_attached"].as_bool() == Some(false)
+                && structured["http_status"]
+                    .as_u64()
+                    .is_some_and(|s| (200..300).contains(&s));
+            if tool_res["isError"].as_bool().unwrap_or(false) && !attachment_incomplete {
+                let err_code = structured["error"].as_str().unwrap_or("execution_failed");
+                let rpc_code = match err_code {
+                    "unauthorized" => JSONRPC_UNAUTHORIZED,
+                    "invalid_endpoint" | "invalid_mode" => JSONRPC_INVALID_PARAMS,
+                    _ => JSONRPC_SERVER_ERROR,
+                };
+                return jsonrpc_error_response(
+                    StatusCode::OK,
+                    response_id,
+                    rpc_code,
+                    structured["message"]
+                        .as_str()
+                        .unwrap_or("Failed to execute live Testnet recovery"),
+                );
+            }
+            let task_state = if attachment_incomplete {
+                "completed_with_attachment_warning"
+            } else {
+                "completed"
+            };
+            jsonrpc_result_response(
+                response_id,
+                json!({
+                    "id": task_id,
+                    "status": {
+                        "state": task_state,
+                        "ledger_attached": !attachment_incomplete
+                    },
+                    "artifacts": [
+                        {
+                            "name": "encore402_testnet_recovery",
+                            "parts": [
+                                {
+                                    "kind": "data",
+                                    "data": structured
+                                }
+                            ]
+                        }
+                    ],
+                    "metadata": {
+                        "action": "run_testnet_recovery",
+                        "mcpEndpoint": format!("{base}/mcp"),
+                        "docsUrl": format!("{base}/docs")
+                    }
+                }),
+            )
+        }
+        Some("recover_payment") => {
+            let tool_res = tool_recover_payment(state, headers, &args).await;
+            let structured = tool_res["structuredContent"].clone();
+            if tool_res["isError"].as_bool().unwrap_or(false) {
+                let err_code = structured["error"].as_str().unwrap_or("recovery_failed");
+                let rpc_code = match err_code {
+                    "unauthorized" | "forbidden_receipt" => JSONRPC_UNAUTHORIZED,
+                    "invalid_payment_id" => JSONRPC_INVALID_PARAMS,
+                    _ => JSONRPC_SERVER_ERROR,
+                };
+                return jsonrpc_error_response(
+                    StatusCode::OK,
+                    response_id,
+                    rpc_code,
+                    structured["message"]
+                        .as_str()
+                        .unwrap_or("Failed to recover payment"),
+                );
+            }
+            jsonrpc_result_response(
+                response_id,
+                json!({
+                    "id": task_id,
+                    "status": {
+                        "state": "completed"
+                    },
+                    "artifacts": [
+                        {
+                            "name": "encore402_recovery_verdict",
+                            "parts": [
+                                {
+                                    "kind": "data",
+                                    "data": structured
+                                }
+                            ]
+                        }
+                    ],
+                    "metadata": {
+                        "action": "recover_payment",
+                        "mcpEndpoint": format!("{base}/mcp"),
+                        "docsUrl": format!("{base}/docs")
+                    }
+                }),
+            )
+        }
+        Some(other) => jsonrpc_error_response(
             StatusCode::OK,
             response_id,
-            JSONRPC_METHOD_NOT_FOUND,
-            &format!("A2A method not found: {unknown}"),
+            JSONRPC_INVALID_PARAMS,
+            &format!(
+                "Unsupported A2A action '{other}'; expected 'x402_offer', 'run_testnet_recovery', or 'recover_payment'"
+            ),
         ),
     }
 }
@@ -487,6 +707,45 @@ fn mcp_tools_list() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "encore_run_testnet_recovery",
+            "description": "Execute a REAL 0.01 USDC Stellar Testnet x402 payment with dropped /settle reply (0 txHash), recover the exact SHA-256 response via public Stellar RPC, verify identical unpaid Twin Order B stays blocked at HTTP 409, and attach both receipts to the authenticated tenant ledger. Requires Authorization: Bearer enc_live_... or X-API-Key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "endpoint": {
+                        "type": "string",
+                        "enum": ["/api/fee-stats", "/api/ledger-head"],
+                        "default": "/api/fee-stats",
+                        "description": "Paid Encore402 Stellar Testnet endpoint to execute."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["drop_reply", "normal"],
+                        "default": "drop_reply",
+                        "description": "Fault injection mode: 'drop_reply' forces a dropped /settle reply with 0 txHash and recovers via public Stellar RPC; 'normal' completes inline HTTP 200."
+                    }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "encore_recover_payment",
+            "description": "Execute a live Ed25519 recovery claim for a payment_id: re-claiming a settled Order A returns HTTP 200 with byte-identical SHA-256 and zero second USDC transfer, while attacking an unpaid Twin Order B returns HTTP 409 Conflict. Requires Authorization: Bearer enc_live_... or X-API-Key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "payment_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "description": "The X-Payment-Id of the Order A or unpaid Twin Order B receipt to claim or test."
+                    }
+                },
+                "required": ["payment_id"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -537,6 +796,10 @@ async fn handle_tools_call_value(
             tool_list_tenant_receipts(state, headers, &arguments).await
         }
         "encore_get_verified_evidence" => tool_get_verified_evidence(config).await,
+        "encore_run_testnet_recovery" => {
+            tool_run_testnet_recovery(state, headers, &arguments).await
+        }
+        "encore_recover_payment" => tool_recover_payment(state, headers, &arguments).await,
         unknown => {
             return jsonrpc_error_value(
                 response_id,
@@ -808,6 +1071,246 @@ async fn tool_get_verified_evidence(config: &SellerConfig) -> Value {
     }
 }
 
+async fn tool_run_testnet_recovery(
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    args: &Map<String, Value>,
+) -> Value {
+    let endpoint = match args.get("endpoint") {
+        None | Some(Value::Null) => "/api/fee-stats",
+        Some(val) => match val.as_str() {
+            Some(ep @ ("/api/fee-stats" | "/api/ledger-head")) => ep,
+            _ => {
+                return mcp_tool_result(
+                    json!({
+                        "error": "invalid_endpoint",
+                        "message": "endpoint must be '/api/fee-stats' or '/api/ledger-head'"
+                    }),
+                    true,
+                );
+            }
+        },
+    };
+
+    let mode = match args.get("mode") {
+        None | Some(Value::Null) => "drop_reply",
+        Some(val) => match val.as_str() {
+            Some(m @ ("drop_reply" | "normal")) => m,
+            _ => {
+                return mcp_tool_result(
+                    json!({
+                        "error": "invalid_mode",
+                        "message": "mode must be 'drop_reply' or 'normal'"
+                    }),
+                    true,
+                );
+            }
+        },
+    };
+
+    // Live execution via MCP/A2A strictly requires an explicit Bearer / X-API-Key header
+    // (never browser session cookies) to eliminate cross-site/same-site CSRF on state-changing runs.
+    if extract_api_key_header(headers).is_none() {
+        return unauthenticated_mcp_tool_error();
+    }
+
+    let Some(seller_state) = state else {
+        return mcp_tool_result(
+            json!({
+                "error": "database_unavailable",
+                "message": "PostgreSQL tenant store is not connected"
+            }),
+            true,
+        );
+    };
+
+    let auth = match resolve_cookie_or_api_key_tenant(seller_state, headers).await {
+        Ok(Some(auth)) if auth.auth_method == TenantAuthMethod::ApiKey => auth,
+        Ok(_) => return unauthenticated_mcp_tool_error(),
+        Err(err) => {
+            error!(error = %err, "MCP/A2A encore_run_testnet_recovery auth lookup failed");
+            return mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify tenant authentication"
+                }),
+                true,
+            );
+        }
+    };
+
+    // Share one unified execution quota bucket per tenant across both MCP and A2A.
+    let rate_limit_key = format!("agent-run:{}", auth.tenant.tenant_id);
+    let req = DemoRunRequest {
+        endpoint: Some(endpoint.to_string()),
+        mode: Some(mode.to_string()),
+    };
+
+    match execute_demo_run_for_tenant(
+        seller_state,
+        &rate_limit_key,
+        Some(&auth.tenant.tenant_id),
+        req,
+    )
+    .await
+    {
+        Ok(exec) => {
+            let ledger_attached = exec.attachment_failures.is_empty();
+            let is_err = !exec.status.is_success() || !ledger_attached;
+            mcp_tool_result(
+                json!({
+                    "tenant_id": auth.tenant.tenant_id,
+                    "auth_method": auth.auth_method.as_str(),
+                    "endpoint": endpoint,
+                    "mode": mode,
+                    "http_status": exec.status.as_u16(),
+                    "ledger_attached": ledger_attached,
+                    "attachment_failures": exec.attachment_failures,
+                    "result": exec.body
+                }),
+                is_err,
+            )
+        }
+        Err((status, err_body)) => mcp_tool_result(
+            json!({
+                "error": err_body["error"].as_str().unwrap_or("execution_failed"),
+                "http_status": status.as_u16(),
+                "message": err_body["message"].as_str().unwrap_or("Live Testnet recovery execution failed"),
+                "details": err_body
+            }),
+            true,
+        ),
+    }
+}
+
+async fn tool_recover_payment(
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    args: &Map<String, Value>,
+) -> Value {
+    let Some(payment_id) = args
+        .get("payment_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+        })
+    else {
+        return mcp_tool_result(
+            json!({
+                "error": "invalid_payment_id",
+                "message": "payment_id must be 1..=128 non-whitespace printable characters"
+            }),
+            true,
+        );
+    };
+
+    // Require explicit Bearer / X-API-Key header (reject cookie auth to eliminate CSRF).
+    if extract_api_key_header(headers).is_none() {
+        return unauthenticated_mcp_tool_error();
+    }
+
+    let Some(seller_state) = state else {
+        return mcp_tool_result(
+            json!({
+                "error": "database_unavailable",
+                "message": "PostgreSQL tenant store is not connected"
+            }),
+            true,
+        );
+    };
+
+    let auth = match resolve_cookie_or_api_key_tenant(seller_state, headers).await {
+        Ok(Some(auth)) if auth.auth_method == TenantAuthMethod::ApiKey => auth,
+        Ok(_) => return unauthenticated_mcp_tool_error(),
+        Err(err) => {
+            error!(error = %err, "MCP/A2A encore_recover_payment auth lookup failed");
+            return mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify tenant authentication"
+                }),
+                true,
+            );
+        }
+    };
+
+    // Enforce tenant isolation before invoking live Ed25519 recovery claim.
+    match seller_state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => {
+            if let Some(owner) = rec.tenant_id.as_deref()
+                && owner != auth.tenant.tenant_id
+            {
+                return mcp_tool_result(
+                    json!({
+                        "error": "forbidden_receipt",
+                        "payment_id": payment_id,
+                        "message": "Receipt belongs to a different tenant workspace"
+                    }),
+                    true,
+                );
+            }
+        }
+        Ok(None) => {
+            return mcp_tool_result(
+                json!({
+                    "error": "receipt_not_found",
+                    "payment_id": payment_id,
+                    "message": format!("No receipt found for payment_id '{payment_id}'")
+                }),
+                true,
+            );
+        }
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "MCP/A2A encore_recover_payment DB check failed");
+            return mcp_tool_result(
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify receipt ownership"
+                }),
+                true,
+            );
+        }
+    }
+
+    match execute_demo_recover(seller_state, payment_id).await {
+        Ok((status, body)) => {
+            let verdict = if status == StatusCode::OK {
+                "recovered_200"
+            } else if status == StatusCode::CONFLICT {
+                "blocked_409"
+            } else {
+                "error"
+            };
+            // HTTP 200 (paid Order A recovered with 0 new tx) and HTTP 409 (unpaid Twin Order B
+            // strictly blocked) are both valid, expected cryptographic verdicts.
+            let is_err = status != StatusCode::OK && status != StatusCode::CONFLICT;
+            mcp_tool_result(
+                json!({
+                    "tenant_id": auth.tenant.tenant_id,
+                    "auth_method": auth.auth_method.as_str(),
+                    "payment_id": payment_id,
+                    "http_status": status.as_u16(),
+                    "verdict": verdict,
+                    "result": body
+                }),
+                is_err,
+            )
+        }
+        Err((status, err_body)) => mcp_tool_result(
+            json!({
+                "error": err_body["error"].as_str().unwrap_or("recovery_failed"),
+                "http_status": status.as_u16(),
+                "message": err_body["message"].as_str().unwrap_or("Failed to recover payment"),
+                "details": err_body
+            }),
+            true,
+        ),
+    }
+}
+
 fn unauthenticated_mcp_tool_error() -> Value {
     mcp_tool_result(
         json!({
@@ -978,12 +1481,13 @@ mod tests {
         );
 
         let skills = card["skills"].as_array().expect("skills array");
-        assert_eq!(skills.len(), 4);
+        assert_eq!(skills.len(), 5);
         let ids: Vec<&str> = skills.iter().filter_map(|s| s["id"].as_str()).collect();
         assert_eq!(
             ids,
             vec![
                 "x402_idempotent_paid_get",
+                "live_testnet_recovery_execution",
                 "rpc_settlement_recovery",
                 "tenant_receipt_audit",
                 "onchain_evidence_verification"
@@ -1023,9 +1527,9 @@ mod tests {
                 "/a2a",
                 post({
                     let cfg = Arc::clone(&cfg);
-                    move |body: Bytes| {
+                    move |headers: HeaderMap, body: Bytes| {
                         let cfg = Arc::clone(&cfg);
-                        async move { handle_a2a_rpc(&cfg, body).await }
+                        async move { handle_a2a_rpc(&cfg, None, &headers, body).await }
                     }
                 }),
             )
@@ -1175,7 +1679,7 @@ mod tests {
             .await
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             tool_names,
@@ -1183,7 +1687,9 @@ mod tests {
                 "encore_x402_offer",
                 "encore_get_receipt",
                 "encore_list_tenant_receipts",
-                "encore_get_verified_evidence"
+                "encore_get_verified_evidence",
+                "encore_run_testnet_recovery",
+                "encore_recover_payment"
             ]
         );
 
@@ -1507,6 +2013,114 @@ mod tests {
             .unwrap();
         assert_eq!(a2a_card_resp["result"]["url"], "https://encore402.dev/a2a");
 
+        // 13b. Unauthenticated live execution via MCP & A2A is strictly rejected.
+        let unauth_run_mcp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "mcp-run-unauth",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_run_testnet_recovery",
+                    "arguments": { "endpoint": "/api/fee-stats", "mode": "drop_reply" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauth_run_mcp["result"]["isError"], true);
+        assert_eq!(
+            unauth_run_mcp["result"]["structuredContent"]["error"],
+            "unauthorized"
+        );
+
+        let invalid_mode_mcp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "mcp-run-bad-mode",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_run_testnet_recovery",
+                    "arguments": { "endpoint": "/api/fee-stats", "mode": "invalid_mode" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(invalid_mode_mcp["result"]["isError"], true);
+        assert_eq!(
+            invalid_mode_mcp["result"]["structuredContent"]["error"],
+            "invalid_mode"
+        );
+
+        let unauth_recover_mcp: Value = client
+            .post(format!("{base}/mcp"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "mcp-recover-unauth",
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_recover_payment",
+                    "arguments": { "payment_id": "pay-order-a" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauth_recover_mcp["result"]["isError"], true);
+        assert_eq!(
+            unauth_recover_mcp["result"]["structuredContent"]["error"],
+            "unauthorized"
+        );
+
+        let unauth_a2a_run: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-run-unauth",
+                "method": "tasks/send",
+                "params": {
+                    "action": "run_testnet_recovery",
+                    "endpoint": "/api/fee-stats",
+                    "mode": "drop_reply"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauth_a2a_run["error"]["code"], JSONRPC_UNAUTHORIZED);
+
+        let bad_a2a_action: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-bad-action",
+                "method": "tasks/send",
+                "params": {
+                    "action": "nonexistent_action"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_a2a_action["error"]["code"], JSONRPC_INVALID_PARAMS);
+
         // 14. POST /mcp — oversized body > 64 KiB -> 413 Payload Too Large
         let oversized = vec![b' '; MAX_MCP_BODY_BYTES + 1];
         let big_resp = client
@@ -1531,6 +2145,64 @@ mod tests {
 
         let mut cfg = test_config("encore402.dev", workspace_evidence_dir());
         cfg.database_url = db_url;
+
+        // Spin up a local mock demo buyer so authenticated MCP & A2A live execution can be verified end-to-end.
+        let mock_buyer_app = Router::new()
+            .route(
+                "/run",
+                post(|axum::Json(req): axum::Json<DemoRunRequest>| async move {
+                    axum::Json(json!({
+                        "endpoint": req.endpoint.unwrap_or_else(|| "/api/fee-stats".to_string()),
+                        "mode": req.mode.unwrap_or_else(|| "drop_reply".to_string()),
+                        "order_a": {
+                            "payment_id": "mock-order-a",
+                            "http_status": 200,
+                            "settled_tx_hash": "77cbc217deadbeef",
+                            "settled_ledger": 6314500,
+                            "payload_sha256": "ab".repeat(32)
+                        },
+                        "order_b": {
+                            "payment_id": "mock-order-b",
+                            "http_status": 409,
+                            "settled_tx_hash": null
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/recover",
+                post(
+                    |axum::Json(req): axum::Json<crate::handlers::DemoRecoverRequest>| async move {
+                        if req.payment_id.contains("unpaid") {
+                            (
+                                StatusCode::CONFLICT,
+                                axum::Json(json!({
+                                    "error": "payment_not_settled",
+                                    "payment_id": req.payment_id
+                                })),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "payment_id": req.payment_id,
+                                    "recovered": true,
+                                    "payload_sha256": "ab".repeat(32)
+                                })),
+                            )
+                        }
+                    },
+                ),
+            );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock demo buyer");
+        let mock_addr = mock_listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_buyer_app).await;
+        });
+        cfg.demo_buyer_url = Some(format!("http://{mock_addr}"));
+
         let state = SellerState::from_config(cfg).await.expect("seller state");
         let db = state.db.clone();
         let app = crate::build_router(state);
@@ -1656,6 +2328,88 @@ mod tests {
                 .any(|r| r["payment_id"] == pid)
         );
 
+        // Authenticated MCP encore_run_testnet_recovery executes against mock demo buyer.
+        let mcp_run: Value = client
+            .post(format!("{base}/mcp"))
+            .header("authorization", format!("Bearer {plaintext_key}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_run_testnet_recovery",
+                    "arguments": { "endpoint": "/api/fee-stats", "mode": "drop_reply" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mcp_run["result"]["isError"], false);
+        assert_eq!(mcp_run["result"]["structuredContent"]["http_status"], 200);
+        assert_eq!(
+            mcp_run["result"]["structuredContent"]["result"]["order_a"]["settled_ledger"],
+            6314500
+        );
+
+        // Authenticated MCP encore_recover_payment returns recovered_200 on owned receipt.
+        let mcp_rec: Value = client
+            .post(format!("{base}/mcp"))
+            .header("authorization", format!("Bearer {plaintext_key}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {
+                    "name": "encore_recover_payment",
+                    "arguments": { "payment_id": pid }
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(mcp_rec["result"]["isError"], false);
+        assert_eq!(
+            mcp_rec["result"]["structuredContent"]["verdict"],
+            "recovered_200"
+        );
+
+        // Authenticated A2A tasks/send with action = run_testnet_recovery returns live artifact.
+        let a2a_run: Value = client
+            .post(format!("{base}/a2a"))
+            .header("authorization", format!("Bearer {plaintext_key}"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tasks/send",
+                "params": {
+                    "action": "run_testnet_recovery",
+                    "endpoint": "/api/ledger-head",
+                    "mode": "drop_reply"
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_run["result"]["status"]["state"], "completed");
+        assert_eq!(
+            a2a_run["result"]["artifacts"][0]["name"],
+            "encore402_testnet_recovery"
+        );
+        assert_eq!(
+            a2a_run["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"],
+            "/api/ledger-head"
+        );
+
+        mock_server.abort();
         server.abort();
     }
 }
