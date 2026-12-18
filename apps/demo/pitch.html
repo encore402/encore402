@@ -116,9 +116,10 @@
           <span class="eyebrow-tag">03 · The Solution</span>
           <h1>Encore402: Paid. Response Lost. Recover Exact Bytes.</h1>
           <p>
-            Recovery-first middleware for <strong>Stellar x402 v2 Exact</strong>. Encore402 turns a
-            dropped <span class="mono">/settle</span> response from a lost payment into a
-            deterministic, cryptographically verified recovery — never paying twice.
+            Live-verified <strong>Stellar Testnet reference middleware</strong> for
+            <strong>x402 v2 Exact</strong> (unaudited prototype). Encore402 turns a dropped
+            <span class="mono">/settle</span> reply from a lost payment into deterministic,
+            cryptographically verified recovery — never paying twice.
           </p>
           <div class="pitch-grid-3">
             <div class="pitch-stat">
@@ -250,8 +251,8 @@
               <h3 style="margin: 0 0 8px; font-size: 1.05rem;">Zero Private APIs</h3>
               <p style="font-size: 0.9rem;">
                 Reconciliation runs 100% on public Stellar RPC (<span class="mono">getEvents</span>
-                + <span class="mono">getTransaction</span>). Mathematically impossible to unlock
-                Negative Control B — verified on-chain.
+                + <span class="mono">getTransaction</span>). Cryptographically blocks Negative
+                Control B — 5/5 verified on Testnet.
               </p>
             </div>
           </div>
@@ -300,41 +301,38 @@
           </p>
         </section>
 
-        <!-- SLIDE 7: BUSINESS MODEL & GTM -->
-        <section class="pitch-slide" data-slide="6" aria-label="Slide 7: Business Model">
-          <span class="eyebrow-tag">07 · Business Model &amp; Go-To-Market</span>
-          <h1>Open-Core Reliability Infrastructure — 0% Take Rate</h1>
+        <!-- SLIDE 7: BUSINESS MODEL & ROADMAP -->
+        <section class="pitch-slide" data-slide="6" aria-label="Slide 7: Business Model and Roadmap">
+          <span class="eyebrow-tag">07 · Business Model &amp; Post-Hackathon Roadmap</span>
+          <h1>Open-Core Middleware Today. Planned Cloud Post-Audit.</h1>
           <p>
-            Developers adopt payment safety middleware when it is MIT-licensed and free of
-            predatory per-transaction rent. We monetize operational reliability for production
-            teams.
+            MIT-licensed Testnet reference middleware today with <strong>0% tx take rate</strong>.
+            Roadmap: <strong>External Security Audit → Mainnet Launch → Team Reliability Cloud</strong>.
           </p>
           <div class="pitch-grid-3">
             <div class="pitch-stat">
-              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">$0 · MIT Core</div>
-              <h3 style="margin: 8px 0; font-size: 1rem;">Open-Source Middleware</h3>
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">$0 · Live Today</div>
+              <h3 style="margin: 8px 0; font-size: 1rem;">MIT Testnet Core</h3>
               <p style="font-size: 0.9rem;">
-                Self-hosted Rust middleware, PostgreSQL schema, and
-                <span class="mono">encore_verify</span> CLI distributed via Stellar x402 starter
-                templates, developer docs, and Soroban hackathons.
+                Self-hosted Rust middleware, Postgres 16 schema, ESM SDK, MCP/A2A, and
+                <span class="mono">encore_verify</span> CLI — unaudited Testnet prototype ready for
+                builders.
               </p>
             </div>
             <div class="pitch-stat">
-              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">
-                $29–$99 / team / mo
-              </div>
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">Phase 1 → 2</div>
+              <h3 style="margin: 8px 0; font-size: 1rem;">Audit → Mainnet</h3>
+              <p style="font-size: 0.9rem;">
+                Independent external security audit, KMS/HSM envelope key custody, and Stellar
+                Mainnet USDC SAC rollout before handling real funds.
+              </p>
+            </div>
+            <div class="pitch-stat">
+              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">$29–$99 · Planned</div>
               <h3 style="margin: 8px 0; font-size: 1rem;">Team Reliability Cloud</h3>
               <p style="font-size: 0.9rem;">
-                Scheduled drop-recovery regression CI, real-time reconciliation SLA alerting,
+                Post-audit flat SaaS (0% volume tax): scheduled drop-recovery CI, SLA alerting,
                 multi-endpoint audit trails, and fleet dashboarding.
-              </p>
-            </div>
-            <div class="pitch-stat">
-              <div class="mono" style="font-size: 1.35rem; font-weight: 700;">0% Tx Fee</div>
-              <h3 style="margin: 8px 0; font-size: 1rem;">Aligned Incentives</h3>
-              <p style="font-size: 0.9rem;">
-                No percentage tax on USDC payment volume. Flat team SaaS pricing scales with API
-                reliability coverage and enterprise KMS/HSM compliance.
               </p>
             </div>
           </div>
@@ -468,6 +466,14 @@
                   >MIT License ↗</a
                 >
               </li>
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Security Policy (SECURITY.md) ↗</a
+                >
+              </li>
               <li><a href="/docs#verifier">Independent Verifier CLI</a></li>
               <li>
                 <a
@@ -482,8 +488,11 @@
         </div>
 
         <div class="site-footer-bottom">
-          <div>© 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit.</div>
-          <div class="footer-mono-tag">STELLAR PROTOCOL 30 · ZERO DOUBLE CHARGE</div>
+          <div>
+            © 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit. Stellar Testnet
+            reference middleware · Unaudited prototype · Zero mainnet funds.
+          </div>
+          <div class="footer-mono-tag">TESTNET PROTOTYPE · ZERO DOUBLE CHARGE</div>
         </div>
       </div>
     </footer>

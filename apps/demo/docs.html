@@ -813,7 +813,7 @@ curl -s -H "Authorization: Bearer enc_live_&lt;your_key&gt;" \
 curl -s -X PATCH https://encore402.sieralabs.com/api/tenant/settings \
   -H "X-API-Key: enc_live_&lt;your_key&gt;" \
   -H "Content-Type: application/json" \
-  -d '{"display_name":"Production Seller","payload_retention_seconds":600}' | jq .</code></pre>
+  -d '{"display_name":"Testnet Seller","payload_retention_seconds":600}' | jq .</code></pre>
           </div>
         </section>
 
@@ -864,6 +864,18 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
         <section class="docs-section" id="security-limits">
           <span class="eyebrow-tag">07 · Threat Model &amp; Scope</span>
           <h2>Security Invariants &amp; Honest Limitations (Non-Goals)</h2>
+          <p>
+            <strong>Prototype &amp; Audit Status:</strong> Encore402 is an
+            <strong>unaudited Stellar Testnet reference implementation</strong> — do not deploy on
+            Mainnet with real funds without an independent external security audit. Review our
+            <a
+              href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              >Security Policy (<span class="mono">SECURITY.md</span>) ↗</a
+            >
+            for vulnerability reporting, threat model assumptions, and pre-Mainnet requirements.
+          </p>
 
           <h3>Enforced Security Invariants</h3>
           <ul style="color: var(--text-secondary); line-height: 1.75; padding-left: 20px; margin-bottom: 24px;">
@@ -914,8 +926,17 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>No Mainnet yet</strong></td>
-                  <td>Built, audited, and empirically verified exclusively on Stellar Testnet.</td>
+                  <td><strong>No Mainnet yet (Unaudited Prototype)</strong></td>
+                  <td>
+                    Built and empirically verified exclusively on Stellar Testnet with zero mainnet
+                    funds. Do not deploy on Mainnet with real funds without an independent external
+                    security audit (<a
+                      href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >SECURITY.md</a
+                    >).
+                  </td>
                 </tr>
                 <tr>
                   <td><strong>No automatic refunds</strong></td>
@@ -1097,6 +1118,14 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
                   >MIT License ↗</a
                 >
               </li>
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Security Policy (SECURITY.md) ↗</a
+                >
+              </li>
               <li><a href="/docs#verifier">Independent Verifier CLI</a></li>
               <li>
                 <a
@@ -1111,8 +1140,11 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
         </div>
 
         <div class="site-footer-bottom">
-          <div>© 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit.</div>
-          <div class="footer-mono-tag">STELLAR PROTOCOL 30 · ZERO DOUBLE CHARGE</div>
+          <div>
+            © 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit. Stellar Testnet
+            reference middleware · Unaudited prototype · Zero mainnet funds.
+          </div>
+          <div class="footer-mono-tag">TESTNET PROTOTYPE · ZERO DOUBLE CHARGE</div>
         </div>
       </div>
     </footer>

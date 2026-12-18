@@ -70,7 +70,7 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
     let base = public_base_url(&config.domain);
     json!({
         "name": "Encore402",
-        "description": "Stripe-grade idempotent recovery middleware for Stellar x402 paid GET APIs. Recovers exact paid responses via public Stellar RPC after dropped /settle replies with zero double charges.",
+        "description": "Idempotent recovery middleware for Stellar x402 paid GET APIs (Testnet reference implementation). Recovers exact paid responses via public Stellar RPC after dropped /settle replies with zero double charges.",
         "url": format!("{base}/a2a"),
         "version": SERVICE_VERSION,
         "protocolVersion": A2A_PROTOCOL_VERSION,

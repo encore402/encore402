@@ -60,7 +60,7 @@
             </h1>
 
             <p class="hero-lead" data-motion-hero>
-              <strong>Stripe-grade idempotency for Stellar x402 APIs.</strong> When an AI agent
+              <strong>Idempotency-key recovery for Stellar x402 APIs.</strong> When an AI agent
               pays $0.01 USDC and the facilitator reply drops, Encore402 recovers the exact response
               on-chain — zero double charges.
             </p>
@@ -1235,11 +1235,12 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
           <div class="editorial-header">
             <span class="eyebrow-tag">04 / BUSINESS &amp; DISTRIBUTION</span>
             <h2 id="sec-biz-title">
-              Open-source middleware for adoption. Team reliability cloud for production.
+              Open-source middleware today. Planned reliability cloud post-audit.
             </h2>
             <p>
-              Core receipt escrow and public-RPC recovery stay MIT-licensed forever so any Stellar
-              x402 seller can ship crash-safe paid APIs in minutes.
+              Core receipt escrow and public-RPC recovery stay MIT-licensed forever. Managed team
+              tooling follows our post-hackathon roadmap: External Security Audit → Mainnet Launch →
+              Team Reliability Cloud.
             </p>
           </div>
 
@@ -1247,7 +1248,7 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
             <div class="tier-row">
               <div>
                 <h3 class="tier-name">Open-Source Middleware</h3>
-                <div class="tier-price">$0 · MIT License</div>
+                <div class="tier-price">$0 · MIT License · Live on Testnet</div>
               </div>
               <p class="tier-desc">
                 Full Rust workspace, AES-256-GCM receipt escrow, public Stellar RPC reconciler with
@@ -1258,13 +1259,13 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
 
             <div class="tier-row">
               <div>
-                <h3 class="tier-name">Team Reliability Cloud</h3>
-                <div class="tier-price">$29–$99 / team / mo</div>
+                <h3 class="tier-name">Team Reliability Cloud (Planned · Post-Audit)</h3>
+                <div class="tier-price">Target $29–$99 / team / mo · Roadmap</div>
               </div>
               <p class="tier-desc">
-                Scheduled drop-recovery regression suites across every release, non-delivery
-                alerting, sanitized failure corpus, and multi-endpoint audit history for x402 API
-                platforms &amp; facilitator teams.
+                Planned post-audit managed offering: scheduled drop-recovery regression suites
+                across every release, non-delivery alerting, sanitized failure corpus, and
+                multi-endpoint audit history once Mainnet launches.
               </p>
             </div>
           </div>
@@ -1292,10 +1293,18 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
             <details class="faq-item">
               <summary>What are the honest scope limits?</summary>
               <p>
-                Read-only <code>GET</code> endpoints only; Stellar Testnet today (no mainnet yet),
-                no automatic refunds, and no streaming responses. Encrypted payloads expire after 10
-                minutes, returning <code>410 Gone</code> while preserving permanent settlement
-                proof metadata.
+                <strong>Stellar Testnet reference middleware · Unaudited prototype · Zero mainnet funds.</strong>
+                Read-only <code>GET</code> endpoints only, no automatic refunds, and no streaming
+                responses. Encrypted payloads expire after 10 minutes, returning
+                <code>410 Gone</code> while preserving permanent settlement proof metadata. Do not
+                deploy on Mainnet with real funds prior to an independent external security audit —
+                see our
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Security Policy (SECURITY.md)</a
+                >.
               </p>
             </details>
           </div>
@@ -1405,6 +1414,14 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
                   >MIT License ↗</a
                 >
               </li>
+              <li>
+                <a
+                  href="https://github.com/encore402/encore402/blob/main/SECURITY.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >Security Policy (SECURITY.md) ↗</a
+                >
+              </li>
               <li><a href="/docs#verifier">Independent Verifier CLI</a></li>
               <li>
                 <a
@@ -1419,8 +1436,11 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
         </div>
 
         <div class="site-footer-bottom">
-          <div>© 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit.</div>
-          <div class="footer-mono-tag">STELLAR PROTOCOL 30 · ZERO DOUBLE CHARGE</div>
+          <div>
+            © 2026 Encore402 — Built by SIERA Labs for Stellar Hacks: Full Orbit. Stellar Testnet
+            reference middleware · Unaudited prototype · Zero mainnet funds.
+          </div>
+          <div class="footer-mono-tag">TESTNET PROTOTYPE · ZERO DOUBLE CHARGE</div>
         </div>
       </div>
     </footer>

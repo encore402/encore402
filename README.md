@@ -22,7 +22,8 @@
   <a href="https://encore402.sieralabs.com/dashboard"><strong>Operator Dashboard (/dashboard)</strong></a> ·
   <a href="https://encore402.sieralabs.com/docs"><strong>Developer Docs (/docs)</strong></a> ·
   <a href="https://encore402.sieralabs.com/pitch"><strong>8-Slide Pitch Deck (/pitch)</strong></a> ·
-  <a href="#independently-verify-the-evidence-yourself"><strong>Verify On-Chain</strong></a>
+  <a href="#independently-verify-the-evidence-yourself"><strong>Verify On-Chain</strong></a> ·
+  <a href="SECURITY.md"><strong>Security Policy (SECURITY.md)</strong></a>
 </p>
 
 ---
@@ -30,6 +31,11 @@
 **Encore402** solves the silent money-loss bug in agentic HTTP payments (**Stellar x402 `exact`**). When an AI agent or HTTP client pays `0.01 USDC` on Stellar Testnet via a facilitator (`Rail402 Testnet`), and the `/settle` reply or HTTP response drops in flight, naive clients retry and **double-pay** (`$0.02` for one call).
 
 Encore402 computes and escrows the **AES-256-GCM encrypted** response *before* settlement, reconciles the on-chain `FeeBumpTransaction` directly from **public Stellar RPC** (`getEvents` + `getTransaction`) using the cryptographic **`SorobanAuthorizationEntry` XDR SHA-256 fingerprint** — with **zero `txHash` hints** and **zero private facilitator APIs** — and lets the original payer prove Ed25519 key ownership to claim the byte-identical response without paying a second time.
+
+### Current Scope & Honest Status
+
+- **Empirically Verified on Stellar Testnet:** `20/20` live dropped-`/settle` recoveries (`median 3.67s`, all `< 30s`), `5/5` twin unpaid Order B `HTTP 409` locks, and Trial `#10` mid-flight restart survival — all committed under `evidence/` and independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json`.
+- **Not Claimed Yet:** Stellar Testnet only · **zero mainnet users** · **unaudited prototype** — do not deploy with Mainnet USDC or real funds without an external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model, implemented controls, pinned cryptographic dependencies, and vulnerability reporting process.
 
 ---
 
@@ -42,7 +48,7 @@ Every claim in this repository is live at **[https://encore402.sieralabs.com](ht
 | **0–15s** | **[`/` — Overview & Magic Stage](https://encore402.sieralabs.com/)** | View the 3D Stellar Orbital Vault and **Before/After** contrast strip (`$0.02` double-charge vs `$0.01` total at `3.7s` median). Click **Drop `/settle` & Recover** to fire a real `0.01 USDC` Testnet transfer whose `/settle` reply is dropped in flight (`HTTP 202`, `0 txHash`), watch pure public-RPC recovery unlock the exact Soroban Fee Market JSON, click **Re-Claim (0 New Tx)**, and inspect the clickable **Stellar Expert** / **Stellar Lab** links. Scroll down to explore the interactive **3D 20-Trial Telemetry Deck** (`30s` SLA ceiling, hover/drag orbit). |
 | **15–35s** | **[`/dashboard` — Multi-Tenant Operator Console](https://encore402.sieralabs.com/dashboard)** | Click **Connect Stellar Wallet** to sign in via **SIWS / SEP-43** (**Freighter v6 SDK**, **Albedo**, **xBull**, or **LOBSTR**) — or choose **Continue as Demo User** (1-click isolated PostgreSQL 16 tenant workspace, rate-limited to 1 active API key). Run the **Side-by-Side Order A / Order B Live Simulator** to watch paid Order A unlock with matching WebCrypto SHA-256 while identical unpaid twin Order B stays strictly locked (`HTTP 409 Conflict`). Inspect **My Receipts**, mint/revoke `enc_live_...` **API Keys**, trace raw frames in **Live Wire Trace**, and audit **20× Evidence & CLI**. |
 | **35–50s** | **[`/docs` — Developer Documentation](https://encore402.sieralabs.com/docs)** | Review the one-command `./scripts/up.sh` quickstart, 5-step cryptographic recovery invariant, Axum middleware integration snippet, full HTTP API reference, and `encore_verify` standalone RPC auditor CLI. |
-| **50–60s** | **[`/pitch` — Interactive Judge Pitch Deck](https://encore402.sieralabs.com/pitch)** | Step through the 8-slide narrative deck covering the x402 non-delivery problem, target builders, 7-crate Rust architecture, why a plain SQL table fails on Stellar Soroban, 20/20 live Testnet results, and the 0% take-rate open-core business model. |
+| **50–60s** | **[`/pitch` — Interactive Judge Pitch Deck](https://encore402.sieralabs.com/pitch)** | Step through the 8-slide narrative deck covering the x402 non-delivery problem, target builders, 7-crate Rust architecture, why a plain SQL table fails on Stellar Soroban, 20/20 live Testnet results, and the planned 0% take-rate open-core roadmap. |
 
 ### Visual Product Tour
 
@@ -76,7 +82,7 @@ Every claim in this repository is live at **[https://encore402.sieralabs.com](ht
 <p align="center">
   <img src="docs/screenshots/dashboard-side-by-side.png" alt="Encore402 Operator Dashboard — Side-by-Side Order A Paid vs Order B Twin Unpaid Negative Control" width="92%" />
   <br />
-  <sub><strong>5. Side-by-Side Operator Simulator (<code>/dashboard</code>):</strong> Order A (paid, reply dropped) vs Order B (identical USDC SAC, payer, recipient, and <code>0.01 USDC</code> amount, distinct Soroban auth nonce &amp; XDR SHA-256 — guaranteed <code>HTTP 409 Conflict</code>).</sub>
+  <sub><strong>5. Side-by-Side Operator Simulator (<code>/dashboard</code>):</strong> Order A (paid, reply dropped) vs Order B (identical USDC SAC, payer, recipient, and <code>0.01 USDC</code> amount, distinct Soroban auth nonce &amp; XDR SHA-256 — enforced <code>HTTP 409 Conflict</code>).</sub>
 </p>
 
 ---
@@ -139,7 +145,7 @@ A naive recovery layer tries to reconcile lost payments by saving `(txHash)` or 
 1. **Client-computed `txHash` is unreliable under x402 facilitators:** In Stellar x402 `exact`, the buyer signs a Soroban authorization entry and sends a signed payment payload to the seller, who forwards it to a facilitator (`Rail402 Testnet`). The facilitator sponsors fees, may reconstruct the outer envelope, and submits a **`FeeBumpTransaction`** wrapping the inner `InvokeHostFunction` (`transfer`). When the `/settle` response drops in flight, the seller never receives the facilitator's final `txHash`.
 2. **A plain `(payer, recipient, amount)` table suffers from cross-order collision:** If the same AI agent sends two `0.01 USDC` requests (Order A and Order B) to the same seller, and only Order A settles while Order B's signature is never submitted, a plain SQL payments table cannot distinguish which order the on-chain transfer belongs to — risking a **false unlock** of unpaid Order B.
 3. **Stellar's `SorobanAuthorizationEntry` solves this cryptographically:** Before forwarding `/settle`, `encore-seller` parses the buyer's XDR payload (`stellar-xdr 30.0.0`), computes the SHA-256 fingerprint of the canonical `SorobanAuthorizationEntry` XDR bytes, and persists `(asset_contract, payer, recipient, amount_stroops, auth_nonce, signature_expiration_ledger, auth_entry_fingerprint, start_ledger)` alongside the AES-256-GCM encrypted response payload.
-4. **Pure public-RPC reconciliation:** `encore-worker` polls public Stellar RPC `getEvents` for the USDC SAC contract starting at `start_ledger`, fetches candidate transactions with `getTransaction`, unwraps `FeeBumpTransaction` envelopes, validates the single `InvokeHostFunction` `transfer` structure, and requires an **exact match** on contract, payer, recipient, amount, `nonce`, `signature_expiration_ledger`, and `auth_entry_fingerprint`. No private facilitator status endpoint is needed, and Order B (identical payer/recipient/amount, different nonce) is mathematically guaranteed never to unlock on Order A's transaction.
+4. **Pure public-RPC reconciliation:** `encore-worker` polls public Stellar RPC `getEvents` for the USDC SAC contract starting at `start_ledger`, fetches candidate transactions with `getTransaction`, unwraps `FeeBumpTransaction` envelopes, validates the single `InvokeHostFunction` `transfer` structure, and requires an **exact match** on contract, payer, recipient, amount, `nonce`, `signature_expiration_ledger`, and `auth_entry_fingerprint`. No private facilitator status endpoint is needed, and Order B (identical payer/recipient/amount, different nonce) is cryptographically prevented from unlocking on Order A's transaction.
 
 ---
 
@@ -192,6 +198,7 @@ flowchart LR
 | `GET /sdk/encore402.mjs` | Serves the zero-dependency drop-in ESM SDK (`encoreFetch`, `EncoreTenantClient`, `computeSha256Hex`). |
 | `POST /mcp` | Live Streamable HTTP Model Context Protocol (JSON-RPC 2.0) server exposing `encore_x402_offer`, `encore_get_receipt`, `encore_list_tenant_receipts`, and `encore_get_verified_evidence`. |
 | `GET /.well-known/agent.json` | Google A2A discovery Agent Card publishing Encore402's paid endpoints, MCP server, SDK URL, and recovery/audit skills. |
+| `POST /a2a` | Google A2A JSON-RPC endpoint supporting discovery, receipt status lookup, and verified evidence queries. |
 | `GET /api/evidence/manifest` | Serve the committed [`evidence/manifest.json`](evidence/manifest.json) on-chain proof bundle. |
 
 ### 2. Multi-Tenant Authentication (SIWS / SEP-43 & Guest Sandbox — Same-Origin)
@@ -206,9 +213,11 @@ flowchart LR
 
 ### 3. Tenant Workspace & API Key Endpoints (Session Cookie or `enc_live_...` API Key)
 
-All `/api/tenant/*` endpoints accept either an authenticated browser session cookie **or** programmatic API-key authentication via:
+`/api/tenant/receipts` and `/api/tenant/settings` accept either an authenticated browser session cookie **or** programmatic API-key authentication via:
 - `Authorization: Bearer enc_live_<hex>`
 - `X-API-Key: enc_live_<hex>`
+
+For least privilege, API key management routes (`/api/tenant/api-keys*`) require an authenticated **session cookie only** — an `enc_live_...` key cannot list, mint, or revoke other keys.
 
 | Method & Path | Description |
 | :--- | :--- |
@@ -292,7 +301,7 @@ curl -sS https://encore402.sieralabs.com/.well-known/agent.json | jq .
 
 ## What Was Built During Stellar Hacks: Full Orbit
 
-Everything in this repository was engineered from scratch during **Stellar Hacks: Full Orbit** into a reproducible, live-deployed production system:
+Everything in this repository was engineered from scratch during **Stellar Hacks: Full Orbit** into a reproducible, live-deployed Stellar Testnet reference middleware:
 
 - **Zero-`txHash` Soroban Reconciliation Engine (`encore-stellar` + `encore-worker`):** Protocol 30 XDR parser that unwraps `FeeBumpTransaction` envelopes, validates single-op `InvokeHostFunction` (`transfer`) USDC SAC calls, and matches exact `SorobanAuthorizationEntry` SHA-256 fingerprints & 64-bit nonces via public Stellar RPC (`getEvents` + `getTransaction`) with zero facilitator status APIs.
 - **Encrypted Escrow & Payer-Bound Claim Protocol (`encore-receipt` + `encore-seller` + `encore-db`):** Pre-settlement AES-256-GCM response vault in PostgreSQL 16, atomic 1-to-1 `(network, tx_hash)` uniqueness enforcement, single-use domain-bound Ed25519 recovery challenges, and `410 Gone` retention proofs.
@@ -302,16 +311,16 @@ Everything in this repository was engineered from scratch during **Stellar Hacks
 
 ---
 
-## Business Model & Post-Hackathon Distribution
+## Post-Hackathon Roadmap & Open-Core Model
 
-Encore402 follows an **Open-Core Reliability Infrastructure** model with a **0% per-transaction take rate**:
+Encore402 is currently an **unaudited Stellar Testnet reference middleware with zero mainnet or commercial users**. Post-hackathon, the planned sustainability model is **Open-Core Reliability Infrastructure** with a **0% per-transaction take rate**:
 
-- **Open-Source Middleware Core (`$0` · MIT License):** Self-hosted Rust crates, Docker Compose stack, PostgreSQL migrations, and the `encore_verify` RPC auditor CLI remain permanently free with zero percentage tax on USDC payment volume.
-- **Team Reliability Cloud (`$29–$99 / team / month`):** Managed operational reliability for production AI-agent and paid-API teams — scheduled drop-recovery regression CI against live networks, reconciliation SLA alerting (`<30s` monitors), multi-endpoint compliance audit trails, fleet operator dashboards, and enterprise KMS/HSM key management.
-- **Post-Hackathon Distribution:**
+- **Open-Source Middleware Core (Available Today · `$0` · MIT License):** Self-hosted Rust crates, Docker Compose stack, PostgreSQL migrations, JS/TS SDK, MCP/A2A endpoints, and the `encore_verify` RPC auditor CLI remain permanently free with zero percentage tax on USDC payment volume.
+- **Team Reliability Cloud — Post-Hackathon Roadmap (Planned, Post-Audit · target `$29–$99 / team / month`):** Planned managed operational tooling to be offered only *after* an independent security audit and KMS-backed envelope encryption — scheduled drop-recovery regression CI, reconciliation SLA alerting (`<30s` monitors), multi-endpoint compliance audit trails, fleet operator dashboards, and KMS/HSM key management.
+- **Post-Hackathon Distribution Milestones:**
   1. Ship drop-in middleware adapters alongside the Rust/Axum reference server (TypeScript/Node x402 middleware + reverse-proxy sidecar mode so *any* language stack gets Encore402 recovery without rewriting handlers).
   2. Integrate into **Stellar x402** starter templates, facilitator partner docs (e.g., `Rail402` and Soroban agentic payment guides), and Stellar Developer Discord / Soroban hackathons.
-  3. Graduate from Stellar Testnet to **Stellar Mainnet** after external cryptography audit and KMS-backed envelope encryption.
+  3. Complete an independent third-party cryptography/security audit and KMS-backed envelope encryption before any **Stellar Mainnet** release.
 
 ---
 
@@ -327,7 +336,7 @@ Encore402 follows an **Open-Core Reliability Infrastructure** model with a **0% 
 - **Secret hygiene:** `PAYMENT-SIGNATURE`, `ENCORE_ENCRYPTION_KEY`, `DEMO_BUYER_SECRET`, and `enc_live_...` credentials are never written to logs, and `.gitleaks.toml` guards CI against accidental secret commits.
 
 ### Honest Limitations (Non-Goals)
-- **Testnet only (no Mainnet yet):** Built and verified exclusively for **Stellar Testnet** during this hackathon.
+- **Testnet only & unaudited (zero mainnet users):** Built and verified exclusively for **Stellar Testnet** during this hackathon; do not deploy with Mainnet USDC without an independent third-party security audit. Full threat model, pinned cryptographic dependencies, and vulnerability disclosure instructions are documented in [`SECURITY.md`](SECURITY.md).
 - **No automatic refunds:** Encore402 recovers the paid response bytes; it does not initiate on-chain refunds.
 - **No cross-chain support:** Purpose-built for Stellar Soroban SAC transfers and x402 `exact`.
 - **No streaming responses:** Escrowed payloads are buffered and bounded; chunked/SSE streaming APIs are out of scope.

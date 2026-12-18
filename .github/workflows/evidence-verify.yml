@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check evidence manifest & verifier crate
         id: ev
@@ -80,7 +80,7 @@ jobs:
 
       - name: Upload CI verification report artifact
         if: steps.ev.outputs.has_verifier == 'true' && steps.ev.outputs.has_manifest == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stellar-evidence-ci-report
           path: evidence-ci-out/

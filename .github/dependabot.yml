@@ -4,8 +4,33 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Keep pinned cryptographic crates on compatible RustCrypto / rand_core / stellar-xdr lines.
+      # Security updates and compatible patch/minor releases remain active.
+      - dependency-name: "ed25519-dalek"
+        update-types:
+          - "version-update:semver-major"
+      # In Cargo 0.x SemVer, 0.y increments are breaking major API changes;
+      # ignore both semver-major and semver-minor while keeping 0.x patch and security updates active.
+      - dependency-name: "rand"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "sha2"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "base64"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
