@@ -570,22 +570,44 @@
 
   function renderNavWalletButton() {
     const btn = el("nav-wallet-btn");
-    if (!btn) return;
-    btn.replaceChildren();
+    if (btn) {
+      btn.replaceChildren();
 
-    if (authState.authenticated && authState.tenant && authState.tenant.wallet_address) {
-      btn.className = "nav-cta is-connected";
-      const dot = document.createElement("span");
-      dot.className = "wallet-dot";
-      dot.setAttribute("aria-hidden", "true");
-      const label = document.createElement("span");
-      label.textContent = `${shortStr(authState.tenant.wallet_address, 4, 4)} · My Dashboard`;
-      btn.append(dot, label);
-      btn.title = `Connected: ${authState.tenant.wallet_address}`;
-    } else {
-      btn.className = "nav-cta";
-      btn.textContent = "Connect Wallet";
-      btn.title = "Connect Stellar Wallet (SIWS)";
+      if (authState.authenticated && authState.tenant && authState.tenant.wallet_address) {
+        btn.className = "nav-cta is-connected";
+        const dot = document.createElement("span");
+        dot.className = "wallet-dot";
+        dot.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.textContent = `${shortStr(authState.tenant.wallet_address, 4, 4)} · My Dashboard`;
+        btn.append(dot, label);
+        btn.title = `Connected: ${authState.tenant.wallet_address}`;
+      } else {
+        btn.className = "nav-cta";
+        btn.textContent = "Connect Wallet";
+        btn.title = "Connect Stellar Wallet (SIWS)";
+      }
+    }
+
+    const mobileAccountBtn = el("mobile-nav-account-btn");
+    const mobileAccountDot = el("mobile-nav-account-dot");
+    if (mobileAccountBtn) {
+      const isAuthed = Boolean(
+        authState.authenticated && authState.tenant && authState.tenant.wallet_address,
+      );
+      mobileAccountBtn.classList.toggle("is-connected", isAuthed);
+      mobileAccountBtn.title = isAuthed
+        ? `Account: ${authState.tenant.wallet_address}`
+        : "Connect Stellar Wallet or Demo Account";
+      mobileAccountBtn.setAttribute(
+        "aria-label",
+        isAuthed
+          ? `Account (${shortStr(authState.tenant.wallet_address, 4, 4)})`
+          : "Account — Connect Wallet",
+      );
+      if (mobileAccountDot) {
+        mobileAccountDot.hidden = !isAuthed;
+      }
     }
   }
 
@@ -1085,6 +1107,29 @@
           window.location.href = "/dashboard";
         } else {
           openWalletModal();
+        }
+      });
+    }
+
+    const mobileAccountBtn = el("mobile-nav-account-btn");
+    if (mobileAccountBtn) {
+      mobileAccountBtn.addEventListener("click", () => {
+        const isAuthed = Boolean(
+          authState.authenticated && authState.tenant && authState.tenant.wallet_address,
+        );
+        if (!isAuthed) {
+          openWalletModal();
+          return;
+        }
+        if (document.body?.dataset?.page === "dashboard") {
+          const settingsTab = document.querySelector('[data-view-tab="settings"]');
+          if (settingsTab && !settingsTab.classList.contains("is-active")) {
+            settingsTab.click();
+          } else {
+            openWalletModal();
+          }
+        } else {
+          window.location.href = "/dashboard?view=settings";
         }
       });
     }
@@ -2090,6 +2135,20 @@
       document.querySelectorAll("[data-view-panel]").forEach((panel) => {
         panel.hidden = panel.getAttribute("data-view-panel") !== target;
       });
+      const mobileInsp = el("mobile-nav-inspector-link");
+      const mobileAcct = el("mobile-nav-account-btn");
+      if (mobileInsp && mobileAcct) {
+        const isAcctView = target === "settings";
+        mobileInsp.classList.toggle("is-active", !isAcctView);
+        mobileAcct.classList.toggle("is-active", isAcctView);
+        if (isAcctView) {
+          mobileInsp.removeAttribute("aria-current");
+          mobileAcct.setAttribute("aria-current", "page");
+        } else {
+          mobileInsp.setAttribute("aria-current", "page");
+          mobileAcct.removeAttribute("aria-current");
+        }
+      }
       if (syncUrl && window.history && typeof window.history.replaceState === "function") {
         const url = new URL(window.location.href);
         if (target === "simulator") {
