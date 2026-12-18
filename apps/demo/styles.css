@@ -1997,7 +1997,7 @@ code {
     rgba(9, 9, 12, 0.88);
   overflow: hidden;
   user-select: none;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 
 #landing-bench-3d-canvas {

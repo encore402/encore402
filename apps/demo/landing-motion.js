@@ -28,6 +28,11 @@ function shortHash(hash, head = 8, tail = 6) {
   return `${hash.slice(0, head)}…${hash.slice(-tail)}`;
 }
 
+function safeMs(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 function formatMs(ms) {
   const n = Number(ms);
   if (!Number.isFinite(n)) return "—";
@@ -511,6 +516,8 @@ function initHeroThreeScene() {
       if (next === "recovered") {
         modeBoostUntil = performance.now() + 3600;
       }
+    } else if (next === "error") {
+      stageMode = "idle";
     }
   });
 
@@ -549,6 +556,8 @@ function initHeroThreeScene() {
 
   let isVisible = true;
   let rafId = null;
+  let startBenchLoop = null;
+  let dropCyclePhase = 0;
   const clock = new THREE.Clock();
 
   function renderFrame() {
@@ -556,15 +565,19 @@ function initHeroThreeScene() {
       rafId = null;
       return;
     }
-    rafId = requestAnimationFrame(renderFrame);
+    if (!REDUCED_MOTION) {
+      rafId = requestAnimationFrame(renderFrame);
+    } else {
+      rafId = null;
+    }
 
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const t = clock.elapsedTime;
+    const dt = REDUCED_MOTION ? 0 : Math.min(clock.getDelta(), 0.05);
+    const t = REDUCED_MOTION ? 0 : clock.elapsedTime;
     const nowMs = performance.now();
 
     const isScanning = stageMode === "scanning";
     const isRecoveredBoost = stageMode === "recovered" && nowMs < modeBoostUntil;
-    const speedMult = REDUCED_MOTION ? 0.15 : isScanning ? 2.4 : isRecoveredBoost ? 1.55 : 1.0;
+    const speedMult = REDUCED_MOTION ? 0 : isScanning ? 2.4 : isRecoveredBoost ? 1.55 : 1.0;
 
     // Smooth camera parallax
     pointer.x = lerp(pointer.x, pointer.tx, 0.055);
@@ -612,8 +625,9 @@ function initHeroThreeScene() {
       );
     }
 
-    // Dropped-reply recovery packet loop (cycle every 5.4s)
-    const cycle = (t * (isScanning ? 1.45 : 0.92)) % 5.4;
+    // Dropped-reply recovery packet loop (continuous phase accumulation avoids teleport on speed toggle)
+    dropCyclePhase = (dropCyclePhase + dt * (isScanning ? 1.45 : 0.92)) % 5.4;
+    const cycle = dropCyclePhase;
     let px = 0;
     let py = 0;
     let pz = 0;
@@ -747,6 +761,7 @@ function initBenchmarkThreeDeck() {
   let activeScanIdx = -1;
   let isVisible = true;
   let rafId = null;
+  let startBenchLoop = null;
 
   // Camera orbit control state
   const camState = {
@@ -755,6 +770,7 @@ function initBenchmarkThreeDeck() {
     pitch: 0.25,
     targetPitch: 0.25,
     dragging: false,
+    pointerId: null,
     lastX: 0,
     lastY: 0,
   };
@@ -766,16 +782,18 @@ function initBenchmarkThreeDeck() {
   function setMode(mode) {
     currentMode = mode;
     const is3d = mode === "3d";
-    stageWrap.hidden = !is3d;
-    svgHost.hidden = is3d;
+    const show3d = is3d && benchBuilt;
+    stageWrap.hidden = !show3d;
+    svgHost.hidden = show3d;
     modeBtns.forEach((btn) => {
       const active = btn.getAttribute("data-bench-mode") === mode;
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-pressed", String(active));
     });
-    if (is3d && benchBuilt) {
+    if (show3d) {
       resizeRenderer();
       triggerWaveReplay();
+      if (startBenchLoop) startBenchLoop();
     }
   }
 
@@ -810,7 +828,8 @@ function initBenchmarkThreeDeck() {
     const linkEl = document.getElementById("bt-trial-link");
 
     const trialNum = trial.trial ?? idx + 1;
-    const ms = Number(trial.recovery_ms ?? 0);
+    const ms = safeMs(trial.recovery_ms);
+    const passed = trial.passed !== false;
     const isRestart = Boolean(trial.restart_triggered);
     const negLocked = trial.negative_control_locked === true;
     const txHash = typeof trial.settled_tx_hash === "string" ? trial.settled_tx_hash.trim() : "";
@@ -818,13 +837,16 @@ function initBenchmarkThreeDeck() {
     if (numEl) numEl.textContent = `TRIAL #${trialNum}`;
     if (msEl) {
       msEl.textContent = `${formatMs(ms)} (${(ms / 1000).toFixed(2)}s)`;
-      msEl.classList.toggle("is-amber", isRestart);
+      msEl.classList.toggle("is-amber", passed && isRestart);
     }
     if (ledgerEl) ledgerEl.textContent = `Ledger ${trial.settled_ledger ?? "—"}`;
     if (txEl) txEl.textContent = txHash ? `tx ${shortHash(txHash, 8, 6)}` : "tx —";
 
     if (badgeEl) {
-      if (isRestart) {
+      if (!passed) {
+        badgeEl.textContent = "✕ RECOVERY FAILED";
+        badgeEl.className = "pill-badge is-rose";
+      } else if (isRestart) {
         badgeEl.textContent = "★ MID-FLIGHT RESTART SURVIVED";
         badgeEl.className = "pill-badge is-amber";
       } else if (negLocked) {
@@ -873,7 +895,9 @@ function initBenchmarkThreeDeck() {
 
   function buildScene(trials) {
     if (!Array.isArray(trials) || trials.length === 0) return;
-    trialsData = trials;
+    const validTrials = trials.filter((t) => t && typeof t === "object");
+    if (validTrials.length === 0) return;
+    trialsData = validTrials;
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -917,16 +941,16 @@ function initBenchmarkThreeDeck() {
     rimIndigo.position.set(11, 7, -6);
     scene.add(rimIndigo);
 
-    const count = trials.length;
+    const count = trialsData.length;
     const spacing = 0.88;
     const totalW = (count - 1) * spacing;
     const startX = -totalW / 2;
 
-    const maxTrialMs = trials.reduce((acc, t) => Math.max(acc, Number(t.recovery_ms || 0)), 0);
-    // Keep 30s SLA clearly visible while scaling bars so 1s..14s look dramatic & legible
-    const yScaleMaxMs = Math.max(20000, Math.min(30000, Math.ceil((maxTrialMs + 6000) / 5000) * 5000));
+    const maxTrialMs = trialsData.reduce((acc, t) => Math.max(acc, safeMs(t.recovery_ms)), 0);
+    // Use the exact same 30s SLA scale as the 2D chart so bar heights match the 30s ceiling honestly
+    const yScaleMaxMs = Math.max(30000, Math.ceil((maxTrialMs + 2000) / 5000) * 5000);
     const maxHeightUnits = 5.4;
-    const slaHeightUnits = maxHeightUnits;
+    const slaHeightUnits = (30000 / yScaleMaxMs) * maxHeightUnits;
 
     // --- Perspective Floor Grid ---
     const floorGroup = new THREE.Group();
@@ -1027,13 +1051,12 @@ function initBenchmarkThreeDeck() {
     barEntries = [];
     restartBarEntry = null;
 
-    trials.forEach((t, idx) => {
-      const ms = Math.max(0, Number(t.recovery_ms ?? 0));
+    trialsData.forEach((t, idx) => {
+      const ms = safeMs(t.recovery_ms);
       const isRestart = Boolean(t.restart_triggered);
       const passed = t.passed !== false;
-      // Nonlinearly boost very fast (<1s) bars slightly so all 20 bars remain clearly inspectable in 3D
       const linearH = (ms / yScaleMaxMs) * maxHeightUnits;
-      const targetH = clamp(Math.max(0.32, linearH * 1.15), 0.32, maxHeightUnits - 0.35);
+      const targetH = clamp(Math.max(0.24, linearH), 0.24, maxHeightUnits);
 
       const x = startX + idx * spacing;
       const primaryHex = !passed ? 0xfb7185 : isRestart ? 0xfbbf24 : 0x34d399;
@@ -1190,16 +1213,22 @@ function initBenchmarkThreeDeck() {
     scanParticles = new THREE.Points(sparkGeo, sparkMat);
     scene.add(scanParticles);
 
-    // Pointer hover + drag orbit
+    // Pointer hover + drag orbit (tracks active pointerId & clears on pointercancel)
     stageWrap.addEventListener("pointerdown", (e) => {
       camState.dragging = true;
+      camState.pointerId = e.pointerId;
       camState.lastX = e.clientX;
       camState.lastY = e.clientY;
     });
 
-    window.addEventListener("pointerup", () => {
-      camState.dragging = false;
-    });
+    const endDrag = (e) => {
+      if (camState.pointerId === null || e.pointerId === camState.pointerId) {
+        camState.dragging = false;
+        camState.pointerId = null;
+      }
+    };
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
 
     stageWrap.addEventListener(
       "pointermove",
@@ -1210,7 +1239,7 @@ function initBenchmarkThreeDeck() {
         pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
         pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
-        if (camState.dragging) {
+        if (camState.dragging && e.pointerId === camState.pointerId) {
           const dx = e.clientX - camState.lastX;
           const dy = e.clientY - camState.lastY;
           camState.lastX = e.clientX;
@@ -1224,11 +1253,15 @@ function initBenchmarkThreeDeck() {
 
     stageWrap.addEventListener("pointerleave", () => {
       pointerNdc.set(-99, -99);
+      const wasHovering = hoveredIdx >= 0;
       hoveredIdx = -1;
       if (tooltipEl) tooltipEl.hidden = true;
+      if (wasHovering && activeScanIdx >= 0 && barEntries[activeScanIdx]) {
+        updateTelemetryBar(barEntries[activeScanIdx].trial, activeScanIdx, "scan");
+      }
     });
 
-    // Click bar to open Stellar Expert tx (or focus telemetry)
+    // Click bar to focus telemetry
     canvas.addEventListener("click", () => {
       if (hoveredIdx >= 0 && barEntries[hoveredIdx]) {
         const t = barEntries[hoveredIdx].trial;
@@ -1236,14 +1269,16 @@ function initBenchmarkThreeDeck() {
       }
     });
 
-    // Default telemetry highlight to Trial #10 (or first trial)
+    // Default telemetry & activeScanIdx highlight to Trial #10 (keeps pin & bar synced under reduced-motion)
     const defaultEntry = restartBarEntry || barEntries[0];
     if (defaultEntry) {
+      activeScanIdx = defaultEntry.idx;
       updateTelemetryBar(defaultEntry.trial, defaultEntry.idx, "scan");
     }
 
     benchBuilt = true;
-    setMode("3d");
+    // Preserve reader's chosen mode (defaults to "3d" unless they clicked "2D" before manifest loaded)
+    setMode(currentMode);
     resizeRenderer();
 
     const ro = new ResizeObserver(resizeRenderer);
@@ -1257,7 +1292,11 @@ function initBenchmarkThreeDeck() {
         rafId = null;
         return;
       }
-      rafId = requestAnimationFrame(animateBench);
+      if (!REDUCED_MOTION) {
+        rafId = requestAnimationFrame(animateBench);
+      } else {
+        rafId = null;
+      }
 
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
@@ -1284,10 +1323,13 @@ function initBenchmarkThreeDeck() {
       const hits = raycaster.intersectObjects(hitMeshes, false);
       const nextHover = hits.length > 0 ? hits[0].object.userData.trialIdx : -1;
       if (nextHover !== hoveredIdx) {
+        const prevHover = hoveredIdx;
         hoveredIdx = nextHover;
         canvas.style.cursor = hoveredIdx >= 0 ? "pointer" : "grab";
         if (hoveredIdx >= 0 && barEntries[hoveredIdx]) {
           updateTelemetryBar(barEntries[hoveredIdx].trial, hoveredIdx, "hover");
+        } else if (prevHover >= 0 && activeScanIdx >= 0 && barEntries[activeScanIdx]) {
+          updateTelemetryBar(barEntries[activeScanIdx].trial, activeScanIdx, "scan");
         }
       }
 
@@ -1470,27 +1512,39 @@ function initBenchmarkThreeDeck() {
       renderer.render(scene, camera);
     }
 
+    startBenchLoop = () => {
+      if (isVisible && currentMode === "3d" && rafId === null) {
+        clock.getDelta();
+        rafId = requestAnimationFrame(animateBench);
+      }
+    };
+
+    let waveTriggered = false;
+    isVisible = false;
     const io = new IntersectionObserver(
       (entries) => {
-        const vis = entries[0]?.isIntersecting ?? true;
-        const wasHidden = !isVisible;
+        const vis = entries[0]?.isIntersecting ?? false;
         isVisible = vis;
         if (vis && currentMode === "3d") {
-          if (wasHidden && waveStartTime === 0) {
+          if (!waveTriggered) {
+            waveTriggered = true;
             waveStartTime = performance.now();
           }
-          if (rafId === null) {
-            clock.getDelta();
-            rafId = requestAnimationFrame(animateBench);
-          }
+          if (startBenchLoop) startBenchLoop();
         }
       },
       { threshold: 0.08 },
     );
     io.observe(stageWrap);
 
-    waveStartTime = performance.now();
-    rafId = requestAnimationFrame(animateBench);
+    // Render one immediate initial frame if already inside viewport on load
+    const initRect = stageWrap.getBoundingClientRect();
+    if (initRect.top < window.innerHeight && initRect.bottom > 0) {
+      isVisible = true;
+      waveTriggered = true;
+      waveStartTime = performance.now();
+      if (startBenchLoop) startBenchLoop();
+    }
   }
 
   // Listen for trials loaded by app.js (or pick up cached trials if already loaded)
@@ -1616,14 +1670,20 @@ function initStagePreviewLoop() {
     }
   });
 
-  // Also sync dynamic median latency into the Hero contrast strip once manifest loads
-  window.addEventListener("encore:bench-data", (ev) => {
-    const medianMs = ev.detail?.summary?.recovery_latency?.median_ms;
+  // Also sync dynamic median latency into the Hero contrast strip (supports both pre- and post-manifest boot)
+  const syncHeroMedian = (summary) => {
+    const medianMs = summary?.recovery_latency?.median_ms;
     const outcomeEl = document.getElementById("hero-contrast-outcome");
     if (outcomeEl && typeof medianMs === "number" && Number.isFinite(medianMs)) {
       outcomeEl.textContent = `✓ $0.01 Total · ${(medianMs / 1000).toFixed(1)}s Median`;
     }
+  };
+  window.addEventListener("encore:bench-data", (ev) => {
+    syncHeroMedian(ev.detail?.summary);
   });
+  if (window.__ENCORE_BENCH_SUMMARY__) {
+    syncHeroMedian(window.__ENCORE_BENCH_SUMMARY__);
+  }
 
   applyFrame(0);
   startLoop();

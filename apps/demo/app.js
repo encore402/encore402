@@ -1575,6 +1575,7 @@
         const chartTrials = Array.isArray(trials) ? trials : [];
         renderBenchmarkChart(el("landing-bench-chart"), chartTrials);
         window.__ENCORE_BENCH_TRIALS__ = chartTrials;
+        window.__ENCORE_BENCH_SUMMARY__ = summary ?? null;
         window.dispatchEvent(
           new CustomEvent("encore:bench-data", {
             detail: { trials: chartTrials, summary, manifest },
@@ -1582,7 +1583,8 @@
         );
 
         if (summary && typeof summary === "object") {
-          const passed = summary.trials_passed ?? chartTrials.filter((t) => t.passed).length ?? 20;
+          const passed =
+            summary.trials_passed ?? chartTrials.filter((t) => t && t.passed).length ?? 20;
           const total = summary.trials_total ?? chartTrials.length ?? 20;
           const medianMs = summary.recovery_latency?.median_ms;
           const medianSec =
