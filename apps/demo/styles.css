@@ -44,7 +44,7 @@
   --radius-pill: 999px;
 
   --max-width: 1120px;
-  --max-width-wide: 1280px;
+  --max-width-wide: 1400px;
 }
 
 *,
@@ -2583,7 +2583,7 @@ code {
 
 .workspace-shell {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 200px minmax(0, 1fr);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xl);
   background: var(--bg-elevated);
@@ -2733,20 +2733,20 @@ code {
   color: var(--text);
 }
 
-/* Full-Width Stacked Technical Inspector (No cramped 2-column split inside /dashboard) */
+/* Side-by-Side A/B Live Simulator on Desktop (>=1180px) with Clean Zero-Break Typography */
 .inspector-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
 }
 
 .inspector-card {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px;
+  gap: 14px;
+  padding: 18px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   background: var(--bg-panel);
@@ -2803,7 +2803,7 @@ code {
   display: block;
   margin-top: 3px;
   font-family: var(--font-mono);
-  font-size: 1rem;
+  font-size: 0.88rem;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -2819,12 +2819,12 @@ code {
 
 .kv-row {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
+  grid-template-columns: 112px minmax(0, 1fr);
   gap: 10px;
-  padding: 9px 0;
+  padding: 7px 0;
   border-bottom: 1px solid var(--border-subtle);
   align-items: baseline;
-  font-size: 0.8125rem;
+  font-size: 0.78rem;
 }
 
 .kv-row:last-child {
@@ -2853,13 +2853,13 @@ code {
 .xdr-diff-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.82rem;
+  font-size: 0.76rem;
 }
 
 .xdr-diff-table th {
-  padding: 10px 16px 10px 0;
+  padding: 8px 10px 8px 0;
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
@@ -2869,11 +2869,11 @@ code {
 }
 
 .xdr-diff-table td {
-  padding: 11px 16px 11px 0;
+  padding: 9px 10px 9px 0;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   vertical-align: middle;
-  overflow-wrap: break-word;
+  white-space: nowrap;
   word-break: normal;
 }
 
@@ -3212,6 +3212,12 @@ code {
 /* ==========================================================================
    RESPONSIVE BREAKPOINTS (ZERO OVERFLOW DOWN TO 390px)
    ========================================================================== */
+
+@media (max-width: 1180px) {
+  .inspector-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 @media (max-width: 960px) {
   .wire-bar {
