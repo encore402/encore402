@@ -1055,6 +1055,11 @@ code {
   color: var(--text-secondary);
 }
 
+.hero-lead strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
 .hero-actions {
   display: flex;
   flex-wrap: wrap;

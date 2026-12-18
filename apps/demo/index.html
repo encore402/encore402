@@ -56,9 +56,9 @@
           </h1>
 
           <p class="hero-lead" data-motion-hero>
-            AI agents lose USDC whenever an x402 facilitator reply drops in flight — and 5 of 10
-            paid APIs double-charge on retry. Encore402 escrows the encrypted response before
-            settlement and recovers exact bytes via public Stellar RPC.
+            <strong>Stripe-grade idempotency for on-chain Stellar x402 APIs.</strong> When an AI
+            agent pays $0.01 USDC and the network drops, 5 of 10 APIs double-charge on retry —
+            Encore402 recovers the exact paid response on-chain via public Stellar RPC.
           </p>
 
           <div class="hero-actions" data-motion-hero>
@@ -73,14 +73,14 @@
             <div class="contrast-row is-without">
               <span class="contrast-tag is-rose">WITHOUT ENCORE402</span>
               <span class="contrast-flow">
-                Agent pays $0.01 → Reply drops (0 txHash) → Blind retry
+                Agent pays $0.01 → Network drops (0 txHash) → Blind retry
               </span>
               <span class="contrast-outcome is-rose">✕ $0.02 Charged (2×)</span>
             </div>
             <div class="contrast-row is-with">
               <span class="contrast-tag is-emerald">WITH ENCORE402</span>
               <span class="contrast-flow">
-                Agent pays $0.01 → Reply drops → Public Stellar RPC verifies XDR
+                Agent pays $0.01 → Network drops → On-chain RPC recovers exact bytes
               </span>
               <span class="contrast-outcome is-emerald" id="hero-contrast-outcome"
                 >✓ $0.01 Total · 3.7s Median</span
@@ -619,11 +619,70 @@
         </div>
       </section>
 
-      <!-- EDITORIAL BAND 03: BUSINESS MODEL & HONEST FAQ -->
+      <!-- EDITORIAL BAND 03: DROP-IN IN 60 SECONDS -->
+      <section id="drop-in" class="editorial-section" aria-labelledby="sec-dropin-title">
+        <div class="container">
+          <div class="editorial-header">
+            <span class="eyebrow-tag">03 / DROP-IN IN 60 SECONDS</span>
+            <h2 id="sec-dropin-title">Protect any paid Stellar GET API in one command.</h2>
+            <p>
+              Deploy Encore402 in front of your x402 endpoint with Docker Compose, or query your
+              isolated tenant receipts from CI and autonomous agents using a scoped Bearer API key.
+            </p>
+          </div>
+
+          <div style="display: flex; flex-direction: column; gap: 18px">
+            <div class="code-block">
+              <div class="code-block-header">
+                <span>1. Self-host full stack from a clean clone (Postgres 16 + Seller + RPC Worker)</span>
+                <button
+                  type="button"
+                  class="code-copy-btn"
+                  data-copy-target="landing-code-up"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code id="landing-code-up">git clone https://github.com/encore402/encore402.git &amp;&amp; cd encore402 &amp;&amp; ./scripts/up.sh</code></pre>
+            </div>
+
+            <div class="code-block">
+              <div class="code-block-header">
+                <span>2. Call an idempotent paid endpoint &amp; audit your tenant ledger via Bearer API key</span>
+                <button
+                  type="button"
+                  class="code-copy-btn"
+                  data-copy-target="landing-code-curl"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code id="landing-code-curl"># Paid GET with caller idempotency key (returns HTTP 402 offer -&gt; 200 or 202 recovery receipt)
+curl -i -H "X-Payment-Id: ord-1001" https://encore402.sieralabs.com/api/fee-stats
+
+# Audit your isolated tenant receipts programmatically (mint enc_live_... in /dashboard)
+curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/api/tenant/receipts</code></pre>
+            </div>
+          </div>
+
+          <div class="bench-footer">
+            <div>
+              Zero vendor lock-in · MIT Rust workspace · Works with any read-only Stellar x402 GET
+              endpoint
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 14px">
+              <a href="/dashboard">Mint API Key in Dashboard →</a>
+              <a href="/docs#middleware">Read Integration Docs →</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- EDITORIAL BAND 04: BUSINESS MODEL & HONEST FAQ -->
       <section class="editorial-section" aria-labelledby="sec-biz-title">
         <div class="container">
           <div class="editorial-header">
-            <span class="eyebrow-tag">03 / BUSINESS &amp; DISTRIBUTION</span>
+            <span class="eyebrow-tag">04 / BUSINESS &amp; DISTRIBUTION</span>
             <h2 id="sec-biz-title">
               Open-source middleware for adoption. Team reliability cloud for production.
             </h2>
