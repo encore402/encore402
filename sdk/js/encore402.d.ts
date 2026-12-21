@@ -96,8 +96,18 @@ export interface EncoreFetchEvent {
 }
 
 export interface EncoreFetchOptions {
+  /** HTTP method of the paid request: `GET` (compute-before-settle) or `POST` (settle-before-compute). Defaults to `GET`. */
+  method?: string;
+  /** Raw request body for paid `POST` requests. Replayed byte-identically on retries. */
+  body?: BodyInit | string;
+  /** JSON request body for paid `POST` requests (serialized once; implies `Content-Type: application/json`). */
+  json?: unknown;
+  /** Explicit Content-Type override for the request body. */
+  contentType?: string;
   /** Stable idempotent `X-Payment-Id`. Generated with `crypto.randomUUID()` when omitted. */
   paymentId?: string;
+  /** Alias for `paymentId` sent as the standard `Idempotency-Key` header; must match when both are provided. */
+  idempotencyKey?: string;
   /** Called at most once on HTTP 402; must return a base64 `PAYMENT-SIGNATURE` header value. */
   pay?: (
     requirements: PaymentRequiredResponse,
@@ -110,7 +120,7 @@ export interface EncoreFetchOptions {
   ) => Promise<string> | string;
   /** Custom Fetch API implementation (defaults to `globalThis.fetch`). */
   fetchImpl?: typeof fetch;
-  /** Optional extra headers sent on the paid `GET` request. */
+  /** Optional extra headers sent on the paid request. */
   headers?: HeadersInit;
   /** Receipt polling interval in milliseconds (defaults to `1500`). */
   pollIntervalMs?: number;
@@ -174,6 +184,12 @@ export declare function computeSha256Hex(
 ): Promise<string>;
 
 export declare function encoreFetch<T = unknown>(
+  url: string | URL,
+  options?: EncoreFetchOptions
+): Promise<EncoreFetchResult<T>>;
+
+/** Paid `POST /api/jobs` helper (settle-before-compute) with body-bound idempotency. */
+export declare function encorePaidPost<T = unknown>(
   url: string | URL,
   options?: EncoreFetchOptions
 ): Promise<EncoreFetchResult<T>>;

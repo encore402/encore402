@@ -2,7 +2,7 @@
 
 ## Current Security Status & Audit Disclaimer
 
-**Encore402 is an open-source Stellar Testnet reference middleware built during _Stellar Hacks: Full Orbit_.**
+**Encore402 is the open-source reference implementation of the Stellar x402 Idempotency Profile v1 ([`SPEC.md`](SPEC.md)) for Stellar Testnet.**
 
 - **Testnet only — zero mainnet users:** Encore402 is currently deployed and empirically verified exclusively on **Stellar Testnet (`stellar:testnet`)**. It has **zero mainnet users** and handles **no real funds**.
 - **Unaudited:** This codebase has **not undergone an independent third-party security or cryptography audit**.
@@ -17,7 +17,7 @@ Security reports are in scope for the components maintained in this repository:
 | Component | Scope Details |
 | :--- | :--- |
 | **Network & Scheme** | Stellar Testnet (`stellar:testnet`, Protocol 30), `x402` v2 `exact` scheme (`0.01 USDC` / `100000` stroops on Testnet USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`). |
-| **Paid Read-Only Endpoints** | Side-effect-free paid `GET` endpoints (`/api/fee-stats`, `/api/ledger-head`) and recovery endpoints (`/api/receipts/{payment_id}`, `/api/recovery/challenge`, `/api/recovery/claim`). |
+| **Paid Endpoints** | Paid `GET` endpoints (`/api/fee-stats`, `/api/ledger-head`, execution mode `compute_before_settle`), paid `POST /api/jobs` (bounded JSON body, execution mode `settle_before_compute`), and recovery endpoints (`/api/receipts/{payment_id}`, `/api/recovery/challenge`, `/api/recovery/claim`). |
 | **Rust Workspace Crates** | `encore-stellar` (including `encore_verify` CLI), `encore-receipt`, `encore-db`, `encore-proxy`, `encore-seller`, `encore-worker`, and `encore-buyer`. |
 | **Hosted JS/TS SDK** | Zero-dependency ESM SDK (`sdk/js/encore402.mjs`, `sdk/js/encore402.d.ts`, served at `GET /sdk/encore402.mjs`). |
 | **Agent Protocols** | Streamable HTTP MCP endpoint (`POST /mcp`) and Google A2A discovery + JSON-RPC endpoints (`GET /.well-known/agent.json`, `POST /a2a`). |
@@ -79,13 +79,14 @@ These versions are deliberately held on the stable, mutually compatible **RustCr
 
 ## Explicit Non-Goals & Known Limitations
 
-1. **Read-only `GET` endpoints only:** Encore402 guarantees exact-byte idempotent recovery only for side-effect-free `GET` endpoints. It must **not** be placed in front of non-idempotent `POST`/`PUT`/`DELETE` mutations where double-execution could cause side effects before settlement.
-2. **Stellar Testnet only & unaudited:** Not audited for Mainnet USDC, real-value escrow, or regulated production workloads.
-3. **Public Soroban RPC availability dependency:** Pure zero-`txHash` reconciliation depends on public Stellar RPC (`getEvents` + `getTransaction`) availability and ledger retention windows. Prolonged RPC outages delay reconciliation until the worker catches up or receipts escalate.
-4. **No automatic on-chain refunds:** Encore402 recovers the paid response bytes; it never initiates reverse USDC transfers or facilitator refunds.
-5. **Buffered responses only:** Escrowed payloads are buffered and size-bounded; chunked or Server-Sent Events (SSE) streaming endpoints are out of scope.
-6. **Shared Testnet demo buyer:** The hosted demo buyer wallet (`encore-buyer`) holds **Testnet funds only** and is rate-limited per IP; its availability depends on Testnet Friendbot / DEX Testnet USDC liquidity.
-7. **Single-key envelope model:** Local deployments configure a single 32-byte `ENCORE_ENCRYPTION_KEY` via environment variable; key rotation and KMS/HSM envelope encryption are post-hackathon requirements prior to any Mainnet deployment.
+1. **Bounded paid GET + paid POST routes only:** Encore402 guarantees exact-byte idempotent recovery for the side-effect-free paid `GET` routes (`compute_before_settle`) and the bounded deterministic `POST /api/jobs` route (`settle_before_compute`, ≤ 128 KiB JSON, single-flight execution, no placeholder payloads). It must **not** be placed in front of arbitrary non-idempotent `POST`/`PUT`/`DELETE` mutations whose upstream effects are not deterministic under replay.
+2. **Residual preflight risk (honest):** Preflight simulation, balance/trustline checks, expiry margin, reservations, and compute caps make griefing fail closed before paid compute in the common case, but payer balance, nonce, or ledger state can still change between simulation and settlement. Reservations and short expiries bound — and do not eliminate — the maximum loss; expensive upstreams should use `settle_before_compute`, price accordingly, or escrow (see [`docs/IDEMPOTENCY_PROFILE.md`](docs/IDEMPOTENCY_PROFILE.md)).
+3. **Stellar Testnet only & unaudited:** Not audited for Mainnet USDC, real-value escrow, or regulated production workloads.
+4. **Public Soroban RPC availability dependency:** Pure zero-`txHash` reconciliation depends on public Stellar RPC (`getEvents` + `getTransaction`) availability and ledger retention windows. Prolonged RPC outages delay reconciliation until the worker catches up or receipts escalate.
+5. **No automatic on-chain refunds:** Encore402 recovers the paid response bytes; it never initiates reverse USDC transfers or facilitator refunds.
+6. **Buffered responses only:** Escrowed payloads are buffered and size-bounded; chunked or Server-Sent Events (SSE) streaming endpoints are out of scope.
+7. **Shared Testnet demo buyer:** The hosted demo buyer wallet (`encore-buyer`) holds **Testnet funds only** and is rate-limited per IP; its availability depends on Testnet Friendbot / DEX Testnet USDC liquidity.
+8. **Single-key envelope model:** Local deployments configure a single 32-byte `ENCORE_ENCRYPTION_KEY` via environment variable; key rotation and KMS/HSM envelope encryption are post-hackathon requirements prior to any Mainnet deployment.
 
 ---
 

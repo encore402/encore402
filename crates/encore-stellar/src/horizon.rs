@@ -24,9 +24,147 @@ struct HorizonAccount {
 }
 
 #[derive(Debug, Deserialize)]
+struct HorizonBalancesResponse {
+    #[serde(default)]
+    balances: Vec<HorizonBalance>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HorizonBalance {
+    asset_type: String,
+    #[serde(default)]
+    asset_code: Option<String>,
+    #[serde(default)]
+    asset_issuer: Option<String>,
+    balance: String,
+    #[serde(default)]
+    limit: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct HorizonSubmitResponse {
     hash: Option<String>,
     successful: Option<bool>,
+}
+
+pub fn parse_stellar_amount_stroops(value: &str) -> Result<i128, StellarError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('+') {
+        return Err(StellarError::PreflightFailed(format!(
+            "invalid Stellar amount '{value}'"
+        )));
+    }
+    let mut parts = trimmed.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let fraction = parts.next().unwrap_or_default();
+    if parts.next().is_some()
+        || whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+        || fraction.len() > 7
+    {
+        return Err(StellarError::PreflightFailed(format!(
+            "invalid Stellar amount '{value}'"
+        )));
+    }
+    let whole_value: i128 = whole
+        .parse()
+        .map_err(|_| StellarError::PreflightFailed(format!("invalid Stellar amount '{value}'")))?;
+    let fraction_padded = format!("{fraction:0<7}");
+    let fraction_value: i128 = fraction_padded
+        .parse()
+        .map_err(|_| StellarError::PreflightFailed(format!("invalid Stellar amount '{value}'")))?;
+    whole_value
+        .checked_mul(10_000_000)
+        .and_then(|v| v.checked_add(fraction_value))
+        .ok_or_else(|| StellarError::PreflightFailed(format!("amount overflow '{value}'")))
+}
+
+async fn fetch_horizon_account(
+    http: &Client,
+    horizon_url: &str,
+    account: &str,
+    role: &str,
+) -> Result<HorizonBalancesResponse, StellarError> {
+    let response = http
+        .get(format!(
+            "{}/accounts/{}",
+            horizon_url.trim_end_matches('/'),
+            account
+        ))
+        .send()
+        .await?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(StellarError::PreflightFailed(format!(
+            "{role} account lookup returned HTTP {}: {}",
+            status.as_u16(),
+            body.chars().take(200).collect::<String>()
+        )));
+    }
+    response.json().await.map_err(|err| {
+        StellarError::PreflightFailed(format!("{role} account response malformed: {err}"))
+    })
+}
+
+fn find_testnet_usdc_balance<'a>(
+    balances: &'a [HorizonBalance],
+    role: &str,
+) -> Result<&'a HorizonBalance, StellarError> {
+    balances
+        .iter()
+        .find(|entry| {
+            entry.asset_type != "native"
+                && entry.asset_code.as_deref() == Some("USDC")
+                && entry.asset_issuer.as_deref() == Some(STELLAR_TESTNET_USDC_ISSUER)
+        })
+        .ok_or_else(|| {
+            StellarError::PreflightFailed(format!("{role} has no Stellar Testnet USDC trustline"))
+        })
+}
+
+/// Defense-in-depth funding check performed after strict auth simulation.
+pub async fn verify_usdc_payment_funding(
+    horizon_url: &str,
+    payer: &str,
+    recipient: &str,
+    required_stroops: i128,
+) -> Result<(), StellarError> {
+    if required_stroops <= 0 {
+        return Err(StellarError::PreflightFailed(
+            "required payment amount must be positive".to_string(),
+        ));
+    }
+    let http = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()?;
+
+    let payer_account = fetch_horizon_account(&http, horizon_url, payer, "payer").await?;
+    let payer_balance = find_testnet_usdc_balance(&payer_account.balances, "payer")?;
+    let available = parse_stellar_amount_stroops(&payer_balance.balance)?;
+    if available < required_stroops {
+        return Err(StellarError::PreflightFailed(format!(
+            "payer USDC balance {available} is below required amount {required_stroops}"
+        )));
+    }
+
+    let recipient_account =
+        fetch_horizon_account(&http, horizon_url, recipient, "recipient").await?;
+    let recipient_balance = find_testnet_usdc_balance(&recipient_account.balances, "recipient")?;
+    let limit = recipient_balance
+        .limit
+        .as_deref()
+        .map(parse_stellar_amount_stroops)
+        .transpose()?
+        .unwrap_or(0);
+    if limit <= 0 {
+        return Err(StellarError::PreflightFailed(
+            "recipient USDC trustline limit is zero".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn usdc_classic_asset() -> Result<Asset, StellarError> {
@@ -189,4 +327,38 @@ pub async fn fund_testnet_account_with_usdc(
         ));
     }
     Ok(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_stellar_amounts_into_stroops() {
+        assert_eq!(parse_stellar_amount_stroops("0.01").expect("0.01"), 100_000);
+        assert_eq!(parse_stellar_amount_stroops("1").expect("1"), 10_000_000);
+        assert_eq!(
+            parse_stellar_amount_stroops("1.0000000").expect("1.0000000"),
+            10_000_000
+        );
+        assert_eq!(
+            parse_stellar_amount_stroops("0.0000001").expect("1 stroop"),
+            1
+        );
+        assert_eq!(
+            parse_stellar_amount_stroops("12345.6789012").expect("max precision"),
+            123_456_789_012
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_stellar_amounts() {
+        assert!(parse_stellar_amount_stroops("").is_err());
+        assert!(parse_stellar_amount_stroops("-1").is_err());
+        assert!(parse_stellar_amount_stroops("+1").is_err());
+        assert!(parse_stellar_amount_stroops("1.23456789").is_err());
+        assert!(parse_stellar_amount_stroops("1.2.3").is_err());
+        assert!(parse_stellar_amount_stroops("abc").is_err());
+        assert!(parse_stellar_amount_stroops(".5").is_err());
+    }
 }

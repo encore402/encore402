@@ -11,7 +11,7 @@ use axum::Router;
 use axum::routing::{delete, get, patch, post};
 use encore_db::EncoreDb;
 use encore_receipt::PayloadCipher;
-use encore_stellar::{Rail402Client, StellarRpcClient};
+use encore_stellar::{FacilitatorCompatibility, Rail402Client, StellarRpcClient};
 use reqwest::Client;
 use reqwest::redirect::Policy;
 use tower_http::cors::CorsLayer;
@@ -129,6 +129,7 @@ pub struct SellerState {
     pub session_mac_key: [u8; 32],
     pub rpc: StellarRpcClient,
     pub facilitator: Rail402Client,
+    pub facilitator_compat: FacilitatorCompatibility,
     pub http: Client,
     pub demo_run_limiter: IpRateLimiter,
     pub auth_guest_limiter: IpRateLimiter,
@@ -143,6 +144,24 @@ impl SellerState {
         db.migrate().await?;
         let rpc = StellarRpcClient::new(&config.stellar_rpc_url)?;
         let facilitator = Rail402Client::new(&config.facilitator_url)?;
+        let facilitator_compat = match tokio::time::timeout(
+            Duration::from_secs(2),
+            facilitator.supported(),
+        )
+        .await
+        {
+            Ok(Ok(supported)) => FacilitatorCompatibility::from_supported(&supported),
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, "facilitator /supported unavailable; using encore_local idempotency mode");
+                FacilitatorCompatibility::encore_local()
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "facilitator /supported timed out; using encore_local idempotency mode"
+                );
+                FacilitatorCompatibility::encore_local()
+            }
+        };
         let http = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(60))
@@ -155,6 +174,7 @@ impl SellerState {
             session_mac_key,
             rpc,
             facilitator,
+            facilitator_compat,
             http,
             demo_run_limiter: IpRateLimiter::new(
                 DEMO_RUN_RATE_LIMIT_MAX,
@@ -188,6 +208,7 @@ impl SellerState {
             session_mac_key,
             rpc,
             facilitator,
+            facilitator_compat: FacilitatorCompatibility::encore_local(),
             http,
             demo_run_limiter: IpRateLimiter::new(
                 DEMO_RUN_RATE_LIMIT_MAX,
@@ -229,6 +250,7 @@ pub fn build_router(state: SellerState) -> Router {
         )
         .route("/api/fee-stats", get(handlers::get_fee_stats))
         .route("/api/ledger-head", get(handlers::get_ledger_head))
+        .route("/api/jobs", post(handlers::create_job))
         .route("/api/receipts/{payment_id}", get(handlers::get_receipt))
         .route(
             "/api/recovery/challenge",

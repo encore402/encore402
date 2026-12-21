@@ -100,10 +100,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let rpc = StellarRpcClient::new(stellar_rpc_url.clone())?;
 
+    let cipher = match env::var("ENCORE_ENCRYPTION_KEY") {
+        Ok(key) if !key.trim().is_empty() => {
+            match encore_receipt::PayloadCipher::from_hex_key(key.trim()) {
+                Ok(cipher) => Some(cipher),
+                Err(err) => {
+                    tracing::warn!(error = %err, "ENCORE_ENCRYPTION_KEY is invalid; settle-before-compute execution disabled");
+                    None
+                }
+            }
+        }
+        _ => {
+            tracing::warn!(
+                "ENCORE_ENCRYPTION_KEY not set; settle-before-compute execution disabled"
+            );
+            None
+        }
+    };
+
     tracing::info!(
         rpc_url = %stellar_rpc_url,
         interval_ms,
         max_pages,
+        execution_enabled = cipher.is_some(),
         "encore-worker started"
     );
 
@@ -121,12 +140,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 break;
             }
             _ = ticker.tick() => {
-                match reconcile_once(&db, &rpc, max_pages).await {
+                match reconcile_once(&db, &rpc, cipher.as_ref(), max_pages).await {
                     Ok(stats) => {
-                        if stats.checked > 0 || stats.purged_payloads > 0 {
+                        if stats.checked > 0
+                            || stats.purged_payloads > 0
+                            || stats.executed > 0
+                            || stats.execution_failed > 0
+                        {
                             tracing::info!(
                                 checked = stats.checked,
                                 marked_paid = stats.marked_paid,
+                                paid_pending_execution = stats.paid_pending_execution,
+                                executed = stats.executed,
+                                execution_failed = stats.execution_failed,
+                                stale_claimed = stats.stale_claimed,
                                 escalated = stats.escalated,
                                 still_pending = stats.still_pending,
                                 purged_payloads = stats.purged_payloads,

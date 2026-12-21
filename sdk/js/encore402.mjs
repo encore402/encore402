@@ -296,17 +296,28 @@ function generatePaymentId() {
 }
 
 /**
- * Executes a drop-in Encore402 x402 paid `GET` request with deterministic zero-repay recovery.
+ * Executes a drop-in Encore402 x402 paid request (`GET` compute-before-settle or `POST`
+ * settle-before-compute) with deterministic zero-repay recovery.
  *
  * Guarantees:
  * - `pay()` is invoked **at most once** per `encoreFetch()` call.
- * - On `202 Accepted` (`unknown_do_not_repay`) or `502`/`503`/`504` / transport drop after paying,
- *   automatically polls `GET /api/receipts/{paymentId}`, requests a single-use Ed25519 challenge,
- *   calls `signChallenge()`, claims the exact escrowed bytes, and verifies SHA-256 locally.
+ * - The exact request method, content-type and body bytes are reused on every retry
+ *   (`encore402.request.v2` exact-byte rule).
+ * - On `202 Accepted` (`unknown_do_not_repay` / `execution_pending`) or `502`/`503`/`504`
+ *   (except explicit `paid_upstream_failed`, which replays the identical request without
+ *   repaying) or transport drop after paying, automatically polls `GET /api/receipts/{paymentId}`,
+ *   requests a single-use Ed25519 challenge, calls `signChallenge()`, claims the exact escrowed
+ *   bytes, and verifies SHA-256 locally.
+ * - `Idempotency-Key` is sent as an alias of `X-Payment-Id` with the same value.
  *
  * @param {string | URL} url
  * @param {{
+ *   method?: string,
+ *   body?: BodyInit | string,
+ *   json?: unknown,
+ *   contentType?: string,
  *   paymentId?: string,
+ *   idempotencyKey?: string,
  *   pay?: (requirements: any, context: { paymentId: string }) => Promise<string> | string,
  *   signChallenge?: (canonicalMessage: string, challenge: any) => Promise<string> | string,
  *   fetchImpl?: typeof fetch,
@@ -319,7 +330,12 @@ function generatePaymentId() {
  */
 export async function encoreFetch(url, options = {}) {
   const {
+    method: providedMethod = "GET",
+    body: providedBody,
+    json: providedJson,
+    contentType: providedContentType,
     paymentId: providedPaymentId,
+    idempotencyKey: providedIdempotencyKey,
     pay,
     signChallenge,
     fetchImpl = globalThis.fetch,
@@ -336,15 +352,59 @@ export async function encoreFetch(url, options = {}) {
     });
   }
 
+  const normalizedProvidedPaymentId =
+    typeof providedPaymentId === "string" && providedPaymentId.trim().length > 0
+      ? providedPaymentId.trim()
+      : null;
+  const normalizedIdempotencyKey =
+    typeof providedIdempotencyKey === "string" && providedIdempotencyKey.trim().length > 0
+      ? providedIdempotencyKey.trim()
+      : null;
+  if (
+    normalizedProvidedPaymentId &&
+    normalizedIdempotencyKey &&
+    normalizedProvidedPaymentId !== normalizedIdempotencyKey
+  ) {
+    throw new EncoreRecoveryError("options.paymentId and options.idempotencyKey must match when both are provided", {
+      code: "idempotency_key_mismatch",
+      status: 400,
+    });
+  }
+
+  const method = String(providedMethod || "GET").toUpperCase();
+  if (method !== "GET" && method !== "POST") {
+    throw new EncoreRecoveryError(`Unsupported HTTP method "${method}" (expected GET or POST)`, {
+      code: "unsupported_method",
+      status: 400,
+    });
+  }
+
+  let requestBody;
+  let inferredContentType = null;
+  if (providedJson !== undefined) {
+    requestBody = JSON.stringify(providedJson);
+    inferredContentType = "application/json";
+  } else if (providedBody !== undefined && providedBody !== null) {
+    if (typeof providedBody === "string" || providedBody instanceof Uint8Array || ArrayBuffer.isView(providedBody)) {
+      requestBody = providedBody;
+    } else if (providedBody instanceof ArrayBuffer) {
+      requestBody = new Uint8Array(providedBody);
+    } else {
+      requestBody = JSON.stringify(providedBody);
+      inferredContentType = "application/json";
+    }
+  }
+  if (typeof providedContentType === "string" && providedContentType.trim().length > 0) {
+    inferredContentType = providedContentType.trim();
+  }
+
   const parsedUrl = new URL(String(url));
   const origin =
     typeof baseUrl === "string" && baseUrl.trim().length > 0
       ? baseUrl.trim().replace(/\/+$/, "")
       : parsedUrl.origin;
   const paymentId =
-    typeof providedPaymentId === "string" && providedPaymentId.trim().length > 0
-      ? providedPaymentId.trim()
-      : generatePaymentId();
+    normalizedProvidedPaymentId || normalizedIdempotencyKey || generatePaymentId();
 
   const safePollIntervalMs =
     typeof pollIntervalMs === "number" && Number.isFinite(pollIntervalMs) && pollIntervalMs >= 0
@@ -372,14 +432,25 @@ export async function encoreFetch(url, options = {}) {
   };
 
   const baseHeaders = normalizeHeaders(headers);
+  const hasContentTypeHeader = Object.keys(baseHeaders).some(
+    (key) => key.toLowerCase() === "content-type"
+  );
+  if (inferredContentType && !hasContentTypeHeader) {
+    baseHeaders["Content-Type"] = inferredContentType;
+  }
   const initialHeaders = mergeHeaders(baseHeaders, {
     "X-Payment-Id": paymentId,
+    "Idempotency-Key": paymentId,
   });
+  const requestInitBase = {
+    method,
+    ...(requestBody !== undefined ? { body: requestBody } : {}),
+  };
 
-  emit("request_start", { url: parsedUrl.toString() });
+  emit("request_start", { url: parsedUrl.toString(), method });
 
   const initialResp = await callFetch(fetchImpl, parsedUrl.toString(), {
-    method: "GET",
+    ...requestInitBase,
     headers: initialHeaders,
   });
 
@@ -441,10 +512,11 @@ export async function encoreFetch(url, options = {}) {
     let paidResp = null;
     try {
       paidResp = await callFetch(fetchImpl, parsedUrl.toString(), {
-        method: "GET",
+        ...requestInitBase,
         redirect: "manual",
         headers: mergeHeaders(baseHeaders, {
           "X-Payment-Id": paymentId,
+          "Idempotency-Key": paymentId,
           "PAYMENT-SIGNATURE": paymentSignature.trim(),
         }),
       });
@@ -484,6 +556,82 @@ export async function encoreFetch(url, options = {}) {
           });
           shouldRecover = true;
           recoveryTriggerStatus = 0;
+        }
+      } else if (paidResp.status === 502) {
+        // `paid_upstream_failed` means the payment settled but compute failed:
+        // replaying the identical request retries execution without a second settlement.
+        let body = { rawText: "", json: null };
+        try {
+          body = await readResponseBody(paidResp);
+        } catch {
+          // Truncated 502 body still replays the identical request.
+        }
+        if (body.json?.error === "paid_upstream_failed") {
+          emit("paid_upstream_failed", { body: body.json });
+          emit("request_retry_same_key", { status: 502, reason: "paid_upstream_failed" });
+          let retryResp = null;
+          try {
+            retryResp = await callFetch(fetchImpl, parsedUrl.toString(), {
+              ...requestInitBase,
+              redirect: "manual",
+              headers: mergeHeaders(baseHeaders, {
+                "X-Payment-Id": paymentId,
+                "Idempotency-Key": paymentId,
+                "PAYMENT-SIGNATURE": paymentSignature.trim(),
+              }),
+            });
+          } catch (retryNetworkErr) {
+            emit("transport_drop", {
+              error: retryNetworkErr instanceof Error ? retryNetworkErr.message : String(retryNetworkErr),
+            });
+            shouldRecover = true;
+            recoveryTriggerStatus = 0;
+          }
+          if (retryResp) {
+            if (retryResp.status === 200) {
+              const result = await buildDirectOkResult(retryResp, paymentId);
+              emit("paid_ok", { digestVerified: result.digestVerified, replayed: true });
+              return result;
+            }
+            if (RECOVERY_TRIGGER_STATUSES.has(retryResp.status)) {
+              let retryBody = { rawText: "", json: null };
+              try {
+                retryBody = await readResponseBody(retryResp);
+              } catch {
+                // Truncated retry body still enters deterministic recovery.
+              }
+              if (typeof retryBody.json?.payload_sha256 === "string" && retryBody.json.payload_sha256.trim()) {
+                initialPinnedDigest = retryBody.json.payload_sha256.trim().toLowerCase();
+              }
+              emit("recovery_triggered", {
+                status: retryResp.status,
+                body: retryBody.json ?? retryBody.rawText,
+              });
+              shouldRecover = true;
+              recoveryTriggerStatus = retryResp.status;
+            } else {
+              const retryError = await readResponseBody(retryResp);
+              throw new EncoreRecoveryError(
+                retryError.json?.message ||
+                  retryError.json?.error ||
+                  `Paid execution retry failed with HTTP ${retryResp.status}`,
+                {
+                  code: retryError.json?.error || "paid_request_failed",
+                  status: retryResp.status,
+                  details: retryError.json ?? retryError.rawText,
+                }
+              );
+            }
+          }
+        } else {
+          throw new EncoreRecoveryError(
+            body.json?.message || body.json?.error || `Paid request failed with HTTP 502`,
+            {
+              code: body.json?.error || "paid_request_failed",
+              status: 502,
+              details: body.json ?? body.rawText,
+            }
+          );
         }
       } else if (RECOVERY_TRIGGER_STATUSES.has(paidResp.status)) {
         let body = { rawText: "", json: null };
@@ -855,6 +1003,33 @@ export async function encoreFetch(url, options = {}) {
   });
 
   return recoveredResult;
+}
+
+/**
+ * Convenience wrapper: paid `POST /api/jobs` (settle-before-compute) with body-bound
+ * idempotency. The JSON body is serialized once; the exact same bytes are replayed on
+ * retries so the server-side `encore402.request.v2` fingerprint (SHA-256 over the exact
+ * body bytes) matches and replays return the stored response with `compute_count: 1`.
+ *
+ * @param {string | URL} url
+ * @param {{
+ *   json?: unknown,
+ *   body?: BodyInit | string,
+ *   paymentId?: string,
+ *   idempotencyKey?: string,
+ *   pay?: (requirements: any, context: { paymentId: string }) => Promise<string> | string,
+ *   signChallenge?: (canonicalMessage: string, challenge: any) => Promise<string> | string,
+ *   fetchImpl?: typeof fetch,
+ *   headers?: HeadersInit,
+ *   pollIntervalMs?: number,
+ *   pollTimeoutMs?: number,
+ *   baseUrl?: string,
+ *   onEvent?: (event: Record<string, any>) => void,
+ * }} [options]
+ * @returns {Promise<{ status: 200, paymentId: string, recovered: boolean, data: any, rawText: string, digestVerified: boolean, receipt: any | null }>}
+ */
+export async function encorePaidPost(url, options = {}) {
+  return encoreFetch(url, { ...options, method: "POST" });
 }
 
 /**

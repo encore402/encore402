@@ -10,10 +10,15 @@ use chrono::Utc;
 use ed25519_dalek::SigningKey;
 use encore_buyer::{
     BuyerWalletState, DEFAULT_SELLER_URL, PaymentRequiredBody, RecoveryChallengeResponse,
-    build_signed_x402_order, compute_expiration_ledger, ensure_funded, extract_host_for_log,
-    random_positive_nonce, read_bounded_body, validate_seller_url, validate_stellar_rpc_url,
+    SignedOrderMeta, build_signed_x402_order, compute_expiration_ledger, ensure_funded,
+    extract_host_for_log, random_positive_nonce, read_bounded_body, validate_seller_url,
+    validate_stellar_rpc_url,
 };
-use encore_receipt::{OwnershipChallenge, compute_sha256_hex, sign_challenge};
+use encore_receipt::{
+    OwnershipChallenge, compute_job_result_bytes, compute_request_fingerprint_v2,
+    compute_sha256_hex, job_compute_units, sign_challenge,
+};
+use encore_stellar::types::{ExecutionMode, PaymentRequirements, ResourceInfo};
 use encore_stellar::xdr_auth::signing_key_to_g_address;
 use encore_stellar::{DEFAULT_TESTNET_RPC_URL, STELLAR_TESTNET_NETWORK, StellarRpcClient};
 use rand::rngs::OsRng;
@@ -34,7 +39,17 @@ const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
 const PAYMENT_ID_HEADER: &str = "x-payment-id";
 const ENCORE_PAYMENT_ID_HEADER: &str = "x-encore-payment-id";
 const ENCORE_DIGEST_HEADER: &str = "x-encore-digest";
+const ENCORE_REPLAY_HEADER: &str = "x-encore-replay";
+const ENCORE_EXECUTION_MODE_HEADER: &str = "x-encore-execution-mode";
+const ENCORE_IDEMPOTENCY_MODE_HEADER: &str = "x-encore-idempotency-mode";
+
 const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
+
+const POST_ENDPOINT: &str = "/api/jobs";
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+const POST_BODY_CONTENT_TYPE: &str = "application/json";
+const ORDER_B_SKIP_UPSTREAM: &str = "skip-upstream";
+const POST_EVIDENCE_ENV: &str = "POST_EVIDENCE";
 
 #[derive(Debug, Serialize)]
 struct NormalRunReport {
@@ -62,6 +77,25 @@ struct NegativeControlReport {
     claim_has_plaintext_payload: bool,
     strictly_locked: bool,
     error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct PostCaseReport {
+    case: String,
+    payment_id: String,
+    passed: bool,
+    http_statuses: Vec<u16>,
+    details: Value,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct PostEvidenceReport {
+    endpoint: String,
+    total_cases: usize,
+    passed_cases: usize,
+    all_passed: bool,
+    cases: Vec<PostCaseReport>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,6 +154,8 @@ struct RegressionSummary {
     restart_trial: Option<usize>,
     restart_survived: Option<bool>,
     recovery_latency: LatencyStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post_evidence_passed: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,6 +170,8 @@ struct RegressionReport {
     normal_fee_stats: NormalRunReport,
     normal_ledger_head: NormalRunReport,
     trials: Vec<TrialReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post_evidence: Option<PostEvidenceReport>,
     summary: RegressionSummary,
 }
 
@@ -932,6 +970,1158 @@ async fn run_dropped_reply_trial(
     report
 }
 
+fn response_header(resp: &reqwest::Response, name: &str) -> Option<String> {
+    resp.headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+struct PaidPostResponse {
+    status: u16,
+    payment_id_header: Option<String>,
+    digest_header: Option<String>,
+    replay_header: Option<String>,
+    execution_mode_header: Option<String>,
+    idempotency_mode_header: Option<String>,
+    body_value: Value,
+    body_bytes: Vec<u8>,
+}
+
+async fn send_signed_post(
+    http: &Client,
+    seller_url: &str,
+    payment_id: &str,
+    signature_b64: &str,
+    body_bytes: &[u8],
+    drop_flag: Option<&str>,
+) -> Result<PaidPostResponse, String> {
+    let url = format!("{seller_url}{POST_ENDPOINT}");
+    let mut req = http
+        .post(&url)
+        .header("content-type", POST_BODY_CONTENT_TYPE)
+        .header(PAYMENT_ID_HEADER, payment_id)
+        .header(IDEMPOTENCY_KEY_HEADER, payment_id)
+        .header(PAYMENT_SIGNATURE_HEADER, signature_b64);
+    if let Some(flag) = drop_flag {
+        req = req.header(DROP_SETTLE_REPLY_HEADER, flag);
+    }
+    let mut resp = req
+        .body(body_bytes.to_vec())
+        .send()
+        .await
+        .map_err(|err| format!("paid POST {POST_ENDPOINT} failed: {err}"))?;
+    let status = resp.status().as_u16();
+    let payment_id_header = response_header(&resp, ENCORE_PAYMENT_ID_HEADER);
+    let digest_header = response_header(&resp, ENCORE_DIGEST_HEADER);
+    let replay_header = response_header(&resp, ENCORE_REPLAY_HEADER);
+    let execution_mode_header = response_header(&resp, ENCORE_EXECUTION_MODE_HEADER);
+    let idempotency_mode_header = response_header(&resp, ENCORE_IDEMPOTENCY_MODE_HEADER);
+    let bytes = read_bounded_body(&mut resp)
+        .await
+        .map_err(|err| format!("failed reading POST response body: {err}"))?;
+    let body_value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+    Ok(PaidPostResponse {
+        status,
+        payment_id_header,
+        digest_header,
+        replay_header,
+        execution_mode_header,
+        idempotency_mode_header,
+        body_value,
+        body_bytes: bytes,
+    })
+}
+
+async fn probe_post_endpoint(
+    http: &Client,
+    seller_url: &str,
+) -> Result<(PaymentRequiredBody, u16, u16), String> {
+    let url = format!("{seller_url}{POST_ENDPOINT}");
+    let get_resp = http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|err| format!("GET {POST_ENDPOINT} probe failed: {err}"))?;
+    let get_status = get_resp.status().as_u16();
+    let probe_id = format!("reg-post-probe-{}", Uuid::new_v4());
+    let mut resp = http
+        .post(&url)
+        .header("content-type", POST_BODY_CONTENT_TYPE)
+        .header(IDEMPOTENCY_KEY_HEADER, &probe_id)
+        .body(r#"{"probe":true}"#)
+        .send()
+        .await
+        .map_err(|err| format!("POST {POST_ENDPOINT} (402 probe) failed: {err}"))?;
+    let status = resp.status().as_u16();
+    if status != 402 {
+        return Err(format!(
+            "POST {POST_ENDPOINT} probe expected 402 payment_required, got {status}"
+        ));
+    }
+    let bytes = read_bounded_body(&mut resp)
+        .await
+        .map_err(|err| format!("failed reading 402 probe body: {err}"))?;
+    let pr: PaymentRequiredBody = serde_json::from_slice(&bytes)
+        .map_err(|err| format!("failed parsing 402 JSON from POST {POST_ENDPOINT}: {err}"))?;
+    Ok((pr, get_status, status))
+}
+
+async fn build_post_signature(
+    rpc: &StellarRpcClient,
+    buyer_key: &SigningKey,
+    requirements: &PaymentRequirements,
+    resource: &ResourceInfo,
+) -> Result<(String, SignedOrderMeta), String> {
+    let latest = rpc
+        .get_latest_ledger()
+        .await
+        .map_err(|err| format!("getLatestLedger failed: {err}"))?;
+    let expiration_ledger =
+        compute_expiration_ledger(latest.sequence, requirements.max_timeout_seconds);
+    let (payload, meta) = build_signed_x402_order(
+        rpc,
+        buyer_key,
+        requirements,
+        resource,
+        random_positive_nonce(),
+        expiration_ledger,
+    )
+    .await?;
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|err| format!("failed serializing payment payload: {err}"))?;
+    Ok((BASE64_STANDARD.encode(bytes), meta))
+}
+
+async fn get_receipt_json(
+    http: &Client,
+    seller_url: &str,
+    payment_id: &str,
+) -> Result<(u16, Value), String> {
+    let mut resp = http
+        .get(format!("{seller_url}/api/receipts/{payment_id}"))
+        .send()
+        .await
+        .map_err(|err| format!("GET receipt failed: {err}"))?;
+    let status = resp.status().as_u16();
+    let bytes = read_bounded_body(&mut resp).await.unwrap_or_default();
+    let value = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+    Ok((status, value))
+}
+
+async fn wait_for_receipt_status(
+    http: &Client,
+    seller_url: &str,
+    payment_id: &str,
+    accepted: &[&str],
+    timeout_secs: u64,
+) -> Result<(String, Value), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        let (status_code, rec) = get_receipt_json(http, seller_url, payment_id).await?;
+        if status_code == 200
+            && let Some(status) = rec.get("status").and_then(Value::as_str)
+        {
+            if accepted.contains(&status) {
+                return Ok((status.to_string(), rec));
+            }
+            if status == "failed" || status.starts_with("paid_upstream_failed") {
+                return Err(format!("receipt entered terminal status '{status}'"));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "receipt {payment_id} did not reach {:?} within {timeout_secs}s (last status: {:?})",
+                accepted,
+                rec.get("status").and_then(Value::as_str)
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn post_case(case: &str, payment_id: &str) -> PostCaseReport {
+    PostCaseReport {
+        case: case.to_string(),
+        payment_id: payment_id.to_string(),
+        passed: false,
+        http_statuses: Vec::new(),
+        details: Value::Null,
+        error: None,
+    }
+}
+
+fn finish_post_case(
+    mut report: PostCaseReport,
+    errors: Vec<String>,
+    details: Value,
+) -> PostCaseReport {
+    report.passed = errors.is_empty();
+    if !errors.is_empty() {
+        report.error = Some(errors.join("; "));
+    }
+    report.details = details;
+    report
+}
+
+struct PaidPostArtifacts {
+    payment_id: String,
+    signature_b64: String,
+    payload_sha256: String,
+    request_fingerprint: String,
+    settled_tx_hash: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_case_paid_replay(
+    http: &Client,
+    rpc: &StellarRpcClient,
+    buyer_key: &SigningKey,
+    wallet_state: &Arc<Mutex<BuyerWalletState>>,
+    seller_url: &str,
+    requirements: &PaymentRequirements,
+    resource: &ResourceInfo,
+    sequence: u64,
+    payment_id: String,
+) -> (PostCaseReport, Option<PaidPostArtifacts>) {
+    let body_bytes = serde_json::to_vec(&json!({
+        "task": "encore402-live-post-evidence",
+        "sequence": sequence,
+        "items": ["alpha", "beta", "gamma", "delta"]
+    }))
+    .unwrap_or_default();
+    let mut report = post_case("post_paid_200_deterministic_replay_identical", &payment_id);
+    let mut errors: Vec<String> = Vec::new();
+    let mut details = json!({});
+    let mut artifacts = None;
+
+    if let Err(err) = ensure_funded(buyer_key, wallet_state).await {
+        errors.push(err);
+        return (finish_post_case(report, errors, details), None);
+    }
+    let (sig, meta) = match build_post_signature(rpc, buyer_key, requirements, resource).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return (finish_post_case(report, errors, details), None);
+        }
+    };
+    details["auth_entry_fingerprint"] = json!(meta.auth_entry_fingerprint);
+    details["auth_nonce"] = json!(meta.auth_nonce);
+
+    let first = match send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, None).await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return (finish_post_case(report, errors, details), None);
+        }
+    };
+    report.http_statuses.push(first.status);
+    details["first_status"] = json!(first.status);
+    if first.payment_id_header.as_deref() != Some(payment_id.as_str()) {
+        errors.push(format!(
+            "response {ENCORE_PAYMENT_ID_HEADER} header {:?} != {payment_id}",
+            first.payment_id_header
+        ));
+    }
+    details["execution_mode_header"] = json!(first.execution_mode_header);
+    details["idempotency_mode_header"] = json!(first.idempotency_mode_header);
+    if first.status != 200 {
+        errors.push(format!(
+            "expected 200 for paid POST, got {} body={}",
+            first.status, first.body_value
+        ));
+        return (finish_post_case(report, errors, details), None);
+    }
+    let header_digest = first.digest_header.clone().unwrap_or_default();
+    let body_sha = compute_sha256_hex(&first.body_bytes);
+    if !is_valid_sha256_hex(&header_digest) {
+        errors.push(format!(
+            "missing or invalid {ENCORE_DIGEST_HEADER} header on 200"
+        ));
+    } else if header_digest != body_sha {
+        errors.push(format!(
+            "{ENCORE_DIGEST_HEADER} {header_digest} != sha256(body) {body_sha}"
+        ));
+    }
+    details["payload_sha256"] = json!(header_digest);
+    details["job_id"] = first
+        .body_value
+        .get("job_id")
+        .cloned()
+        .unwrap_or(Value::Null);
+    details["compute_units"] = first
+        .body_value
+        .get("compute_units")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let fingerprint = first
+        .body_value
+        .get("request_fingerprint")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if fingerprint.is_empty() {
+        errors.push("job result missing request_fingerprint".to_string());
+    } else {
+        match compute_job_result_bytes(&payment_id, &fingerprint, &body_bytes) {
+            Ok(expected) if expected == first.body_bytes => {}
+            Ok(_) => errors.push(
+                "job result bytes differ from deterministic compute_job_result_bytes".to_string(),
+            ),
+            Err(err) => errors.push(err),
+        }
+    }
+    let scalars_ok = first.body_value.get("payment_id").and_then(Value::as_str)
+        == Some(payment_id.as_str())
+        && first.body_value.get("status").and_then(Value::as_str) == Some("completed")
+        && first
+            .body_value
+            .get("execution_mode")
+            .and_then(Value::as_str)
+            == Some("settle_before_compute")
+        && first
+            .body_value
+            .get("compute_count")
+            .and_then(Value::as_u64)
+            == Some(1);
+    if !scalars_ok {
+        errors.push("job result scalar fields mismatch".to_string());
+    }
+
+    let replay =
+        match send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, None).await {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return (finish_post_case(report, errors, details), None);
+            }
+        };
+    report.http_statuses.push(replay.status);
+    details["replay_status"] = json!(replay.status);
+    details["replay_header"] = json!(replay.replay_header);
+    if replay.status != 200 {
+        errors.push(format!("replay expected 200, got {}", replay.status));
+    }
+    if replay.replay_header.as_deref() != Some("true") {
+        errors.push(format!(
+            "replay missing {ENCORE_REPLAY_HEADER}: true header"
+        ));
+    }
+    if replay.body_bytes != first.body_bytes {
+        errors.push("replay body not byte-identical to first response".to_string());
+    }
+
+    match get_receipt_json(http, seller_url, &payment_id).await {
+        Err(err) => errors.push(err),
+        Ok((code, rec)) => {
+            details["receipt"] = rec.clone();
+            if code != 200 {
+                errors.push(format!("receipt lookup returned {code}"));
+            }
+            if rec.get("status").and_then(Value::as_str) != Some("paid") {
+                errors.push(format!(
+                    "receipt status {:?} != paid",
+                    rec.get("status").and_then(Value::as_str)
+                ));
+            }
+            if rec.get("compute_count").and_then(Value::as_u64) != Some(1) {
+                errors.push("receipt compute_count != 1 after replay".to_string());
+            }
+            if rec.get("recovery_count").and_then(Value::as_u64) != Some(0) {
+                errors.push("receipt recovery_count != 0 after replay".to_string());
+            }
+            if rec.get("payload_sha256").and_then(Value::as_str) != Some(header_digest.as_str()) {
+                errors.push("receipt payload_sha256 != served digest".to_string());
+            }
+            let tx = rec
+                .get("settled_tx_hash")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            match &tx {
+                Some(t) if is_valid_sha256_hex(t) => {}
+                _ => errors.push("receipt missing valid settled_tx_hash".to_string()),
+            }
+            if errors.is_empty() {
+                artifacts = Some(PaidPostArtifacts {
+                    payment_id: payment_id.clone(),
+                    signature_b64: sig,
+                    payload_sha256: header_digest.clone(),
+                    request_fingerprint: fingerprint,
+                    settled_tx_hash: tx.clone(),
+                });
+            }
+            details["settled_tx_hash"] = json!(tx);
+            details["settled_ledger"] = rec.get("settled_ledger").cloned().unwrap_or(Value::Null);
+        }
+    }
+    (finish_post_case(report, errors, details), artifacts)
+}
+
+async fn post_case_mismatch_422(
+    http: &Client,
+    seller_url: &str,
+    artifacts: &PaidPostArtifacts,
+) -> PostCaseReport {
+    let payment_id = artifacts.payment_id.clone();
+    let mut report = post_case("post_body_mismatch_422_zero_recompute", &payment_id);
+    let mut errors: Vec<String> = Vec::new();
+    let mut details = json!({});
+
+    let tampered_body = serde_json::to_vec(&json!({
+        "task": "encore402-live-post-evidence",
+        "sequence": 999,
+        "items": ["alpha", "beta", "TAMPERED"]
+    }))
+    .unwrap_or_default();
+    let resp = match send_signed_post(
+        http,
+        seller_url,
+        &payment_id,
+        &artifacts.signature_b64,
+        &tampered_body,
+        None,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    report.http_statuses.push(resp.status);
+    details["status"] = json!(resp.status);
+    details["error_field"] = resp.body_value.get("error").cloned().unwrap_or(Value::Null);
+    if resp.status != 422 {
+        errors.push(format!(
+            "expected 422 idempotency_key_reuse, got {}",
+            resp.status
+        ));
+    }
+    if resp.body_value.get("error").and_then(Value::as_str) != Some("idempotency_key_reuse") {
+        errors.push("error field != idempotency_key_reuse".to_string());
+    }
+    if resp
+        .body_value
+        .get("body_mismatch")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        errors.push("body_mismatch != true".to_string());
+    }
+    if resp.body_value.get("do_not_repay").and_then(Value::as_bool) != Some(true) {
+        errors.push("do_not_repay != true".to_string());
+    }
+    if resp
+        .body_value
+        .get("stored_request_fingerprint")
+        .and_then(Value::as_str)
+        != Some(artifacts.request_fingerprint.as_str())
+    {
+        errors.push("stored_request_fingerprint != Order A fingerprint".to_string());
+    }
+    let new_fp = resp
+        .body_value
+        .get("request_fingerprint")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !is_valid_sha256_hex(new_fp) || new_fp == artifacts.request_fingerprint {
+        errors.push("new request_fingerprint invalid or equal to stored".to_string());
+    }
+    if has_plaintext_payload(&resp.body_value) {
+        errors.push("422 response leaked plaintext payload".to_string());
+    }
+    details["new_request_fingerprint"] = json!(new_fp);
+
+    match get_receipt_json(http, seller_url, &payment_id).await {
+        Err(err) => errors.push(err),
+        Ok((code, rec)) => {
+            details["receipt"] = rec.clone();
+            if code != 200 {
+                errors.push(format!("receipt lookup returned {code}"));
+            }
+            if rec.get("compute_count").and_then(Value::as_u64) != Some(1) {
+                errors.push("receipt compute_count != 1 (must not recompute)".to_string());
+            }
+            if rec.get("recovery_count").and_then(Value::as_u64) != Some(0) {
+                errors.push("receipt recovery_count != 0 after 422".to_string());
+            }
+            if rec.get("settled_tx_hash").and_then(Value::as_str)
+                != artifacts.settled_tx_hash.as_deref()
+            {
+                errors.push("settled_tx_hash changed after 422".to_string());
+            }
+            if rec.get("payload_sha256").and_then(Value::as_str)
+                != Some(artifacts.payload_sha256.as_str())
+            {
+                errors.push("payload_sha256 changed after 422".to_string());
+            }
+        }
+    }
+    finish_post_case(report, errors, details)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_case_recovery(
+    http: &Client,
+    rpc: &StellarRpcClient,
+    buyer_key: &SigningKey,
+    wallet_state: &Arc<Mutex<BuyerWalletState>>,
+    seller_url: &str,
+    requirements: &PaymentRequirements,
+    resource: &ResourceInfo,
+    sequence: u64,
+    payment_id: String,
+) -> PostCaseReport {
+    let mut report = post_case("post_order_a_b_recover_then_locked", &payment_id);
+    let mut errors: Vec<String> = Vec::new();
+    let mut details = json!({});
+
+    let body_bytes = serde_json::to_vec(&json!({
+        "task": "encore402-live-post-evidence",
+        "sequence": sequence,
+        "items": ["one", "two", "three", "four", "five"]
+    }))
+    .unwrap_or_default();
+    if let Err(err) = ensure_funded(buyer_key, wallet_state).await {
+        errors.push(err);
+        return finish_post_case(report, errors, details);
+    }
+    let (sig, meta) = match build_post_signature(rpc, buyer_key, requirements, resource).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    details["auth_entry_fingerprint"] = json!(meta.auth_entry_fingerprint);
+
+    let dropped =
+        match send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, Some("1")).await {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return finish_post_case(report, errors, details);
+            }
+        };
+    report.http_statuses.push(dropped.status);
+    details["drop_status"] = json!(dropped.status);
+    details["drop_status_field"] = dropped
+        .body_value
+        .get("status")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if dropped.status != 202 {
+        errors.push(format!(
+            "expected 202 unknown_do_not_repay, got {}",
+            dropped.status
+        ));
+    }
+    if dropped.body_value.get("status").and_then(Value::as_str) != Some("unknown_do_not_repay") {
+        errors.push("status field != unknown_do_not_repay".to_string());
+    }
+    if has_plaintext_payload(&dropped.body_value) {
+        errors.push("202 response leaked plaintext payload".to_string());
+    }
+    // Settle-before-compute: the payload digest is not known at 202 time. Derive the
+    // deterministic expected result locally from the signed request.
+    let request_fingerprint = compute_request_fingerprint_v2(
+        "POST",
+        POST_ENDPOINT,
+        None,
+        Some(POST_BODY_CONTENT_TYPE),
+        &body_bytes,
+    );
+    let expected_payload_bytes =
+        match compute_job_result_bytes(&payment_id, &request_fingerprint, &body_bytes) {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return finish_post_case(report, errors, details);
+            }
+        };
+    let digest_before = compute_sha256_hex(&expected_payload_bytes);
+    details["request_fingerprint"] = json!(request_fingerprint);
+    details["expected_payload_sha256"] = json!(digest_before);
+    if let Some(body_digest) = dropped
+        .body_value
+        .get("payload_sha256")
+        .and_then(Value::as_str)
+        && !body_digest.is_empty()
+        && body_digest != digest_before
+    {
+        errors.push("202 payload_sha256 does not match expected digest".to_string());
+    }
+
+    let (_status, recovered) =
+        match wait_for_receipt_status(http, seller_url, &payment_id, &["paid"], 45).await {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return finish_post_case(report, errors, details);
+            }
+        };
+    let receipt_tx = recovered
+        .get("settled_tx_hash")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    details["settled_tx_hash"] = json!(receipt_tx);
+    details["settled_ledger"] = recovered
+        .get("settled_ledger")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if recovered.get("compute_count").and_then(Value::as_u64) != Some(1) {
+        errors.push("receipt compute_count != 1 after recovery".to_string());
+    }
+    if recovered.get("recovery_count").and_then(Value::as_u64) != Some(0) {
+        errors.push("recovery_count != 0 before claim".to_string());
+    }
+
+    // Claim WITHOUT payment-signature (hash-free recovery). The payload bytes must be
+    // byte-identical to the deterministic job result.
+    let claim1 = match execute_recovery_claim(http, seller_url, buyer_key, &payment_id).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    let (claim1_status, claim1_body) = claim1;
+    report.http_statuses.push(claim1_status);
+    details["claim1_status"] = json!(claim1_status);
+    if claim1_status != 200 {
+        errors.push(format!("claim #1 expected 200, got {claim1_status}"));
+    }
+    let claim1_payload_bytes = match claim1_body.get("payload") {
+        Some(payload_val) => serde_json::to_vec(payload_val).unwrap_or_default(),
+        None => {
+            errors.push("claim #1 missing payload".to_string());
+            Vec::new()
+        }
+    };
+    let claim1_digest_verified = claim1_body.get("digest_verified").and_then(Value::as_bool);
+    details["claim1_digest_verified"] = json!(claim1_digest_verified);
+    details["claim1_recovery_count"] = claim1_body
+        .get("recovery_count")
+        .cloned()
+        .unwrap_or(Value::Null);
+    if claim1_digest_verified != Some(true) {
+        errors.push("claim #1 digest_verified != true".to_string());
+    }
+    if compute_sha256_hex(&claim1_payload_bytes) != digest_before {
+        errors.push("claim #1 payload sha256 != expected digest".to_string());
+    }
+    let claim1_fp = claim1_body
+        .get("payload")
+        .and_then(|p| p.get("request_fingerprint"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if claim1_fp != request_fingerprint {
+        errors.push("claim #1 payload request_fingerprint mismatch".to_string());
+    }
+    if claim1_payload_bytes != expected_payload_bytes {
+        errors.push(
+            "claim #1 payload differs from deterministic compute_job_result_bytes".to_string(),
+        );
+    }
+    if claim1_body.get("compute_count").and_then(Value::as_u64) != Some(1) {
+        errors.push("claim #1 compute_count != 1 (must not recompute)".to_string());
+    }
+    if claim1_body.get("recovery_count").and_then(Value::as_u64) != Some(1) {
+        errors.push("claim #1 recovery_count != 1".to_string());
+    }
+    if claim1_body.get("settled_tx_hash").and_then(Value::as_str) != receipt_tx.as_deref() {
+        errors.push("claim #1 settled_tx_hash != receipt settled_tx_hash".to_string());
+    }
+
+    let claim2 = match execute_recovery_claim(http, seller_url, buyer_key, &payment_id).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    let (claim2_status, claim2_body) = claim2;
+    report.http_statuses.push(claim2_status);
+    details["claim2_status"] = json!(claim2_status);
+    details["claim2_recovery_count"] = claim2_body
+        .get("recovery_count")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let claim2_payload_bytes = match claim2_body.get("payload") {
+        Some(payload_val) => serde_json::to_vec(payload_val).unwrap_or_default(),
+        None => {
+            errors.push("claim #2 missing payload".to_string());
+            Vec::new()
+        }
+    };
+    if claim2_status != 200
+        || claim2_body.get("digest_verified").and_then(Value::as_bool) != Some(true)
+        || claim2_body.get("compute_count").and_then(Value::as_u64) != Some(1)
+        || claim2_body.get("recovery_count").and_then(Value::as_u64) != Some(2)
+        || claim2_payload_bytes != claim1_payload_bytes
+        || claim2_body.get("settled_tx_hash").and_then(Value::as_str) != receipt_tx.as_deref()
+    {
+        errors.push(format!(
+            "claim #2 assertion failed (status={claim2_status}, body fields or payload differ)"
+        ));
+    }
+
+    // Paid replay after recovery: same envelope + same body, no drop flag.
+    let replay =
+        match send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, None).await {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return finish_post_case(report, errors, details);
+            }
+        };
+    report.http_statuses.push(replay.status);
+    details["replay_status"] = json!(replay.status);
+    details["replay_header"] = json!(replay.replay_header);
+    if replay.status != 200 || replay.replay_header.as_deref() != Some("true") {
+        errors.push(format!(
+            "replay after recovery expected 200 + {ENCORE_REPLAY_HEADER}: true, got status {} header {:?}",
+            replay.status, replay.replay_header
+        ));
+    }
+    if replay.body_bytes != claim1_payload_bytes {
+        errors.push("replay body != recovered payload (not byte-identical)".to_string());
+    }
+
+    match get_receipt_json(http, seller_url, &payment_id).await {
+        Err(err) => errors.push(err),
+        Ok((code, rec)) => {
+            details["final_receipt"] = rec.clone();
+            if code != 200 {
+                errors.push(format!("final receipt lookup returned {code}"));
+            }
+            if rec.get("compute_count").and_then(Value::as_u64) != Some(1) {
+                errors.push("final compute_count != 1 (must never recompute)".to_string());
+            }
+            if rec.get("recovery_count").and_then(Value::as_u64) != Some(2) {
+                errors.push("final recovery_count != 2".to_string());
+            }
+            if rec.get("payload_sha256").and_then(Value::as_str) != Some(digest_before.as_str()) {
+                errors.push("final payload_sha256 != digest_before".to_string());
+            }
+            if rec.get("settled_tx_hash").and_then(Value::as_str) != receipt_tx.as_deref() {
+                errors.push("final settled_tx_hash changed".to_string());
+            }
+        }
+    }
+
+    // Order B: skip-upstream — the facilitator never settles, so the receipt must
+    // stay unconfirmed and recovery must stay locked (409, no payload).
+    let order_b_id = format!("reg-post-b-{}", Uuid::new_v4());
+    let order_b_body = serde_json::to_vec(&json!({
+        "task": "encore402-live-post-evidence",
+        "sequence": sequence,
+        "items": ["order-b-locked"]
+    }))
+    .unwrap_or_default();
+    details["order_b_payment_id"] = json!(order_b_id);
+    let (sig_b, _meta_b) = match build_post_signature(rpc, buyer_key, requirements, resource).await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    let post_b = match send_signed_post(
+        http,
+        seller_url,
+        &order_b_id,
+        &sig_b,
+        &order_b_body,
+        Some(ORDER_B_SKIP_UPSTREAM),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    report.http_statuses.push(post_b.status);
+    details["order_b_post_status"] = json!(post_b.status);
+    if post_b.status != 202
+        || post_b.body_value.get("status").and_then(Value::as_str) != Some("unknown_do_not_repay")
+    {
+        errors.push(format!(
+            "order B POST expected 202 unknown_do_not_repay, got {} body={}",
+            post_b.status, post_b.body_value
+        ));
+    }
+    if has_plaintext_payload(&post_b.body_value) {
+        errors.push("order B 202 leaked plaintext payload".to_string());
+    }
+    match get_receipt_json(http, seller_url, &order_b_id).await {
+        Err(err) => errors.push(err),
+        Ok((code_b, rec_b)) => {
+            details["order_b_receipt"] = rec_b.clone();
+            if code_b != 200 {
+                errors.push(format!("order B receipt lookup returned {code_b}"));
+            }
+            if rec_b.get("status").and_then(Value::as_str) == Some("paid") {
+                errors.push("order B receipt is paid though upstream skipped settle".to_string());
+            }
+            if rec_b
+                .get("settled_tx_hash")
+                .and_then(Value::as_str)
+                .is_some()
+            {
+                errors.push(
+                    "order B receipt has settled_tx_hash though upstream skipped settle"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let claim_b = match execute_recovery_claim(http, seller_url, buyer_key, &order_b_id).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    let (claim_b_status, claim_b_body) = claim_b;
+    report.http_statuses.push(claim_b_status);
+    details["order_b_claim_status"] = json!(claim_b_status);
+    if claim_b_status != 409 {
+        errors.push(format!(
+            "order B claim expected 409 locked, got {claim_b_status}"
+        ));
+    }
+    if claim_b_body.get("status").and_then(Value::as_str) == Some("paid") {
+        errors.push("order B locked claim body status == paid".to_string());
+    }
+    if has_plaintext_payload(&claim_b_body) {
+        errors.push("order B 409 leaked plaintext payload".to_string());
+    }
+    finish_post_case(report, errors, details)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_case_concurrent_duplicate(
+    http: &Client,
+    rpc: &StellarRpcClient,
+    buyer_key: &SigningKey,
+    wallet_state: &Arc<Mutex<BuyerWalletState>>,
+    seller_url: &str,
+    requirements: &PaymentRequirements,
+    resource: &ResourceInfo,
+    sequence: u64,
+    payment_id: String,
+) -> PostCaseReport {
+    let mut report = post_case("post_concurrent_duplicate_single_settlement", &payment_id);
+    let mut errors: Vec<String> = Vec::new();
+    let mut details = json!({});
+
+    let body_bytes = serde_json::to_vec(&json!({
+        "task": "encore402-live-post-evidence",
+        "sequence": sequence,
+        "items": ["dup-a", "dup-b"]
+    }))
+    .unwrap_or_default();
+    if let Err(err) = ensure_funded(buyer_key, wallet_state).await {
+        errors.push(err);
+        return finish_post_case(report, errors, details);
+    }
+    let (sig, _meta) = match build_post_signature(rpc, buyer_key, requirements, resource).await {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+
+    let (first, second) = tokio::join!(
+        send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, None),
+        send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, None)
+    );
+    let responses = [first, second];
+    let mut ok_bodies: Vec<Vec<u8>> = Vec::new();
+    for (idx, resp) in responses.iter().enumerate() {
+        match resp {
+            Ok(v) => {
+                report.http_statuses.push(v.status);
+                details[format!("r{idx}_status").as_str()] = json!(v.status);
+                details[format!("r{idx}_error").as_str()] =
+                    v.body_value.get("error").cloned().unwrap_or(Value::Null);
+                if v.status == 200 {
+                    ok_bodies.push(v.body_bytes.clone());
+                } else if v.status == 409 {
+                    if v.body_value.get("error").and_then(Value::as_str)
+                        != Some("reservation_in_flight")
+                    {
+                        errors.push(format!(
+                            "r{idx} 409 error field {:?} != reservation_in_flight",
+                            v.body_value.get("error").and_then(Value::as_str)
+                        ));
+                    }
+                    if has_plaintext_payload(&v.body_value) {
+                        errors.push(format!("r{idx} 409 leaked plaintext payload"));
+                    }
+                } else if v.status == 202 {
+                    // Same-fingerprint duplicate while the receipt row already exists:
+                    // the seller answers from the receipt (poll it; do not repay).
+                    let status_field = v.body_value.get("status").and_then(Value::as_str);
+                    if !matches!(
+                        status_field,
+                        Some("pending_settle") | Some("unknown_do_not_repay")
+                    ) {
+                        errors.push(format!(
+                            "r{idx} 202 status field {status_field:?} unexpected"
+                        ));
+                    }
+                    if has_plaintext_payload(&v.body_value) {
+                        errors.push(format!("r{idx} 202 leaked plaintext payload"));
+                    }
+                } else {
+                    errors.push(format!(
+                        "r{idx} unexpected status {} body {}",
+                        v.status, v.body_value
+                    ));
+                }
+            }
+            Err(err) => errors.push(err.clone()),
+        }
+    }
+    if ok_bodies.is_empty() {
+        errors.push("neither concurrent POST succeeded (no 200)".to_string());
+    } else {
+        let reference = ok_bodies[0].clone();
+        for (idx, body) in ok_bodies.iter().enumerate().skip(1) {
+            if body != &reference {
+                errors.push(format!("r{idx} 200 body differs from r0 (double compute?)"));
+            }
+        }
+        let parsed = serde_json::from_slice::<Value>(&reference).unwrap_or(Value::Null);
+        let fp = parsed
+            .get("request_fingerprint")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match compute_job_result_bytes(&payment_id, fp, &body_bytes) {
+            Ok(expected) if expected == reference => {}
+            Ok(_) => errors
+                .push("200 body differs from deterministic compute_job_result_bytes".to_string()),
+            Err(err) => errors.push(err),
+        }
+        details["body_sha256"] = json!(compute_sha256_hex(&reference));
+        details["compute_units"] = json!(job_compute_units(body_bytes.len()));
+    }
+
+    let (_paid_status, _paid_rec) =
+        match wait_for_receipt_status(http, seller_url, &payment_id, &["paid"], 45).await {
+            Ok(v) => v,
+            Err(err) => {
+                errors.push(err);
+                return finish_post_case(report, errors, details);
+            }
+        };
+
+    match get_receipt_json(http, seller_url, &payment_id).await {
+        Err(err) => errors.push(err),
+        Ok((code, rec)) => {
+            details["final_receipt"] = rec.clone();
+            if code != 200 {
+                errors.push(format!("final receipt lookup returned {code}"));
+            }
+            if rec.get("status").and_then(Value::as_str) != Some("paid") {
+                errors.push(format!(
+                    "final status {:?} != paid",
+                    rec.get("status").and_then(Value::as_str)
+                ));
+            }
+            if rec.get("compute_count").and_then(Value::as_u64) != Some(1) {
+                errors.push("final compute_count != 1 (double settlement?)".to_string());
+            }
+            let tx = rec
+                .get("settled_tx_hash")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            match &tx {
+                Some(t) if is_valid_sha256_hex(t) => {}
+                _ => errors.push("final receipt missing valid settled_tx_hash".to_string()),
+            }
+            details["settled_tx_hash"] = json!(tx);
+        }
+    }
+    if !ok_bodies.is_empty() {
+        let mut wallet = wallet_state.lock().await;
+        wallet.successful_spends = wallet.successful_spends.saturating_add(1);
+    }
+    finish_post_case(report, errors, details)
+}
+
+async fn run_post_evidence(
+    http: &Client,
+    rpc: &StellarRpcClient,
+    buyer_key: &SigningKey,
+    wallet_state: &Arc<Mutex<BuyerWalletState>>,
+    seller_url: &str,
+) -> PostEvidenceReport {
+    let mut cases: Vec<PostCaseReport> = Vec::new();
+    let probe_id = format!("reg-post-probe-{}", Uuid::new_v4());
+
+    let (requirements, resource, get_status, probe_status) =
+        match probe_post_endpoint(http, seller_url).await {
+            Ok((pr, get_status, probe_status)) => match pr.accepts.first().cloned() {
+                Some(reqs) => (reqs, pr.resource.clone(), get_status, probe_status),
+                None => {
+                    let mut r = post_case("post_probe_405_and_402_extension", &probe_id);
+                    r.http_statuses = vec![get_status, probe_status];
+                    r.error = Some("402 probe missing accepts requirements".to_string());
+                    cases.push(r);
+                    return assemble_post_report(cases);
+                }
+            },
+            Err(err) => {
+                let mut r = post_case("post_probe_405_and_402_extension", &probe_id);
+                r.error = Some(err);
+                cases.push(r);
+                return assemble_post_report(cases);
+            }
+        };
+
+    let mut probe_report = post_case("post_probe_405_and_402_extension", &probe_id);
+    probe_report.http_statuses = vec![get_status, probe_status];
+    {
+        let mut errors: Vec<String> = Vec::new();
+        if get_status != 405 {
+            errors.push(format!(
+                "GET {POST_ENDPOINT} expected 405, got {get_status}"
+            ));
+        }
+        let ext = requirements
+            .extra
+            .extensions
+            .as_ref()
+            .and_then(|e| e.idempotency.as_ref());
+        let details = json!({
+            "get_status": get_status,
+            "post_probe_status": probe_status,
+            "idempotency_extension": ext
+                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .unwrap_or(Value::Null),
+        });
+        match ext {
+            Some(ext) => {
+                if ext.profile != "stellar-x402-idempotency-v1" {
+                    errors.push(format!("extension profile {:?}", ext.profile));
+                }
+                if ext.execution_mode != ExecutionMode::SettleBeforeCompute {
+                    errors.push(format!("extension execution_mode {:?}", ext.execution_mode));
+                }
+                if !ext.settlements_single_flight {
+                    errors.push("settlements_single_flight != true".to_string());
+                }
+                if !ext.recovery_without_hash {
+                    errors.push("recovery_without_hash != true".to_string());
+                }
+                if !ext
+                    .header_names
+                    .payment_id
+                    .eq_ignore_ascii_case(PAYMENT_ID_HEADER)
+                    || !ext
+                        .header_names
+                        .idempotency_key
+                        .eq_ignore_ascii_case(IDEMPOTENCY_KEY_HEADER)
+                {
+                    errors.push("extension header names mismatch".to_string());
+                }
+            }
+            None => errors.push("402 lacks extensions.idempotency".to_string()),
+        }
+        probe_report = finish_post_case(probe_report, errors, details);
+    }
+    cases.push(probe_report);
+
+    println!("  [POST] case 2/5: paid 200 + deterministic + identical replay");
+    let order_a_id = format!("reg-post-a-{}", Uuid::new_v4());
+    let (paid_case, artifacts) = post_case_paid_replay(
+        http,
+        rpc,
+        buyer_key,
+        wallet_state,
+        seller_url,
+        &requirements,
+        &resource,
+        1,
+        order_a_id,
+    )
+    .await;
+    cases.push(paid_case);
+
+    println!("  [POST] case 3/5: 422 idempotency_key_reuse (zero recompute)");
+    match &artifacts {
+        Some(a) => {
+            let mismatch = post_case_mismatch_422(http, seller_url, a).await;
+            cases.push(mismatch);
+        }
+        None => {
+            let mut skipped = post_case("post_body_mismatch_422_zero_recompute", "skipped");
+            skipped.error = Some("skipped: paid case failed, no Order A artifacts".to_string());
+            cases.push(skipped);
+        }
+    }
+
+    println!(
+        "  [POST] case 4/5: Order A dropped settle reply 202 -> worker recovery + claims + replay; Order B skip-upstream stays locked"
+    );
+    let order_c_id = format!("reg-post-rec-{}", Uuid::new_v4());
+    let recovery_case = post_case_recovery(
+        http,
+        rpc,
+        buyer_key,
+        wallet_state,
+        seller_url,
+        &requirements,
+        &resource,
+        2,
+        order_c_id,
+    )
+    .await;
+    cases.push(recovery_case);
+
+    println!("  [POST] case 5/5: concurrent duplicate POST -> single settlement");
+    let order_d_id = format!("reg-post-dup-{}", Uuid::new_v4());
+    let duplicate_case = post_case_concurrent_duplicate(
+        http,
+        rpc,
+        buyer_key,
+        wallet_state,
+        seller_url,
+        &requirements,
+        &resource,
+        3,
+        order_d_id,
+    )
+    .await;
+    cases.push(duplicate_case);
+
+    assemble_post_report(cases)
+}
+
+fn assemble_post_report(cases: Vec<PostCaseReport>) -> PostEvidenceReport {
+    let total = cases.len();
+    let passed = cases.iter().filter(|c| c.passed).count();
+    PostEvidenceReport {
+        endpoint: POST_ENDPOINT.to_string(),
+        total_cases: total,
+        passed_cases: passed,
+        all_passed: passed == total && total > 0,
+        cases,
+    }
+}
+
 fn print_summary_table(report: &RegressionReport, out_path: &str) {
     println!("\n================================================================================");
     println!("ENCORE402 LIVE TESTNET REGRESSION SUMMARY");
@@ -1006,6 +2196,20 @@ fn print_summary_table(report: &RegressionReport, out_path: &str) {
         "Negative controls : {}/{} strictly locked (409 Conflict)",
         report.summary.negative_controls_locked, report.summary.negative_controls_total
     );
+    if let Some(post) = &report.post_evidence {
+        println!(
+            "POST evidence     : {}/{} cases passed",
+            post.passed_cases, post.total_cases
+        );
+        for c in &post.cases {
+            println!(
+                "  POST {:<6} {} (http={:?})",
+                if c.passed { "PASS" } else { "FAIL" },
+                c.case,
+                c.http_statuses
+            );
+        }
+    }
     if let Some(rt) = report.summary.restart_trial {
         println!(
             "Mid-flight restart: trial #{rt} -> {}",
@@ -1180,6 +2384,31 @@ async fn run() -> Result<bool, String> {
         trial_reports.push(t);
     }
 
+    let post_enabled = std::env::var(POST_EVIDENCE_ENV)
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
+    let post_evidence = if post_enabled {
+        println!("\n[Step 4] Paid POST idempotency evidence on /api/jobs...");
+        let post = run_post_evidence(&http, &rpc, &buyer_key, &wallet_state, &seller_url).await;
+        for c in &post.cases {
+            println!(
+                "  [POST] {} {} (http={:?}, err={:?})",
+                if c.passed { "PASS" } else { "FAIL" },
+                c.case,
+                c.http_statuses,
+                c.error
+            );
+        }
+        Some(post)
+    } else {
+        None
+    };
+
     let finished_at = Utc::now().to_rfc3339();
     let trials_passed = trial_reports.iter().filter(|t| t.passed).count();
     let trials_failed = trial_reports.len().saturating_sub(trials_passed);
@@ -1207,17 +2436,19 @@ async fn run() -> Result<bool, String> {
 
     let normal_fee_stats_passed = normal_fee_stats.passed;
     let normal_ledger_head_passed = normal_ledger_head.passed;
+    let post_evidence_passed = post_evidence.as_ref().map(|p| p.all_passed);
     let all_passed = normal_fee_stats_passed
         && normal_ledger_head_passed
         && trials_failed == 0
         && negative_controls_locked == negative_controls_total
+        && post_evidence_passed.unwrap_or(true)
         && match restart_after_trial {
             Some(_) => restart_survived == Some(true),
             None => true,
         };
 
     let report = RegressionReport {
-        schema_version: 1,
+        schema_version: 2,
         started_at,
         finished_at,
         network: STELLAR_TESTNET_NETWORK.to_string(),
@@ -1227,6 +2458,7 @@ async fn run() -> Result<bool, String> {
         normal_fee_stats,
         normal_ledger_head,
         trials: trial_reports,
+        post_evidence,
         summary: RegressionSummary {
             all_passed,
             normal_fee_stats_passed,
@@ -1239,6 +2471,7 @@ async fn run() -> Result<bool, String> {
             restart_trial: restart_after_trial,
             restart_survived,
             recovery_latency,
+            post_evidence_passed,
         },
     };
 

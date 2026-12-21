@@ -1,6 +1,7 @@
 use std::fmt;
 
 use encore_stellar::DEFAULT_TESTNET_RPC_URL;
+use encore_stellar::types::DEFAULT_TESTNET_HORIZON_URL;
 use encore_stellar::xdr_auth::strkey_account_to_sc_address;
 
 pub const DEFAULT_SELLER_BIND_ADDR: &str = "0.0.0.0:4020";
@@ -9,6 +10,13 @@ pub const DEFAULT_ENCORE_DOMAIN: &str = "encore402.local";
 pub const DEFAULT_PAYLOAD_RETENTION_SECONDS: i64 = 600;
 pub const DEFAULT_PRICE_STROOPS: i64 = 100_000;
 pub const DEFAULT_EVIDENCE_DIR: &str = "evidence";
+pub const DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT: u64 = 64;
+pub const DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN: u32 = 10;
+pub const DEFAULT_RESERVATION_TTL_SECONDS: i64 = 60;
+pub const DEFAULT_MAX_ACTIVE_RESERVATIONS_PER_PAYER: i64 = 1;
+pub const DEFAULT_PAID_POST_BODY_LIMIT_BYTES: usize = 128 * 1024;
+pub const MIN_PAID_POST_BODY_LIMIT_BYTES: usize = 64 * 1024;
+pub const MAX_PAID_POST_BODY_LIMIT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -35,11 +43,17 @@ pub struct SellerConfig {
     pub database_url: String,
     pub encryption_key: String,
     pub stellar_rpc_url: String,
+    pub horizon_url: String,
     pub facilitator_url: String,
     pub seller_pay_to: String,
     pub domain: String,
     pub payload_retention_seconds: i64,
     pub price_stroops: i64,
+    pub max_compute_units_per_payment: u64,
+    pub expiry_safety_ledger_margin: u32,
+    pub reservation_ttl_seconds: i64,
+    pub max_active_reservations_per_payer: i64,
+    pub paid_post_body_limit_bytes: usize,
     pub allow_demo_fault_header: bool,
     pub demo_buyer_url: Option<String>,
     pub evidence_dir: String,
@@ -53,11 +67,29 @@ impl fmt::Debug for SellerConfig {
             .field("database_url", &"[REDACTED]")
             .field("encryption_key", &"[REDACTED]")
             .field("stellar_rpc_url", &self.stellar_rpc_url)
+            .field("horizon_url", &self.horizon_url)
             .field("facilitator_url", &self.facilitator_url)
             .field("seller_pay_to", &self.seller_pay_to)
             .field("domain", &self.domain)
             .field("payload_retention_seconds", &self.payload_retention_seconds)
             .field("price_stroops", &self.price_stroops)
+            .field(
+                "max_compute_units_per_payment",
+                &self.max_compute_units_per_payment,
+            )
+            .field(
+                "expiry_safety_ledger_margin",
+                &self.expiry_safety_ledger_margin,
+            )
+            .field("reservation_ttl_seconds", &self.reservation_ttl_seconds)
+            .field(
+                "max_active_reservations_per_payer",
+                &self.max_active_reservations_per_payer,
+            )
+            .field(
+                "paid_post_body_limit_bytes",
+                &self.paid_post_body_limit_bytes,
+            )
             .field("allow_demo_fault_header", &self.allow_demo_fault_header)
             .field("demo_buyer_host", &demo_buyer_host)
             .field("evidence_dir", &self.evidence_dir)
@@ -71,6 +103,7 @@ impl SellerConfig {
         let database_url = required_env("DATABASE_URL")?;
         let encryption_key = required_env("ENCORE_ENCRYPTION_KEY")?;
         let stellar_rpc_url = optional_env("STELLAR_RPC_URL", DEFAULT_TESTNET_RPC_URL);
+        let horizon_url = optional_env("STELLAR_HORIZON_URL", DEFAULT_TESTNET_HORIZON_URL);
         let facilitator_url = optional_env("FACILITATOR_URL", DEFAULT_FACILITATOR_URL);
         let seller_pay_to = required_env("SELLER_PAY_TO")?;
         let domain = optional_env("ENCORE_DOMAIN", DEFAULT_ENCORE_DOMAIN);
@@ -80,6 +113,42 @@ impl SellerConfig {
             DEFAULT_PAYLOAD_RETENTION_SECONDS,
         )?;
         let price_stroops = parse_positive_i64("PRICE_STROOPS", DEFAULT_PRICE_STROOPS)?;
+        let max_compute_units_per_payment = parse_positive_i64(
+            "MAX_COMPUTE_UNITS_PER_PAYMENT",
+            DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT as i64,
+        )? as u64;
+        let expiry_safety_ledger_margin = parse_positive_i64(
+            "PAYMENT_EXPIRY_SAFETY_LEDGER_MARGIN",
+            DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN as i64,
+        )? as u32;
+        let reservation_ttl_seconds =
+            parse_positive_i64("RESERVATION_TTL_SECONDS", DEFAULT_RESERVATION_TTL_SECONDS)?;
+        let max_active_reservations_per_payer = parse_positive_i64(
+            "MAX_ACTIVE_RESERVATIONS_PER_PAYER",
+            DEFAULT_MAX_ACTIVE_RESERVATIONS_PER_PAYER,
+        )?;
+        let paid_post_body_limit_bytes = parse_positive_i64(
+            "PAID_POST_BODY_LIMIT_BYTES",
+            DEFAULT_PAID_POST_BODY_LIMIT_BYTES as i64,
+        )? as usize;
+        if !(MIN_PAID_POST_BODY_LIMIT_BYTES..=MAX_PAID_POST_BODY_LIMIT_BYTES)
+            .contains(&paid_post_body_limit_bytes)
+        {
+            return Err(ConfigError::InvalidEnv {
+                key: "PAID_POST_BODY_LIMIT_BYTES",
+                reason: format!(
+                    "must be between {MIN_PAID_POST_BODY_LIMIT_BYTES} and {MAX_PAID_POST_BODY_LIMIT_BYTES} bytes"
+                ),
+            });
+        }
+        let normalized_horizon = horizon_url.trim().trim_end_matches('/').to_string();
+        if !is_allowed_facilitator_url(&normalized_horizon) {
+            return Err(ConfigError::InvalidEnv {
+                key: "STELLAR_HORIZON_URL",
+                reason: "must start with https://, http://localhost, or http://127.0.0.1"
+                    .to_string(),
+            });
+        }
 
         // Validate Stellar recipient G-address checksum.
         strkey_account_to_sc_address(&seller_pay_to).map_err(|err| ConfigError::InvalidEnv {
@@ -128,11 +197,17 @@ impl SellerConfig {
             database_url,
             encryption_key,
             stellar_rpc_url,
+            horizon_url: normalized_horizon,
             facilitator_url: normalized_facilitator,
             seller_pay_to,
             domain,
             payload_retention_seconds,
             price_stroops,
+            max_compute_units_per_payment,
+            expiry_safety_ledger_margin,
+            reservation_ttl_seconds,
+            max_active_reservations_per_payer,
+            paid_post_body_limit_bytes,
             allow_demo_fault_header,
             demo_buyer_url,
             evidence_dir,

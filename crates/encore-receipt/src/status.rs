@@ -11,6 +11,8 @@ pub enum ReceiptStatus {
     PendingSettle,
     UnknownDoNotRepay,
     Paid,
+    PaidPendingExecution,
+    PaidUpstreamFailed,
     Escalated,
     Expired,
 }
@@ -21,6 +23,8 @@ impl ReceiptStatus {
             Self::PendingSettle => "pending_settle",
             Self::UnknownDoNotRepay => "unknown_do_not_repay",
             Self::Paid => "paid",
+            Self::PaidPendingExecution => "paid_pending_execution",
+            Self::PaidUpstreamFailed => "paid_upstream_failed",
             Self::Escalated => "escalated",
             Self::Expired => "expired",
         }
@@ -41,6 +45,8 @@ impl FromStr for ReceiptStatus {
             "pending_settle" => Ok(Self::PendingSettle),
             "unknown_do_not_repay" => Ok(Self::UnknownDoNotRepay),
             "paid" => Ok(Self::Paid),
+            "paid_pending_execution" => Ok(Self::PaidPendingExecution),
+            "paid_upstream_failed" => Ok(Self::PaidUpstreamFailed),
             "escalated" => Ok(Self::Escalated),
             "expired" => Ok(Self::Expired),
             _ => Err(ReceiptError::InvalidStatus),

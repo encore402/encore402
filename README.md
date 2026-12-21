@@ -4,7 +4,7 @@ https://github.com/user-attachments/assets/94fee968-87f8-48cd-ae8d-d835f6416a45
 
 <p align="center">
   <strong>Paid. Response lost. Recover the exact bytes — never pay twice.</strong><br />
-  <em>Deterministic, zero-<code>txHash</code> recovery middleware for Stellar x402 v2 Exact paid APIs.</em>
+  <em>Reference implementation of the Stellar x402 Idempotency Profile v1 (<a href="SPEC.md"><code>SPEC.md</code></a>) — deterministic, zero-<code>txHash</code> recovery for Stellar x402 v2 Exact paid GET and POST APIs, ready for facilitator/spec adoption.</em>
 </p>
 
 <p align="center">
@@ -35,6 +35,18 @@ Encore402 computes and escrows the **AES-256-GCM encrypted** response *before* s
 
 - **Empirically Verified on Stellar Testnet:** `20/20` live dropped-`/settle` recoveries (`median 3.67s`, all `< 30s`), `5/5` twin unpaid Order B `HTTP 409` locks, and Trial `#10` mid-flight restart survival — all committed under `evidence/` and independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json`.
 - **Not Claimed Yet:** Stellar Testnet only · **zero mainnet users** · **unaudited prototype** — do not deploy with Mainnet USDC or real funds without an external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model, implemented controls, pinned cryptographic dependencies, and vulnerability reporting process.
+
+### Stellar x402 Idempotency Profile v1 — Reference Implementation
+
+Encore402 implements the **Stellar x402 Idempotency Profile v1** (`stellar-x402-idempotency-v1`): the wire specification is [`SPEC.md`](SPEC.md), the reference-implementation mapping and conformance vectors are in [`docs/IDEMPOTENCY_PROFILE.md`](docs/IDEMPOTENCY_PROFILE.md), and the facilitator interoperability matrix is in [`docs/FACILITATOR_COMPATIBILITY.md`](docs/FACILITATOR_COMPATIBILITY.md).
+
+- **Two execution modes per route, advertised in the 402 challenge (`extra.extensions.idempotency`), the A2A agent card, the MCP `encore_x402_offer` tool, and `X-Encore-Execution-Mode`:**
+  - **`ComputeBeforeSettle`** for cheap routes (existing paid GETs `/api/fee-stats`, `/api/ledger-head`): facilitator `/verify` + strict RPC `simulateTransaction(authMode=enforce)` + balance/expiry checks + atomic per-payer reservation (Postgres, one active compute per payer by default) → compute → encrypt → lock receipt → `/settle`. Existing dropped-reply recovery is unchanged.
+  - **`SettleBeforeCompute`** for expensive routes (paid `POST /api/jobs`): verify + simulate + reserve → encrypt & store request body → lock receipt → `/settle` first → `PAID_PENDING_EXECUTION` → single-flight execution → `PAID` (or `PAID_UPSTREAM_FAILED` with `502 paid_upstream_failed`, `paid: true`, `do_not_repay: true`, `retryable: true`). Placeholder payloads are never served; execution retries never require repayment and never double-settle.
+- **Idempotency headers & fingerprint v2:** `X-Payment-Id` and standard `Idempotency-Key` (alias; mismatch → `400`). Request fingerprint v2 is domain-separated `SHA-256(method, normalized path, sorted query, normalized content-type, SHA-256(exact body bytes))`; legacy v1 GET fingerprints remain replayable. Same key + byte-identical body replays the stored response (`compute_count: 1`); same key + different body/content-type/query returns `422 idempotency_key_reuse` with mismatch proof; concurrent in-flight duplicate returns `409`; over-limit body returns `413` before verify/compute.
+- **Preflight anti-griefing (fail-closed, zero compute on rejection):** facilitator `/verify`, strict simulation on the exact payment envelope, configurable authorization-expiry ledger margin (default 10), explicit payer USDC balance + recipient trustline check (defense in depth), atomic PostgreSQL reservation unique on `payment_id` / auth fingerprint / `(payer, nonce)` with per-payer active cap, and declared per-endpoint compute budget (`compute_units`, seller-wide `max_compute_units_per_payment` default 64).
+- **Residual risk (honest):** payer balance, nonce, or ledger state can still change between simulation and settlement; reservations + short expiry + expiry margin + per-payer and per-payment cost caps bound the loss but do **not** eliminate it. Expensive upstreams should use `SettleBeforeCompute`, price accordingly, or escrow.
+- **Facilitator compatibility:** standard x402 v2 `/supported` + `/verify` + `/settle` only. Native `idempotency-receipt` advertisement in `/supported` switches the reported mode to `native` (`X-Encore-Idempotency-Mode`) without ever becoming a dependency (`dependsOnNativeExtension: false`, local enforcement always on); if a future facilitator/spec absorbs receipts natively, Encore402 becomes the conformance/recovery layer. See the matrix in [`docs/FACILITATOR_COMPATIBILITY.md`](docs/FACILITATOR_COMPATIBILITY.md).
 
 ---
 
@@ -245,9 +257,10 @@ encore402/
 | Method & Path | Description |
 | :--- | :--- |
 | `GET /healthz` | Service liveness & database connectivity health check. |
-| `GET /api/fee-stats` | x402-gated Stellar Testnet Soroban fee statistics (`0.01 USDC`). Returns `402 Payment Required` without valid `PAYMENT-SIGNATURE`; escrows AES-256-GCM bytes and returns `202 Accepted` (`unknown_do_not_repay`) with recovery receipt on dropped `/settle`. |
-| `GET /api/ledger-head` | x402-gated latest Stellar Testnet ledger snapshot (`0.01 USDC`). |
-| `GET /api/receipts/{payment_id}` | Read current receipt status, reconciliation metadata, matched `settled_tx_hash`, `settled_ledger`, `compute_count`, and `recovery_count`. |
+| `GET /api/fee-stats` | x402-gated Stellar Testnet Soroban fee statistics (`0.01 USDC`, execution mode `compute_before_settle`). Returns `402 Payment Required` without valid `PAYMENT-SIGNATURE`; escrows AES-256-GCM bytes and returns `202 Accepted` (`unknown_do_not_repay`) with recovery receipt on dropped `/settle`. |
+| `GET /api/ledger-head` | x402-gated latest Stellar Testnet ledger snapshot (`0.01 USDC`, `compute_before_settle`). |
+| `POST /api/jobs` | x402-gated deterministic JSON job (`0.01 USDC`, execution mode `settle_before_compute`): bounded body (default 128 KiB, `413` over limit), `Content-Type: application/json` required. Settlement is confirmed **before** compute; replays with the same `X-Payment-Id`/`Idempotency-Key` + byte-identical body return the stored response (`compute_count: 1`); same key with a different body/content-type/query returns `422 idempotency_key_reuse`; a concurrent in-flight duplicate returns `409`; settled-but-failed compute returns `502 paid_upstream_failed` and replaying the identical request retries execution without repaying. |
+| `GET /api/receipts/{payment_id}` | Read current receipt status (incl. `paid_pending_execution` / `paid_upstream_failed`), execution mode, compute units, reconciliation metadata, matched `settled_tx_hash`, `settled_ledger`, `compute_count`, and `recovery_count`. |
 | `POST /api/recovery/challenge` | Mint a short-lived, single-use Ed25519 ownership challenge bound to `payment_id`, domain, and payer address. |
 | `POST /api/recovery/claim` | Verify the payer's Ed25519 signature over the challenge and return the exact original paid response bytes (or `409 Conflict` if unpaid, or `410 Gone` with settlement proof after payload retention expiry). |
 | `GET /sdk/encore402.mjs` | Serves the zero-dependency drop-in ESM SDK (`encoreFetch`, `EncoreTenantClient`, `computeSha256Hex`). |
@@ -304,17 +317,26 @@ curl -sS https://encore402.sieralabs.com/api/tenant/receipts \
 
 Encore402 ships a zero-dependency ESM SDK (`sdk/js/encore402.mjs` + TypeScript declarations `sdk/js/encore402.d.ts`), a live Streamable HTTP **MCP** server (`POST /mcp`), and a Google **A2A Agent Card** (`GET /.well-known/agent.json`) so agents and apps can integrate with zero npm install.
 
-### 1. Zero-Install HTTPS ESM SDK (`encoreFetch` & `EncoreTenantClient`)
+### 1. Zero-Install HTTPS ESM SDK (`encoreFetch`, `encorePaidPost` & `EncoreTenantClient`)
 
 `encoreFetch` guarantees `pay()` is called **at most once**. If `/settle` drops (`202 Accepted` or `502`/`503`/`504`), it automatically polls `/api/receipts/{paymentId}`, signs the single-use Ed25519 challenge, claims the exact bytes, and verifies SHA-256 via Web Crypto:
 
 ```js
 import {
   encoreFetch,
+  encorePaidPost,
   EncoreTenantClient,
 } from "https://encore402.sieralabs.com/sdk/encore402.mjs";
 
 const res = await encoreFetch("https://encore402.sieralabs.com/api/fee-stats", {
+  pay: async (requirements, { paymentId }) => signX402Payment(requirements, paymentId),
+  signChallenge: async (canonicalMessage) => signStellarMessage(canonicalMessage),
+});
+
+// Paid POST /api/jobs (settle-before-compute): the exact body bytes are replayed on
+// every retry so the v2 request fingerprint (sha256 over body bytes) matches.
+const job = await encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+  json: { input: "hello encore", limit: 3 },
   pay: async (requirements, { paymentId }) => signX402Payment(requirements, paymentId),
   signChallenge: async (canonicalMessage) => signStellarMessage(canonicalMessage),
 });
@@ -385,7 +407,9 @@ Encore402 is currently an **unaudited Stellar Testnet reference implementation w
 ## Security Invariants & Honest Limitations (Non-Goals)
 
 ### Enforced Security Invariants
-- **Read-only `GET` endpoints only:** Exact-byte idempotent recovery is guaranteed only for side-effect-free `GET` API endpoints.
+- **Paid GET (`compute_before_settle`) + paid POST (`settle_before_compute`):** Cheap GET endpoints (`/api/fee-stats`, `/api/ledger-head`) compute before settlement with single-flight reservations. The settle-first guaranteed payload route is `POST /api/jobs` (bounded JSON ≤ 128 KiB, deterministic result, body-bound idempotency). Arbitrary side-effecting upstream `POST`/`PUT`/`DELETE` mutations are not proxied.
+- **Fail-closed preflight (zero compute on rejection):** facilitator `/verify`, strict RPC `simulateTransaction(authMode=enforce)` on the exact envelope, authorization expiry margin vs latest ledger (default 10), explicit payer balance + recipient trustline check, atomic PostgreSQL reservation (unique `payment_id`, `auth_entry_fingerprint`, `(payer, nonce)`; per-payer active cap default 1), and per-endpoint/per-payment compute budget (default 64 units). Residual risk remains: chain state can change between simulation and settle — see [`docs/IDEMPOTENCY_PROFILE.md`](docs/IDEMPOTENCY_PROFILE.md).
+- **Idempotency profile v1:** `X-Payment-Id` / `Idempotency-Key` alias, domain-separated v2 fingerprint (method, path, sorted query, normalized content-type, SHA-256 of exact body bytes), legacy v1 GET replay preserved, `422 idempotency_key_reuse` with mismatch proof, `409` in-flight, `413` body limit, `202 unknown_do_not_repay` / `502 paid_upstream_failed` no-repay semantics.
 - **Zero-trust reconciliation:** `encore-worker` never trusts client-supplied `txHash` values and never polls private facilitator status endpoints; every unlock requires a verified on-chain `FeeBumpTransaction` / `InvokeHostFunction` `transfer` matching the exact `SorobanAuthorizationEntry` XDR SHA-256 fingerprint and nonce.
 - **Atomic 1-to-1 settlement binding:** PostgreSQL enforces a unique constraint on `(network, tx_hash)` so a single on-chain transaction can never unlock two receipts.
 - **Payer-authenticated claim:** Claiming escrowed bytes requires signing a single-use, domain-bound challenge with the payer's Stellar Ed25519 key (`ed25519-dalek 2.2`).

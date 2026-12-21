@@ -16,4 +16,9 @@ pub enum DbError {
     ChallengeInvalid(String),
     #[error("invalid receipt state transition: {0}")]
     InvalidState(String),
+    #[error("payer {payer_address} has reached the active reservation limit ({max_active})")]
+    PayerReservationLimit {
+        payer_address: String,
+        max_active: i64,
+    },
 }

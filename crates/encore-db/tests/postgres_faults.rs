@@ -1,4 +1,7 @@
-use encore_db::{DbError, EncoreDb, LockReceiptResult, NewPendingReceipt};
+use encore_db::{
+    DbError, EncoreDb, LockReceiptResult, NewPaymentReservation, NewPendingReceipt,
+    ReserveReservationResult,
+};
 use encore_receipt::{PayloadCipher, compute_request_fingerprint, compute_sha256_hex};
 use uuid::Uuid;
 
@@ -31,9 +34,16 @@ fn sample_receipt(
         auth_entry_fingerprint: auth_fp.to_string(),
         auth_intent_fingerprint: format!("intent-{auth_fp}"),
         start_ledger: 6_303_640,
-        payload_ciphertext: enc.ciphertext,
-        payload_nonce: enc.nonce.to_vec(),
+        execution_mode: "compute_before_settle".to_string(),
+        compute_units: 1,
+        compute_count: 1,
+        payload_ready: true,
+        payload_ciphertext: Some(enc.ciphertext),
+        payload_nonce: Some(enc.nonce.to_vec()),
         payload_sha256: enc.sha256_hex,
+        request_body_ciphertext: None,
+        request_body_nonce: None,
+        request_body_sha256: None,
         retention_seconds,
     }
 }
@@ -442,4 +452,265 @@ async fn postgres_tenant_isolation_receipts_and_api_keys() {
         .expect("stats B");
     assert_eq!(stats_b.total_receipts, 1);
     assert_eq!(stats_b.active_api_keys, 0);
+}
+
+#[tokio::test]
+async fn postgres_reservation_single_flight_and_settle_before_compute_lifecycle() {
+    let Some(db_url) = test_database_url() else {
+        eprintln!("Skipping Postgres integration test (DATABASE_URL not set)");
+        return;
+    };
+
+    let db = EncoreDb::connect(&db_url).await.expect("connect postgres");
+    db.migrate().await.expect("run migrations");
+
+    let cipher = PayloadCipher::from_bytes([0x24; 32]);
+    let run_tag = Uuid::new_v4().simple().to_string();
+    let payer = format!("GPAYER{}", &run_tag[..48.min(run_tag.len())]);
+    let payer = if payer.len() > 56 {
+        payer[..56].to_string()
+    } else {
+        payer
+    };
+    let nonce_a = (Uuid::new_v4().as_u128() & 0x7fff_ffff_ffff) as i64 + 1000;
+    let auth_fp_a = compute_sha256_hex(format!("res-auth-a-{run_tag}").as_bytes());
+    let job_body = br#"{"input":"hello","limit":3}"#;
+    let fp_post_a = encore_receipt::compute_request_fingerprint_v2(
+        "POST",
+        "/api/jobs",
+        None,
+        Some("application/json"),
+        job_body,
+    );
+    let fp_post_b = encore_receipt::compute_request_fingerprint_v2(
+        "POST",
+        "/api/jobs",
+        None,
+        Some("application/json"),
+        br#"{"input":"changed","limit":3}"#,
+    );
+
+    let reservation = |payment_id: &str, fp: &str, nonce: i64, auth_fp: &str, max_active: i64| {
+        NewPaymentReservation {
+            payment_id: payment_id.to_string(),
+            auth_entry_fingerprint: auth_fp.to_string(),
+            payer_address: payer.clone(),
+            auth_nonce: nonce,
+            request_fingerprint: fp.to_string(),
+            execution_mode: "settle_before_compute".to_string(),
+            compute_units: 1,
+            ttl_seconds: 60,
+            max_active_per_payer: max_active,
+        }
+    };
+
+    // 1. Six concurrent identical reservations: exactly one Reserved, five in-flight, no compute.
+    let payment_a = format!("job-res-{run_tag}");
+    let input_a = reservation(&payment_a, &fp_post_a, nonce_a, &auth_fp_a, 4);
+    let mut joins = Vec::new();
+    for _ in 0..6 {
+        let db_clone = db.clone();
+        let input = input_a.clone();
+        joins.push(tokio::spawn(async move {
+            db_clone
+                .reserve_payment(&input)
+                .await
+                .expect("reserve payment")
+        }));
+    }
+    let mut reserved = 0usize;
+    let mut in_flight = 0usize;
+    for join in joins {
+        match join.await.expect("join") {
+            ReserveReservationResult::Reserved(_) => reserved += 1,
+            ReserveReservationResult::SameRequestInFlight(_) => in_flight += 1,
+            other => panic!("unexpected reservation outcome: {other:?}"),
+        }
+    }
+    assert_eq!(reserved, 1, "exactly one executor may compute");
+    assert_eq!(in_flight, 5, "duplicates must get the in-flight outcome");
+
+    // 2. Same payment id, different body fingerprint => reuse conflict.
+    let conflict = db
+        .reserve_payment(&reservation(&payment_a, &fp_post_b, nonce_a, &auth_fp_a, 4))
+        .await
+        .expect("conflicting reserve");
+    assert!(matches!(
+        conflict,
+        ReserveReservationResult::DifferentRequest(_)
+    ));
+
+    // 3. Different payment id reusing the same authorization => duplicate authorization.
+    let dup = db
+        .reserve_payment(&reservation(
+            &format!("job-dup-{run_tag}"),
+            &fp_post_a,
+            nonce_a + 1,
+            &auth_fp_a,
+            4,
+        ))
+        .await
+        .expect("duplicate auth reserve");
+    assert!(matches!(
+        dup,
+        ReserveReservationResult::DuplicateAuthorization(_)
+    ));
+
+    // 4. Per-payer active cap => PayerLimitReached for a fresh authorization.
+    let payment_c = format!("job-cap-{run_tag}");
+    let auth_fp_c = compute_sha256_hex(format!("res-auth-c-{run_tag}").as_bytes());
+    let capped = db
+        .reserve_payment(&reservation(
+            &payment_c,
+            &fp_post_a,
+            nonce_a + 2,
+            &auth_fp_c,
+            1,
+        ))
+        .await
+        .expect("capped reserve");
+    assert!(matches!(
+        capped,
+        ReserveReservationResult::PayerLimitReached {
+            active: 1,
+            max_active: 1
+        }
+    ));
+
+    // 5. Definitive failure releases the slot: after release, the capped reservation succeeds.
+    assert!(db.release_reservation(&payment_a).await.expect("release"));
+    let admitted = db
+        .reserve_payment(&reservation(
+            &payment_c,
+            &fp_post_a,
+            nonce_a + 2,
+            &auth_fp_c,
+            1,
+        ))
+        .await
+        .expect("reserve after release");
+    let ReserveReservationResult::Reserved(reservation_record) = admitted else {
+        panic!("expected Reserved after release, got {admitted:?}")
+    };
+    assert_eq!(reservation_record.status, "active");
+    assert_eq!(reservation_record.execution_mode, "settle_before_compute");
+
+    // 6. Settle-before-compute receipt lifecycle: pending -> paid_pending_execution ->
+    //    paid_upstream_failed -> retry claim -> paid with payload and compute_count 1.
+    let body_enc = cipher
+        .encrypt(job_body, &format!("request_body:{payment_a}"))
+        .expect("encrypt body");
+    let sbc_receipt = NewPendingReceipt {
+        payment_id: payment_a.clone(),
+        payer_address: payer.clone(),
+        recipient_address: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
+        network: "stellar:testnet".to_string(),
+        asset_contract: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA".to_string(),
+        amount_stroops: 100_000,
+        request_fingerprint: fp_post_a.clone(),
+        auth_nonce: nonce_a,
+        signature_expiration_ledger: 6_400_000,
+        auth_entry_fingerprint: auth_fp_a.clone(),
+        auth_intent_fingerprint: format!("intent-{auth_fp_a}"),
+        start_ledger: 6_303_640,
+        execution_mode: "settle_before_compute".to_string(),
+        compute_units: 2,
+        compute_count: 0,
+        payload_ready: false,
+        payload_ciphertext: None,
+        payload_nonce: None,
+        payload_sha256: String::new(),
+        request_body_ciphertext: Some(body_enc.ciphertext),
+        request_body_nonce: Some(body_enc.nonce.to_vec()),
+        request_body_sha256: Some(compute_sha256_hex(job_body)),
+        retention_seconds: 600,
+    };
+    let sbc_lock = db
+        .lock_pending_receipt(&sbc_receipt)
+        .await
+        .expect("lock sbc receipt");
+    let LockReceiptResult::Created(sbc_rec) = sbc_lock else {
+        panic!("expected fresh SBC receipt creation")
+    };
+    assert!(!sbc_rec.payload_ready);
+    assert_eq!(sbc_rec.compute_count, 0);
+
+    // compute_before_settle-only transition must not fire for SBC receipts.
+    let tx_hash = compute_sha256_hex(format!("tx-sbc-{run_tag}").as_bytes());
+    let cbs_transition = db
+        .mark_paid_atomic(&payment_a, "stellar:testnet", &tx_hash, 6_303_650, 0)
+        .await
+        .expect("cbs-only transition attempt");
+    assert!(
+        !cbs_transition,
+        "mark_paid_atomic must not complete SBC receipts"
+    );
+
+    // Reconciler confirms settlement -> single-flight execution claim.
+    assert!(
+        db.mark_paid_pending_execution(&payment_a, "stellar:testnet", &tx_hash, 6_303_650, 0)
+            .await
+            .expect("mark paid pending execution"),
+        "first settlement confirmation must win"
+    );
+    let pending_rec = db
+        .get_receipt(&payment_a)
+        .await
+        .expect("get receipt")
+        .expect("receipt exists");
+    assert_eq!(pending_rec.status, "paid_pending_execution");
+    assert!(
+        !pending_rec.payload_ready,
+        "placeholder payload must not exist"
+    );
+
+    // Upstream compute failure is honest and repay-free.
+    assert!(
+        db.fail_paid_execution(&payment_a, "simulated upstream failure")
+            .await
+            .expect("fail execution")
+    );
+    let failed_rec = db
+        .get_receipt(&payment_a)
+        .await
+        .expect("get failed receipt")
+        .expect("receipt exists");
+    assert_eq!(failed_rec.status, "paid_upstream_failed");
+    assert_eq!(
+        failed_rec.last_error.as_deref(),
+        Some("simulated upstream failure")
+    );
+
+    // Replaying the identical request retries execution without any settlement.
+    assert!(
+        db.claim_paid_execution_retry(&payment_a)
+            .await
+            .expect("claim retry")
+    );
+    let result_enc = cipher
+        .encrypt(br#"{"job_id":"job_x","compute_count":1}"#, &payment_a)
+        .expect("encrypt result");
+    assert!(
+        db.complete_paid_execution(
+            &payment_a,
+            &result_enc.ciphertext,
+            &result_enc.nonce,
+            &result_enc.sha256_hex,
+        )
+        .await
+        .expect("complete execution")
+    );
+    let paid_rec = db
+        .get_receipt(&payment_a)
+        .await
+        .expect("get paid receipt")
+        .expect("receipt exists");
+    assert_eq!(paid_rec.status, "paid");
+    assert!(paid_rec.payload_ready);
+    assert_eq!(paid_rec.compute_count, 1);
+    assert_eq!(paid_rec.settled_tx_hash.as_deref(), Some(tx_hash.as_str()));
+    assert_eq!(
+        paid_rec.request_body_sha256.as_deref(),
+        Some(compute_sha256_hex(job_body).as_str())
+    );
 }

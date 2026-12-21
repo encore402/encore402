@@ -7,6 +7,7 @@ import {
   EncoreTenantClient,
   computeSha256Hex,
   encoreFetch,
+  encorePaidPost,
 } from "./encore402.mjs";
 
 function jsonResponse(status, body, extraHeaders = {}) {
@@ -780,3 +781,360 @@ test("Test 8: Live MCP execution tools and A2A tasks/send helpers", async () => 
 });
 
 
+
+// ---- Paid POST /api/jobs: settle-before-compute, body-bound idempotency (profile v1) ----
+
+const POST_JOB_BODY = JSON.stringify({ input: "hello encore", limit: 3 });
+
+function postJob402Body(paymentId) {
+  return {
+    x402Version: 2,
+    resource: {
+      url: "https://encore402.sieralabs.com/api/jobs",
+      description: "Deterministic paid job result (0.01 USDC, settle-before-compute)",
+      mimeType: "application/json",
+    },
+    accepts: [
+      {
+        scheme: "exact",
+        network: "stellar:testnet",
+        amount: "100000",
+        asset: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+        payTo: "GBOB7J5RTESTNETSELLERADDR",
+        maxTimeoutSeconds: 60,
+        extra: {
+          areFeesSponsored: true,
+          extensions: {
+            idempotency: {
+              profile: "stellar-x402-idempotency-v1",
+              executionMode: "settle_before_compute",
+              paymentIdHeader: "X-Payment-Id",
+              idempotencyKeyHeader: "Idempotency-Key",
+              fingerprint: "sha256-canonical-v2",
+              bodyLimitBytes: 131072,
+              computeUnits: 64,
+            },
+          },
+        },
+      },
+    ],
+  };
+}
+
+test("Paid POST: Idempotency-Key alias + exact-byte replay across 402 -> pay -> 200 with compute_count 1", async () => {
+  const paymentId = "post-idem-alias-test-1";
+  const jobResult = { job_id: "job_abc", status: "completed", compute_count: 1 };
+  const resultBody = JSON.stringify(jobResult);
+  const resultDigest = await computeSha256Hex(resultBody);
+  const paidRequests = [];
+  let payCalls = 0;
+  const events = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || "GET").toUpperCase();
+    const headers = init.headers || {};
+
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      paidRequests.push({
+        body: String(init.body ?? ""),
+        contentType: headers["Content-Type"] || null,
+        paymentId: headers["X-Payment-Id"] || null,
+        idempotencyKey: headers["Idempotency-Key"] || null,
+        signature: headers["PAYMENT-SIGNATURE"] || null,
+      });
+
+      if (!headers["PAYMENT-SIGNATURE"]) {
+        return jsonResponse(402, postJob402Body(paymentId));
+      }
+      return jsonResponse(200, jobResult, { "X-Encore-Digest": resultDigest });
+    }
+    throw new Error(`unexpected request ${method} ${u.pathname}`);
+  };
+
+  const result = await encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+    json: { input: "hello encore", limit: 3 },
+    paymentId,
+    pay: () => {
+      payCalls += 1;
+      return "bW9jay14NDAyLXNpZ25hdHVyZQ==";
+    },
+    fetchImpl: mockFetch,
+    onEvent: (event) => events.push(event),
+  });
+
+  assert.equal(payCalls, 1);
+  assert.equal(paidRequests.length, 2);
+  for (const req of paidRequests) {
+    assert.equal(req.body, POST_JOB_BODY, "exact body bytes must be replayed");
+    assert.equal(req.contentType, "application/json");
+    assert.equal(req.paymentId, paymentId);
+    assert.equal(req.idempotencyKey, paymentId, "Idempotency-Key must alias X-Payment-Id");
+  }
+  assert.equal(paidRequests[1].signature, "bW9jay14NDAyLXNpZ25hdHVyZQ==");
+  assert.equal(result.status, 200);
+  assert.equal(result.paymentId, paymentId);
+  assert.equal(result.digestVerified, true);
+  assert.deepEqual(result.data, jobResult);
+  assert.ok(events.some((e) => e.type === "paid_ok" && e.digestVerified === true));
+});
+
+test("Paid POST: 202 unknown_do_not_repay -> receipt paid_pending_execution -> paid claim returns byte-identical result without repaying", async () => {
+  const paymentId = "post-sbc-drop-test-1";
+  const originalPayload = { job_id: "job_abc", status: "completed", compute_count: 1 };
+  const payloadSha256 = await computeSha256Hex(JSON.stringify(originalPayload));
+  let payCalls = 0;
+  let signCalls = 0;
+  let receiptPolls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || "GET").toUpperCase();
+    const headers = init.headers || {};
+
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      if (!headers["PAYMENT-SIGNATURE"]) {
+        return jsonResponse(402, postJob402Body(paymentId));
+      }
+      return jsonResponse(202, {
+        status: "unknown_do_not_repay",
+        message: "Settlement status unknown — do not pay again",
+        payment_id: paymentId,
+        payload_sha256: payloadSha256,
+        compute_count: 0,
+        execution_mode: "settle_before_compute",
+      });
+    }
+
+    if (method === "GET" && u.pathname === `/api/receipts/${paymentId}`) {
+      receiptPolls += 1;
+      if (receiptPolls === 1) {
+        return jsonResponse(200, {
+          payment_id: paymentId,
+          status: "paid_pending_execution",
+          execution_mode: "settle_before_compute",
+          compute_count: 0,
+          settled_tx_hash: "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+          settled_ledger: 6303650,
+        });
+      }
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        execution_mode: "settle_before_compute",
+        compute_count: 1,
+        payload_sha256: payloadSha256,
+        settled_tx_hash: "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+        settled_ledger: 6303650,
+      });
+    }
+
+    if (method === "POST" && u.pathname === "/api/recovery/challenge") {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        nonce: "c4f3a1d2b5e6978031fa4c2b8d7e6f5012a3b4c5d6e7f8091a2b3c4d5e6f7081",
+        issued_at: "2026-12-22T00:00:00Z",
+        expires_at: "2026-12-22T00:05:00Z",
+        canonical_message: `encore402 recovery v1\npayment_id: ${paymentId}\nnonce: c4f3a1d2b5e6978031fa4c2b8d7e6f5012a3b4c5d6e7f8091a2b3c4d5e6f7081`,
+      });
+    }
+
+    if (method === "POST" && u.pathname === "/api/recovery/claim") {
+      return jsonResponse(200, {
+        payment_id: paymentId,
+        status: "paid",
+        compute_count: 1,
+        payload: originalPayload,
+        payload_sha256: payloadSha256,
+        payload_raw: JSON.stringify(originalPayload),
+        settled_tx_hash: "4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f",
+        settled_ledger: 6303650,
+      });
+    }
+
+    throw new Error(`unexpected request ${method} ${u.pathname}`);
+  };
+
+  const result = await encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+    json: { input: "hello encore", limit: 3 },
+    idempotencyKey: paymentId,
+    pay: () => {
+      payCalls += 1;
+      return "bW9jay14NDAyLXNpZ25hdHVyZQ==";
+    },
+    signChallenge: () => {
+      signCalls += 1;
+      return "c2lnbmVkLWNoYWxsZW5nZQ==";
+    },
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(payCalls, 1, "pay() must be called exactly once");
+  assert.equal(signCalls, 1);
+  assert.equal(result.recovered, true);
+  assert.equal(result.computeCount, 1);
+  assert.deepEqual(result.data, originalPayload);
+  assert.equal(result.digestVerified, true);
+});
+
+test("Paid POST: 422 idempotency_key_reuse fails fast without repaying; local paymentId/idempotencyKey mismatch rejected", async () => {
+  const paymentId = "post-reuse-422-test-1";
+  let payCalls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || "GET").toUpperCase();
+    const headers = init.headers || {};
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      if (!headers["PAYMENT-SIGNATURE"]) {
+        return jsonResponse(402, postJob402Body(paymentId));
+      }
+      return jsonResponse(422, {
+        error: "idempotency_key_reuse",
+        message: "Idempotency key was already used with a different request fingerprint",
+        payment_id: paymentId,
+        do_not_repay: true,
+        body_mismatch: true,
+        stored_request_fingerprint: "aa".repeat(32),
+        request_fingerprint: "bb".repeat(32),
+      });
+    }
+    throw new Error(`unexpected request ${method} ${u.pathname}`);
+  };
+
+  await assert.rejects(
+    () =>
+      encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+        json: { different: "body" },
+        paymentId,
+        pay: () => {
+          payCalls += 1;
+          return "bW9jay14NDAyLXNpZ25hdHVyZQ==";
+        },
+        fetchImpl: mockFetch,
+      }),
+    (err) =>
+      err instanceof EncoreRecoveryError &&
+      err.code === "idempotency_key_reuse" &&
+      err.status === 422 &&
+      err.details?.body_mismatch === true
+  );
+  assert.equal(payCalls, 1, "pay() must not be called a second time");
+
+  await assert.rejects(
+    () =>
+      encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+        json: { a: 1 },
+        paymentId: "key-one",
+        idempotencyKey: "key-two",
+        fetchImpl: mockFetch,
+      }),
+    (err) => err instanceof EncoreRecoveryError && err.code === "idempotency_key_mismatch"
+  );
+});
+
+test("Paid POST: 502 paid_upstream_failed replays the identical signed request without a second pay() or settle", async () => {
+  const paymentId = "post-upstream-fail-test-1";
+  const jobResult = { job_id: "job_abc", status: "completed", compute_count: 1 };
+  const resultBody = JSON.stringify(jobResult);
+  const resultDigest = await computeSha256Hex(resultBody);
+  let payCalls = 0;
+  const signedRequests = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || "GET").toUpperCase();
+    const headers = init.headers || {};
+
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      if (!headers["PAYMENT-SIGNATURE"]) {
+        return jsonResponse(402, postJob402Body(paymentId));
+      }
+      signedRequests.push({
+        body: String(init.body ?? ""),
+        signature: headers["PAYMENT-SIGNATURE"],
+        paymentId: headers["X-Payment-Id"],
+        idempotencyKey: headers["Idempotency-Key"],
+      });
+      if (signedRequests.length === 1) {
+        return jsonResponse(502, {
+          error: "paid_upstream_failed",
+          message: "Payment settled but upstream execution failed. Do not repay; replay the identical request with the same idempotency key.",
+          payment_id: paymentId,
+          paid: true,
+          do_not_repay: true,
+          retryable: true,
+          execution_mode: "settle_before_compute",
+        });
+      }
+      return jsonResponse(200, jobResult, { "X-Encore-Digest": resultDigest });
+    }
+    throw new Error(`unexpected request ${method} ${u.pathname}`);
+  };
+
+  const result = await encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+    json: { input: "hello encore", limit: 3 },
+    paymentId,
+    pay: () => {
+      payCalls += 1;
+      return "bW9jay14NDAyLXNpZ25hdHVyZQ==";
+    },
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(payCalls, 1, "upstream-failure replay must never call pay() again");
+  assert.equal(signedRequests.length, 2);
+  assert.deepEqual(signedRequests[0], signedRequests[1], "replay must reuse the exact signed request");
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, jobResult);
+});
+
+test("Paid POST: 409 reservation_in_flight fails fast without repaying; unsupported method rejected locally", async () => {
+  const paymentId = "post-conflict-409-test-1";
+  let payCalls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || "GET").toUpperCase();
+    const headers = init.headers || {};
+    if (method === "POST" && u.pathname === "/api/jobs") {
+      if (!headers["PAYMENT-SIGNATURE"]) {
+        return jsonResponse(402, postJob402Body(paymentId));
+      }
+      return jsonResponse(409, {
+        error: "reservation_in_flight",
+        message: "An identical request is already being processed",
+        payment_id: paymentId,
+        do_not_repay: true,
+      });
+    }
+    throw new Error(`unexpected request ${method} ${u.pathname}`);
+  };
+
+  await assert.rejects(
+    () =>
+      encorePaidPost("https://encore402.sieralabs.com/api/jobs", {
+        json: { input: "hello encore", limit: 3 },
+        paymentId,
+        pay: () => {
+          payCalls += 1;
+          return "bW9jay14NDAyLXNpZ25hdHVyZQ==";
+        },
+        fetchImpl: mockFetch,
+      }),
+    (err) =>
+      err instanceof EncoreRecoveryError &&
+      err.code === "reservation_in_flight" &&
+      err.status === 409
+  );
+  assert.equal(payCalls, 1);
+
+  await assert.rejects(
+    () =>
+      encoreFetch("https://encore402.sieralabs.com/api/jobs", {
+        method: "DELETE",
+        fetchImpl: mockFetch,
+      }),
+    (err) => err instanceof EncoreRecoveryError && err.code === "unsupported_method"
+  );
+});

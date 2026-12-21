@@ -206,6 +206,21 @@ impl StellarRpcClient {
         Ok(res)
     }
 
+    pub async fn simulate_transaction_enforced(
+        &self,
+        tx_xdr_b64: &str,
+    ) -> Result<SimulateTransactionResponse, StellarError> {
+        let res = self
+            .simulate_transaction(tx_xdr_b64, Some("enforce"))
+            .await?;
+        if res.results.is_empty() {
+            return Err(StellarError::SimulationFailed(
+                "simulation returned no result entries".to_string(),
+            ));
+        }
+        Ok(res)
+    }
+
     pub async fn get_events_for_contract(
         &self,
         start_ledger: u32,

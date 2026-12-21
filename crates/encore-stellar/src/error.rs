@@ -34,4 +34,7 @@ pub enum StellarError {
 
     #[error("simulation failed: {0}")]
     SimulationFailed(String),
+
+    #[error("preflight failed: {0}")]
+    PreflightFailed(String),
 }

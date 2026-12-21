@@ -1153,7 +1153,7 @@
         <div class="container">
           <div class="editorial-header">
             <span class="eyebrow-tag">03 / DROP-IN IN 60 SECONDS</span>
-            <h2 id="sec-dropin-title">Protect any paid Stellar GET API in one command.</h2>
+            <h2 id="sec-dropin-title">Protect any paid Stellar GET or POST API in one command.</h2>
             <p>
               Deploy Encore402 in front of your x402 endpoint with Docker Compose, or query your
               isolated tenant receipts from CI and autonomous agents using a scoped Bearer API key.
@@ -1186,8 +1186,13 @@
                   Copy
                 </button>
               </div>
-              <pre><code id="landing-code-curl"># Paid GET with caller idempotency key (returns HTTP 402 offer -&gt; 200 or 202 recovery receipt)
+              <pre><code id="landing-code-curl"># Paid GET (compute_before_settle) with caller idempotency key (402 offer -&gt; 200 or 202 recovery receipt)
 curl -i -H "X-Payment-Id: ord-1001" https://encore402.sieralabs.com/api/fee-stats
+
+# Paid POST (settle_before_compute) with Idempotency-Key alias and exact JSON body bytes
+curl -i -X POST https://encore402.sieralabs.com/api/jobs \
+  -H "Idempotency-Key: job-1001" -H "Content-Type: application/json" \
+  -d '{"input":"hello encore","limit":3}'
 
 # Audit your isolated tenant receipts programmatically (mint enc_live_... in /dashboard)
 curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/api/tenant/receipts</code></pre>
@@ -1334,8 +1339,12 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
               <summary>What are the honest scope limits?</summary>
               <p>
                 <strong>Stellar Testnet reference middleware · Unaudited prototype · Zero mainnet funds.</strong>
-                Read-only <code>GET</code> endpoints only, no automatic refunds, and no streaming
-                responses. Encrypted payloads expire after 10 minutes, returning
+                Cheap paid <code>GET</code> routes use compute-before-settle and paid
+                <code>POST /api/jobs</code> (bounded JSON body, deterministic result) uses
+                settle-before-compute; preflight simulation, balance/expiry checks, reservations,
+                and compute budgets fail closed before compute, though chain state can still change
+                between simulation and settlement (residual risk). No arbitrary side-effecting
+                mutations, no automatic refunds, and no streaming responses. Encrypted payloads expire after 10 minutes, returning
                 <code>410 Gone</code> while preserving permanent settlement proof metadata. Do not
                 deploy on Mainnet with real funds prior to an independent external security audit —
                 see our
@@ -1357,7 +1366,7 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
             <div class="prefooter-cta-inner">
               <span class="eyebrow-tag">STELLAR PROTOCOL 30 · NO WALLET REQUIRED</span>
               <h2 id="prefooter-cta-title">
-                Protect any Stellar x402 GET API in 60 seconds — self-host or inspect first.
+                Protect any Stellar x402 GET or POST API in 60 seconds — self-host or inspect first.
               </h2>
               <p>
                 Deploy the MIT Rust stack in one command, read the full SDK/MCP/A2A integration
