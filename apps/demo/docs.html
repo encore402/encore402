@@ -269,9 +269,13 @@
           <span class="eyebrow-tag">03 · Rust / Axum Pattern</span>
           <h2>Middleware Integration</h2>
           <p>
-            Paid endpoints in <span class="mono">encore-seller</span> wrap side-effect-free
-            <span class="mono">GET</span> handlers with <span class="mono">handle_paid_get</span>.
-            Two invariants are enforced directly in the router and handler layer:
+            Paid endpoints in <span class="mono">encore-seller</span> wrap cheap
+            <span class="mono">GET</span> handlers and the bounded
+            <span class="mono">POST /api/jobs</span> handler in a generalized paid-request
+            pipeline (<span class="mono">handle_paid_request</span>) driven by a per-route
+            <span class="mono">PaidEndpointSpec</span> that declares the HTTP method,
+            <span class="mono">ExecutionMode</span>, compute units, and body limit.
+            Invariants enforced in the router and handler layer:
           </p>
           <ul style="color: var(--text-secondary); line-height: 1.75; padding-left: 20px; margin-bottom: 20px;">
             <li>
@@ -282,9 +286,19 @@
               USDC for an empty <span class="mono">HEAD</span> response body.
             </li>
             <li>
-              <strong>Escrow before <span class="mono">/settle</span>:</strong> The upstream
-              closure executes once, encrypts with AES-256-GCM, and persists the receipt row before
-              <span class="mono">facilitator.settle(...)</span> is invoked.
+              <strong>Fail-closed preflight, zero compute on rejection:</strong> facilitator
+              <span class="mono">/verify</span>, strict RPC
+              <span class="mono">simulateTransaction(authMode=enforce)</span>, authorization
+              expiry margin, payer balance + recipient trustline checks, and an atomic
+              Postgres reservation (single-flight, per-payer cap) all run before upstream compute.
+            </li>
+            <li>
+              <strong>Escrow before <span class="mono">/settle</span> (GET) and before compute
+              (POST):</strong> cheap GETs compute, encrypt with AES-256-GCM, and persist the
+              receipt row before <span class="mono">facilitator.settle(...)</span>;
+              <span class="mono">POST /api/jobs</span> settles first, stores the encrypted request
+              body, and only then executes (statuses <span class="mono">paid_pending_execution</span>
+              and <span class="mono">paid_upstream_failed</span>, never double-settling).
             </li>
           </ul>
 
@@ -300,6 +314,7 @@ pub fn build_router(state: SellerState) -&gt; Router {
     Router::new()
         .route("/api/fee-stats", get(handlers::get_fee_stats))
         .route("/api/ledger-head", get(handlers::get_ledger_head))
+        .route("/api/jobs", post(handlers::create_job))
         .route("/api/receipts/{payment_id}", get(handlers::get_receipt))
         .route("/api/recovery/challenge", post(handlers::create_recovery_challenge))
         .route("/api/recovery/claim", post(handlers::claim_recovery))
@@ -321,20 +336,23 @@ pub async fn get_fee_stats(
     let spec = PaidEndpointSpec {
         path: "/api/fee-stats",
         description: "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
+        method: "GET",
+        execution_mode: ExecutionMode::ComputeBeforeSettle,
+        compute_units: 1,
+        body_limit_bytes: 0,
     };
 
-    // Locks AES-256-GCM ciphertext + SHA-256 + Soroban auth fingerprint BEFORE /settle.
-    handle_paid_get(state, uri, headers, spec, |rpc| async move {
-        let stats = rpc
-            .get_fee_stats()
-            .await
-            .map_err(|err| format!("failed to fetch Stellar fee stats: {err}"))?;
-        Ok(json!({
-            "endpoint": "/api/fee-stats",
-            "network": STELLAR_TESTNET_NETWORK,
-            "capturedAt": Utc::now().to_rfc3339(),
-            "feeStats": stats,
-        }))
+    // v2 fingerprint: SHA-256(method, path, sorted query, content-type, body hash),
+    // domain-separated; legacy v1 GET fingerprints remain replayable.
+    let request_fingerprint = compute_request_fingerprint_v2(
+        method.as_str(), uri.path(), uri.query(), content_type.as_deref(), &amp;[],
+    );
+
+    // Verify + simulate(enforce) + balance/expiry + reservation BEFORE compute;
+    // locks AES-256-GCM ciphertext + SHA-256 + Soroban auth fingerprint BEFORE /settle.
+    handle_paid_request(state, context, |input| async move {
+        let stats = input.rpc.get_fee_stats().await?;
+        Ok(json!({ "endpoint": "/api/fee-stats", "feeStats": stats }))
     })
     .await
 }</code></pre>
@@ -438,8 +456,11 @@ const offer = await client.mcpCall("encore_x402_offer", { endpoint: "/api/fee-st
                   <td>Public</td>
                   <td>
                     Returns live Stellar x402 v2 Exact payment requirements (<span class="mono">0.01 USDC</span>,
-                    USDC SAC, <span class="mono">payTo</span>) for <span class="mono">/api/fee-stats</span>
-                    or <span class="mono">/api/ledger-head</span>.
+                    USDC SAC, <span class="mono">payTo</span>, <span class="mono">executionMode</span>,
+                    <span class="mono">extra.extensions.idempotency</span>) for
+                    <span class="mono">GET /api/fee-stats</span>,
+                    <span class="mono">GET /api/ledger-head</span>, or
+                    <span class="mono">POST /api/jobs</span>.
                   </td>
                 </tr>
                 <tr>
@@ -564,8 +585,10 @@ curl -s -X POST https://encore402.sieralabs.com/mcp \
                   <td><span class="method-badge">GET</span></td>
                   <td class="mono">/api/fee-stats</td>
                   <td>
-                    x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>). Requires
-                    <span class="mono">X-Payment-Id</span> &amp;
+                    x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>, execution mode
+                    <span class="mono">compute_before_settle</span>). Requires
+                    <span class="mono">X-Payment-Id</span> (or alias
+                    <span class="mono">Idempotency-Key</span>) &amp;
                     <span class="mono">PAYMENT-SIGNATURE</span>.
                   </td>
                 </tr>
@@ -573,8 +596,23 @@ curl -s -X POST https://encore402.sieralabs.com/mcp \
                   <td><span class="method-badge">GET</span></td>
                   <td class="mono">/api/ledger-head</td>
                   <td>
-                    Second x402 v2 Exact paid endpoint (<span class="mono">0.01 USDC</span>) returning
-                    live Stellar Testnet ledger head snapshot.
+                    Second x402 v2 Exact paid GET endpoint (<span class="mono">0.01 USDC</span>,
+                    <span class="mono">compute_before_settle</span>) returning live Stellar Testnet
+                    ledger head snapshot.
+                  </td>
+                </tr>
+                <tr>
+                  <td><span class="method-badge is-post">POST</span></td>
+                  <td class="mono">/api/jobs</td>
+                  <td>
+                    Paid POST (<span class="mono">0.01 USDC</span>, execution mode
+                    <span class="mono">settle_before_compute</span>, bounded JSON body ≤ 128 KiB).
+                    Settles first, then executes once. Same key + byte-identical body replays the
+                    stored response (<span class="mono">compute_count: 1</span>); different body
+                    returns <span class="mono">422 idempotency_key_reuse</span>; in-flight duplicate
+                    returns <span class="mono">409</span>; settled-then-failed compute returns
+                    <span class="mono">502 paid_upstream_failed</span> (replay retries execution
+                    without repaying).
                   </td>
                 </tr>
                 <tr>
@@ -905,10 +943,29 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
           <h3>Enforced Security Invariants</h3>
           <ul style="color: var(--text-secondary); line-height: 1.75; padding-left: 20px; margin-bottom: 24px;">
             <li>
-              <strong>Read-only <span class="mono">GET</span> endpoints only:</strong> Exact-byte
-              escrow and idempotent claim apply strictly to side-effect-free
-              <span class="mono">GET</span> resources; <span class="mono">HEAD</span> is rejected
-              with <span class="mono">405 Method Not Allowed</span>.
+              <strong>Two execution modes, two route classes:</strong> cheap paid
+              <span class="mono">GET</span> routes (<span class="mono">/api/fee-stats</span>,
+              <span class="mono">/api/ledger-head</span>) use
+              <span class="mono">compute_before_settle</span> (compute → escrow → settle);
+              <span class="mono">POST /api/jobs</span> uses
+              <span class="mono">settle_before_compute</span> (verify + simulate + reserve → lock
+              receipt → settle → <span class="mono">paid_pending_execution</span> → single-flight
+              execution → <span class="mono">paid</span> or
+              <span class="mono">paid_upstream_failed</span>). Placeholder payloads are never
+              served. <span class="mono">HEAD</span> is rejected with
+              <span class="mono">405 Method Not Allowed</span>; arbitrary side-effecting
+              <span class="mono">POST</span>/<span class="mono">PUT</span>/<span class="mono">DELETE</span>
+              upstreams are out of scope.
+            </li>
+            <li>
+              <strong>Fail-closed preflight (zero compute on rejection):</strong> facilitator
+              <span class="mono">/verify</span> + strict RPC
+              <span class="mono">simulateTransaction(authMode=enforce)</span> + authorization
+              expiry margin vs latest ledger + explicit payer balance / recipient trustline check +
+              atomic PostgreSQL reservation (unique <span class="mono">payment_id</span>, auth
+              fingerprint, <span class="mono">payer+nonce</span>; per-payer cap) + compute budget.
+              Residual risk: chain state can still change between simulation and settlement, so
+              reservations, short expiry, and cost caps bound — not eliminate — griefing loss.
             </li>
             <li>
               <strong>Zero-trust public-RPC reconciliation:</strong>

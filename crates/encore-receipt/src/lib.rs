@@ -1,15 +1,19 @@
 pub mod challenge;
 pub mod crypto;
 pub mod error;
+pub mod job;
 pub mod status;
 
 pub use challenge::{
     OwnershipChallenge, canonical_challenge_message, sign_challenge, verify_challenge_signature,
 };
 pub use crypto::{
-    EncryptedPayload, PayloadCipher, compute_request_fingerprint, compute_sha256_hex,
+    EncryptedPayload, PayloadCipher, REQUEST_FINGERPRINT_V2_DOMAIN, compute_request_fingerprint,
+    compute_request_fingerprint_v2, compute_sha256_hex, fingerprint_matches,
+    normalize_content_type,
 };
 pub use error::ReceiptError;
+pub use job::{compute_job_id, compute_job_result_bytes, job_compute_units};
 pub use status::ReceiptStatus;
 
 #[cfg(test)]

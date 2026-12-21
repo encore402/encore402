@@ -3,7 +3,8 @@ use axum::extract::State;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 use encore_stellar::{
-    PaymentRequirements, PaymentRequirementsExtra, ResourceInfo, STELLAR_TESTNET_NETWORK,
+    ExecutionMode, FacilitatorCompatibility, IdempotencyExtension, PaymentRequirements,
+    PaymentRequirementsExtensions, PaymentRequirementsExtra, ResourceInfo, STELLAR_TESTNET_NETWORK,
     STELLAR_TESTNET_USDC_SAC,
 };
 use serde_json::{Map, Value, json};
@@ -70,10 +71,17 @@ fn format_stroops_as_usdc(stroops: i64) -> String {
 }
 
 pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
+    build_a2a_agent_card_with_compat(config, &FacilitatorCompatibility::encore_local())
+}
+
+pub(crate) fn build_a2a_agent_card_with_compat(
+    config: &SellerConfig,
+    compat: &FacilitatorCompatibility,
+) -> Value {
     let base = public_base_url(&config.domain);
     json!({
         "name": "Encore402",
-        "description": "Idempotent recovery middleware for Stellar x402 paid GET APIs (Testnet reference implementation). Recovers exact paid responses via public Stellar RPC after dropped /settle replies with zero double charges.",
+        "description": "Idempotent recovery middleware for Stellar x402 paid APIs (Testnet reference implementation): paid GET executes compute-before-settle, paid POST executes settle-before-compute, and both recover exact paid responses after dropped /settle replies with zero double charges.",
         "url": format!("{base}/a2a"),
         "version": SERVICE_VERSION,
         "protocolVersion": A2A_PROTOCOL_VERSION,
@@ -97,17 +105,55 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
             "mcp": format!("{base}/mcp"),
             "sdk_esm": format!("{base}/sdk/encore402.mjs"),
             "evidence_manifest": format!("{base}/api/evidence/manifest"),
-            "paid_endpoints": ["/api/fee-stats", "/api/ledger-head"]
+            "paid_endpoints": ["/api/fee-stats", "/api/ledger-head", "/api/jobs"],
+            "paid_endpoint_details": [
+                {
+                    "method": "GET",
+                    "path": "/api/fee-stats",
+                    "executionMode": "compute_before_settle",
+                    "computeUnits": 1
+                },
+                {
+                    "method": "GET",
+                    "path": "/api/ledger-head",
+                    "executionMode": "compute_before_settle",
+                    "computeUnits": 1
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/jobs",
+                    "executionMode": "settle_before_compute",
+                    "computeUnits": 64,
+                    "bodyLimitBytes": config.paid_post_body_limit_bytes,
+                    "contentType": "application/json"
+                }
+            ]
+        },
+        "idempotency": {
+            "profile": encore_stellar::IDEMPOTENCY_PROFILE_ID,
+            "headers": [encore_stellar::PAYMENT_ID_HEADER_NAME, encore_stellar::IDEMPOTENCY_KEY_HEADER_NAME],
+            "requestFingerprint": encore_stellar::REQUEST_FINGERPRINT_CANONICALIZATION,
+            "singleFlight": true,
+            "recoveryWithoutRepayment": true
+        },
+        "facilitatorCompatibility": {
+            "idempotencyMode": compat.idempotency_mode.as_str(),
+            "nativeExtension": compat.native_extension,
+            "nativeExtensionAdvertised": compat.native_extension.is_some(),
+            "dependsOnNativeExtension": compat.depends_on_native_extension,
+            "standardEndpoints": compat.x402_standard_endpoints,
+            "localProfile": compat.local_profile
         },
         "skills": [
             {
                 "id": "x402_idempotent_paid_get",
-                "name": "Idempotent x402 Paid GET",
-                "description": "Execute paid Stellar Testnet USDC GET API requests (/api/fee-stats, /api/ledger-head) protected by X-Payment-Id idempotency locks so retries never double-charge.",
+                "name": "Idempotent x402 Paid GET & POST",
+                "description": "Execute paid Stellar Testnet USDC requests (/api/fee-stats and /api/ledger-head via GET with compute-before-settle, /api/jobs via POST with settle-before-compute) protected by X-Payment-Id / Idempotency-Key idempotency locks so retries never double-charge.",
                 "tags": ["x402", "stellar", "usdc", "idempotency", "payments"],
                 "examples": [
                     "Fetch live Stellar x402 payment requirements for /api/fee-stats",
-                    "Call /api/ledger-head with 0.01 USDC exact authorization and X-Payment-Id"
+                    "Call /api/ledger-head with 0.01 USDC exact authorization and X-Payment-Id",
+                    "POST a bounded JSON job body to /api/jobs with an Idempotency-Key; settlement confirms before compute and replays stay byte-identical"
                 ]
             },
             {
@@ -154,14 +200,10 @@ pub(crate) fn build_a2a_agent_card(config: &SellerConfig) -> Value {
     })
 }
 
-fn a2a_agent_card_response(config: &SellerConfig) -> Response<Body> {
-    let payload = build_a2a_agent_card(config);
-    json_response(StatusCode::OK, &payload, "public, max-age=300")
-}
-
 /// `GET /.well-known/agent.json` — Google A2A Agent Card discovery document.
 pub async fn a2a_agent_card(State(state): State<SellerState>) -> Response<Body> {
-    a2a_agent_card_response(&state.config)
+    let payload = build_a2a_agent_card_with_compat(&state.config, &state.facilitator_compat);
+    json_response(StatusCode::OK, &payload, "public, max-age=300")
 }
 
 /// `POST /a2a` — Google A2A v0.2.0 JSON-RPC 2.0 endpoint referenced by `/.well-known/agent.json`.
@@ -248,7 +290,11 @@ async fn handle_a2a_rpc(
 
     match method {
         "agent/authenticatedExtendedCard" => {
-            jsonrpc_result_response(response_id, build_a2a_agent_card(config))
+            let card = match state {
+                Some(s) => build_a2a_agent_card_with_compat(config, &s.facilitator_compat),
+                None => build_a2a_agent_card(config),
+            };
+            jsonrpc_result_response(response_id, card)
         }
         "message/send" | "tasks/send" => {
             handle_a2a_task_send(config, state, headers, response_id, params).await
@@ -333,7 +379,7 @@ async fn handle_a2a_task_send(
                         StatusCode::OK,
                         response_id,
                         JSONRPC_INVALID_PARAMS,
-                        "endpoint must be a string ('/api/fee-stats' or '/api/ledger-head')",
+                        "endpoint must be a string ('/api/fee-stats', '/api/ledger-head', or '/api/jobs')",
                     );
                 }
             };
@@ -651,14 +697,14 @@ fn mcp_tools_list() -> Value {
     json!([
         {
             "name": "encore_x402_offer",
-            "description": "Return live Stellar x402 v2 Exact payment requirements (0.01 USDC, USDC SAC contract, payTo, network, facilitator) for a paid Encore402 GET endpoint.",
+            "description": "Return live Stellar x402 v2 Exact payment requirements (0.01 USDC, USDC SAC contract, payTo, network, facilitator, executionMode, idempotency profile) for a paid Encore402 GET or POST endpoint.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "endpoint": {
                         "type": "string",
-                        "enum": ["/api/fee-stats", "/api/ledger-head"],
-                        "description": "Paid Encore402 GET endpoint path."
+                        "enum": ["/api/fee-stats", "/api/ledger-head", "/api/jobs"],
+                        "description": "Paid Encore402 endpoint path (GET /api/fee-stats, GET /api/ledger-head, POST /api/jobs)."
                     }
                 },
                 "required": ["endpoint"],
@@ -817,20 +863,36 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
         return mcp_tool_result(
             json!({
                 "error": "invalid_endpoint",
-                "message": "endpoint is required and must be '/api/fee-stats' or '/api/ledger-head'"
+                "message": "endpoint is required and must be '/api/fee-stats', '/api/ledger-head', or '/api/jobs'"
             }),
             true,
         );
     };
 
-    let description = match endpoint {
-        "/api/fee-stats" => "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
-        "/api/ledger-head" => "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
+    let (description, method, execution_mode, compute_units) = match endpoint {
+        "/api/fee-stats" => (
+            "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
+            "GET",
+            ExecutionMode::ComputeBeforeSettle,
+            1,
+        ),
+        "/api/ledger-head" => (
+            "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
+            "GET",
+            ExecutionMode::ComputeBeforeSettle,
+            1,
+        ),
+        "/api/jobs" => (
+            "Deterministic paid job result with body-bound idempotency; settlement confirms before compute (0.01 USDC)",
+            "POST",
+            ExecutionMode::SettleBeforeCompute,
+            config.max_compute_units_per_payment,
+        ),
         _ => {
             return mcp_tool_result(
                 json!({
                     "error": "invalid_endpoint",
-                    "message": "endpoint must be '/api/fee-stats' or '/api/ledger-head'"
+                    "message": "endpoint must be '/api/fee-stats', '/api/ledger-head', or '/api/jobs'"
                 }),
                 true,
             );
@@ -843,6 +905,15 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
         description: description.to_string(),
         mime_type: "application/json".to_string(),
     };
+    let idempotency = IdempotencyExtension::new(
+        execution_mode,
+        if endpoint == "/api/jobs" {
+            config.paid_post_body_limit_bytes as u64
+        } else {
+            0
+        },
+        compute_units,
+    );
     let requirements = PaymentRequirements {
         scheme: "exact".to_string(),
         network: STELLAR_TESTNET_NETWORK.to_string(),
@@ -852,6 +923,9 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
         max_timeout_seconds: 60,
         extra: PaymentRequirementsExtra {
             are_fees_sponsored: true,
+            extensions: Some(PaymentRequirementsExtensions {
+                idempotency: Some(idempotency),
+            }),
         },
     };
 
@@ -859,6 +933,8 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
         json!({
             "x402Version": 2,
             "endpoint": endpoint,
+            "method": method,
+            "executionMode": execution_mode.as_str(),
             "amountUsdc": format_stroops_as_usdc(config.price_stroops),
             "amountStroops": config.price_stroops,
             "network": STELLAR_TESTNET_NETWORK,
@@ -866,7 +942,10 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
             "payTo": config.seller_pay_to,
             "facilitator": config.facilitator_url,
             "stellarRpcUrl": config.stellar_rpc_url,
-            "idempotencyHeader": "X-Payment-Id",
+            "idempotencyHeader": encore_stellar::PAYMENT_ID_HEADER_NAME,
+            "idempotencyKeyAlias": encore_stellar::IDEMPOTENCY_KEY_HEADER_NAME,
+            "idempotencyProfile": encore_stellar::IDEMPOTENCY_PROFILE_ID,
+            "bodyLimitBytes": if endpoint == "/api/jobs" { json!(config.paid_post_body_limit_bytes) } else { json!(null) },
             "resource": resource,
             "accepts": [requirements],
             "recoveryEndpoints": {
@@ -1406,11 +1485,18 @@ mod tests {
             encryption_key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
                 .to_string(),
             stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
+            horizon_url: "https://horizon-testnet.stellar.org".to_string(),
             facilitator_url: "https://testnet.rail402.dev".to_string(),
             seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
             domain: domain.to_string(),
             payload_retention_seconds: 600,
             price_stroops: 100_000,
+            max_compute_units_per_payment: crate::config::DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT,
+            expiry_safety_ledger_margin: crate::config::DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN,
+            reservation_ttl_seconds: crate::config::DEFAULT_RESERVATION_TTL_SECONDS,
+            max_active_reservations_per_payer:
+                crate::config::DEFAULT_MAX_ACTIVE_RESERVATIONS_PER_PAYER,
+            paid_post_body_limit_bytes: crate::config::DEFAULT_PAID_POST_BODY_LIMIT_BYTES,
             allow_demo_fault_header: false,
             demo_buyer_url: None,
             evidence_dir,
@@ -1477,8 +1563,33 @@ mod tests {
         );
         assert_eq!(
             card["endpoints"]["paid_endpoints"],
-            json!(["/api/fee-stats", "/api/ledger-head"])
+            json!(["/api/fee-stats", "/api/ledger-head", "/api/jobs"])
         );
+        assert_eq!(
+            card["idempotency"]["profile"],
+            "stellar-x402-idempotency-v1"
+        );
+        assert_eq!(
+            card["idempotency"]["headers"],
+            json!(["X-Payment-Id", "Idempotency-Key"])
+        );
+        assert_eq!(
+            card["facilitatorCompatibility"]["idempotencyMode"],
+            "encore_local"
+        );
+        assert_eq!(
+            card["facilitatorCompatibility"]["dependsOnNativeExtension"],
+            false
+        );
+        let details = card["endpoints"]["paid_endpoint_details"]
+            .as_array()
+            .expect("paid_endpoint_details");
+        assert_eq!(details.len(), 3);
+        assert_eq!(details[2]["method"], "POST");
+        assert_eq!(details[2]["path"], "/api/jobs");
+        assert_eq!(details[2]["executionMode"], "settle_before_compute");
+        assert_eq!(details[2]["computeUnits"], 64);
+        assert_eq!(details[2]["bodyLimitBytes"], 131_072);
 
         let skills = card["skills"].as_array().expect("skills array");
         assert_eq!(skills.len(), 5);
@@ -1519,7 +1630,10 @@ mod tests {
                     let cfg = Arc::clone(&cfg);
                     move || {
                         let cfg = Arc::clone(&cfg);
-                        async move { a2a_agent_card_response(&cfg) }
+                        async move {
+                            let card = build_a2a_agent_card(&cfg);
+                            json_response(StatusCode::OK, &card, "public, max-age=300")
+                        }
                     }
                 }),
             )
@@ -2249,9 +2363,16 @@ mod tests {
             auth_entry_fingerprint: format!("entry-{pid}"),
             auth_intent_fingerprint: format!("intent-{pid}"),
             start_ledger: 100,
-            payload_ciphertext: vec![1, 2, 3],
-            payload_nonce: vec![0; 12],
+            execution_mode: "compute_before_settle".to_string(),
+            compute_units: 1,
+            compute_count: 1,
+            payload_ready: true,
+            payload_ciphertext: Some(vec![1, 2, 3]),
+            payload_nonce: Some(vec![0; 12]),
             payload_sha256: "ab".repeat(32),
+            request_body_ciphertext: None,
+            request_body_nonce: None,
+            request_body_sha256: None,
             retention_seconds: 600,
         })
         .await

@@ -1,9 +1,17 @@
+mod execution;
+
 use encore_db::EncoreDb;
+use encore_receipt::PayloadCipher;
 use encore_stellar::{
     PendingAuthExpectation, ReconcileOutcome, StellarRpcClient, reconcile_without_hash,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use execution::{
+    EXECUTION_LEASE_SECONDS, ExecutionOutcome, STALE_EXECUTION_BATCH_LIMIT,
+    decrypt_stored_request_body, execute_paid_receipt,
+};
 
 const DEFAULT_RECONCILE_BATCH_LIMIT: i64 = 50;
 const EXPIRATION_GRACE_LEDGERS: u32 = 2;
@@ -20,6 +28,10 @@ pub enum WorkerError {
 pub struct ReconcileCycleStats {
     pub checked: usize,
     pub marked_paid: usize,
+    pub paid_pending_execution: usize,
+    pub executed: usize,
+    pub execution_failed: usize,
+    pub stale_claimed: usize,
     pub escalated: usize,
     pub still_pending: usize,
     pub purged_payloads: u64,
@@ -41,6 +53,7 @@ fn is_authorization_expired(latest_ledger: u32, signature_expiration_ledger: u32
 pub async fn reconcile_once(
     db: &EncoreDb,
     rpc: &StellarRpcClient,
+    cipher: Option<&PayloadCipher>,
     max_pages: u32,
 ) -> Result<ReconcileCycleStats, WorkerError> {
     let purged_payloads = db.purge_expired_payloads().await?;
@@ -109,39 +122,96 @@ pub async fn reconcile_once(
                     ledger,
                     is_fee_bump,
                     exact_auth_xdr_match,
-                } => match db
-                    .mark_paid_atomic(
-                        &rec.payment_id,
-                        &rec.network,
-                        &tx_hash,
-                        i64::from(ledger),
-                        0,
-                    )
-                    .await
-                {
-                    Ok(updated) => {
-                        tracing::info!(
-                            payment_id = %rec.payment_id,
-                            %tx_hash,
-                            ledger,
-                            is_fee_bump,
-                            exact_auth_xdr_match,
-                            updated,
-                            "reconciled pending payment on-chain"
-                        );
-                        if updated {
-                            stats.marked_paid += 1;
+                } => {
+                    if rec.execution_mode == "settle_before_compute" {
+                        match db
+                            .mark_paid_pending_execution(
+                                &rec.payment_id,
+                                &rec.network,
+                                &tx_hash,
+                                i64::from(ledger),
+                                0,
+                            )
+                            .await
+                        {
+                            Ok(true) => {
+                                stats.paid_pending_execution += 1;
+                                tracing::info!(
+                                    payment_id = %rec.payment_id,
+                                    %tx_hash,
+                                    ledger,
+                                    is_fee_bump,
+                                    exact_auth_xdr_match,
+                                    "reconciled settle-before-compute payment on-chain"
+                                );
+                                if let Some(cipher) = cipher {
+                                    match execute_paid_receipt(db, cipher, &rec).await {
+                                        Ok(ExecutionOutcome::Completed) => stats.executed += 1,
+                                        Ok(ExecutionOutcome::Failed) => stats.execution_failed += 1,
+                                        Ok(ExecutionOutcome::Skipped) => {}
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                payment_id = %rec.payment_id,
+                                                error = %err,
+                                                "paid job execution error; stale recovery will retry"
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    tracing::warn!(
+                                        payment_id = %rec.payment_id,
+                                        "encryption key unavailable; paid job execution deferred"
+                                    );
+                                }
+                            }
+                            Ok(false) => {
+                                stats.still_pending += 1;
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    payment_id = %rec.payment_id,
+                                    error = %err,
+                                    "mark_paid_pending_execution failed for receipt; continuing batch"
+                                );
+                                stats.still_pending += 1;
+                            }
+                        }
+                    } else {
+                        match db
+                            .mark_paid_atomic(
+                                &rec.payment_id,
+                                &rec.network,
+                                &tx_hash,
+                                i64::from(ledger),
+                                0,
+                            )
+                            .await
+                        {
+                            Ok(updated) => {
+                                tracing::info!(
+                                    payment_id = %rec.payment_id,
+                                    %tx_hash,
+                                    ledger,
+                                    is_fee_bump,
+                                    exact_auth_xdr_match,
+                                    updated,
+                                    "reconciled pending payment on-chain"
+                                );
+                                if updated {
+                                    stats.marked_paid += 1;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    payment_id = %rec.payment_id,
+                                    error = %err,
+                                    "mark_paid_atomic failed for receipt; continuing batch"
+                                );
+                                stats.still_pending += 1;
+                            }
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            payment_id = %rec.payment_id,
-                            error = %err,
-                            "mark_paid_atomic failed for receipt; continuing batch"
-                        );
-                        stats.still_pending += 1;
-                    }
-                },
+                }
                 ReconcileOutcome::Ambiguous { tx_hashes } => {
                     let reason = format!("ambiguous matches: {}", tx_hashes.join(","));
                     tracing::warn!(
@@ -209,6 +279,45 @@ pub async fn reconcile_once(
                 );
                 let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
                 stats.still_pending += 1;
+            }
+        }
+    }
+
+    if let Some(cipher) = cipher {
+        let stale = db
+            .list_stale_paid_pending_executions(
+                STALE_EXECUTION_BATCH_LIMIT,
+                EXECUTION_LEASE_SECONDS,
+            )
+            .await?;
+        for rec in stale {
+            match db
+                .claim_stale_paid_execution(&rec.payment_id, EXECUTION_LEASE_SECONDS)
+                .await
+            {
+                Ok(true) => {
+                    stats.stale_claimed += 1;
+                    match execute_paid_receipt(db, cipher, &rec).await {
+                        Ok(ExecutionOutcome::Completed) => stats.executed += 1,
+                        Ok(ExecutionOutcome::Failed) => stats.execution_failed += 1,
+                        Ok(ExecutionOutcome::Skipped) => {}
+                        Err(err) => {
+                            tracing::warn!(
+                                payment_id = %rec.payment_id,
+                                error = %err,
+                                "stale paid job execution error; will retry next cycle"
+                            );
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        payment_id = %rec.payment_id,
+                        error = %err,
+                        "claim_stale_paid_execution failed; will retry next cycle"
+                    );
+                }
             }
         }
     }

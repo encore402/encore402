@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::error::DbError;
 use crate::models::{
-    ChallengeRecord, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord,
+    ChallengeRecord, LockReceiptResult, NewPaymentReservation, NewPendingReceipt,
+    PaymentReservation, ReceiptRecord, ReserveReservationResult, TenantApiKeyRecord,
     TenantAuthChallengeRecord, TenantRecord, TenantStats,
 };
 
@@ -14,9 +15,16 @@ const RECEIPT_COLUMNS: &str = "\
     payment_id, payer_address, recipient_address, network, asset_contract, \
     amount_stroops, request_fingerprint, auth_nonce, signature_expiration_ledger, \
     auth_entry_fingerprint, auth_intent_fingerprint, start_ledger, status, \
-    payload_ciphertext, payload_nonce, payload_sha256, settled_tx_hash, \
+    execution_mode, compute_units, payload_ready, \
+    payload_ciphertext, payload_nonce, payload_sha256, \
+    request_body_ciphertext, request_body_nonce, request_body_sha256, \
+    execution_claimed_at, execution_attempts, settled_tx_hash, \
     settled_ledger, settled_op_index, compute_count, recovery_count, \
     last_error, created_at, updated_at, payload_expires_at, tenant_id";
+
+const RESERVATION_COLUMNS: &str = "\
+    reservation_id, payment_id, auth_entry_fingerprint, payer_address, auth_nonce, \
+    request_fingerprint, execution_mode, compute_units, status, expires_at, created_at, updated_at";
 
 const CHALLENGE_COLUMNS: &str = "\
     challenge_nonce, payment_id, payer_address, domain, expires_at, consumed_at, created_at";
@@ -110,12 +118,17 @@ impl EncoreDb {
                 payment_id, payer_address, recipient_address, network, asset_contract,
                 amount_stroops, request_fingerprint, auth_nonce, signature_expiration_ledger,
                 auth_entry_fingerprint, auth_intent_fingerprint, start_ledger, status,
-                payload_ciphertext, payload_nonce, payload_sha256, payload_expires_at
+                execution_mode, compute_units, compute_count, payload_ready,
+                payload_ciphertext, payload_nonce, payload_sha256,
+                request_body_ciphertext, request_body_nonce, request_body_sha256,
+                payload_expires_at
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 $6, $7, $8, $9,
                 $10, $11, $12, $13,
-                $14, $15, $16, $17
+                $14, $15, $16, $17,
+                $18, $19, $20,
+                $21, $22, $23, $24
             )
             RETURNING {RECEIPT_COLUMNS}"
         );
@@ -134,9 +147,16 @@ impl EncoreDb {
             .bind(&input.auth_intent_fingerprint)
             .bind(input.start_ledger)
             .bind(ReceiptStatus::PendingSettle.as_str())
+            .bind(&input.execution_mode)
+            .bind(input.compute_units)
+            .bind(input.compute_count)
+            .bind(input.payload_ready)
             .bind(&input.payload_ciphertext)
             .bind(&input.payload_nonce)
             .bind(&input.payload_sha256)
+            .bind(&input.request_body_ciphertext)
+            .bind(&input.request_body_nonce)
+            .bind(&input.request_body_sha256)
             .bind(payload_expires_at)
             .fetch_one(&mut *tx)
             .await;
@@ -173,6 +193,220 @@ impl EncoreDb {
                 Err(DbError::Sqlx(err))
             }
         }
+    }
+
+    pub async fn reserve_payment(
+        &self,
+        input: &NewPaymentReservation,
+    ) -> Result<ReserveReservationResult, DbError> {
+        for _ in 0..3 {
+            let mut tx = self.pool.begin().await?;
+
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(&input.payer_address)
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query(
+                "UPDATE payment_reservations
+                SET status = 'expired', updated_at = NOW()
+                WHERE status = 'active' AND expires_at <= NOW()",
+            )
+            .execute(&mut *tx)
+            .await?;
+
+            let existing_sql = format!(
+                "SELECT {RESERVATION_COLUMNS} FROM payment_reservations
+                WHERE payment_id = $1 FOR UPDATE"
+            );
+            let existing = sqlx::query_as::<_, PaymentReservation>(&existing_sql)
+                .bind(&input.payment_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+            if let Some(existing) = existing {
+                if existing.request_fingerprint != input.request_fingerprint {
+                    tx.commit().await?;
+                    return Ok(ReserveReservationResult::DifferentRequest(existing));
+                }
+
+                match existing.status.as_str() {
+                    "released" | "expired" => {
+                        let active: i64 = sqlx::query_scalar(
+                            "SELECT COUNT(*) FROM payment_reservations
+                            WHERE payer_address = $1 AND status = 'active' AND expires_at > NOW()",
+                        )
+                        .bind(&input.payer_address)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        if active >= input.max_active_per_payer {
+                            tx.commit().await?;
+                            return Ok(ReserveReservationResult::PayerLimitReached {
+                                active,
+                                max_active: input.max_active_per_payer,
+                            });
+                        }
+
+                        let expires_at =
+                            Utc::now() + Duration::seconds(input.ttl_seconds.clamp(1, 3_600));
+                        let resurrect_sql = format!(
+                            "UPDATE payment_reservations
+                            SET auth_entry_fingerprint = $2,
+                                payer_address = $3,
+                                auth_nonce = $4,
+                                execution_mode = $5,
+                                compute_units = $6,
+                                status = 'active',
+                                expires_at = $7,
+                                updated_at = NOW()
+                            WHERE reservation_id = $1
+                            RETURNING {RESERVATION_COLUMNS}"
+                        );
+                        let resurrected = sqlx::query_as::<_, PaymentReservation>(&resurrect_sql)
+                            .bind(existing.reservation_id)
+                            .bind(&input.auth_entry_fingerprint)
+                            .bind(&input.payer_address)
+                            .bind(input.auth_nonce)
+                            .bind(&input.execution_mode)
+                            .bind(input.compute_units)
+                            .bind(expires_at)
+                            .fetch_one(&mut *tx)
+                            .await;
+                        match resurrected {
+                            Ok(rec) => {
+                                tx.commit().await?;
+                                return Ok(ReserveReservationResult::Reserved(rec));
+                            }
+                            Err(err) => {
+                                let _ = tx.rollback().await;
+                                if is_unique_violation(&err) {
+                                    let detail =
+                                        unique_constraint_name(&err, "payment_reservations");
+                                    return Ok(ReserveReservationResult::DuplicateAuthorization(
+                                        detail,
+                                    ));
+                                }
+                                return Err(DbError::Sqlx(err));
+                            }
+                        }
+                    }
+                    _ => {
+                        tx.commit().await?;
+                        return Ok(ReserveReservationResult::SameRequestInFlight(existing));
+                    }
+                }
+            }
+
+            let auth_conflict_sql = format!(
+                "SELECT {RESERVATION_COLUMNS} FROM payment_reservations
+                WHERE auth_entry_fingerprint = $1
+                   OR (payer_address = $2 AND auth_nonce = $3)
+                LIMIT 1"
+            );
+            let auth_conflict = sqlx::query_as::<_, PaymentReservation>(&auth_conflict_sql)
+                .bind(&input.auth_entry_fingerprint)
+                .bind(&input.payer_address)
+                .bind(input.auth_nonce)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if let Some(conflict) = auth_conflict {
+                tx.commit().await?;
+                return Ok(ReserveReservationResult::DuplicateAuthorization(format!(
+                    "authorization already reserved by payment_id {}",
+                    conflict.payment_id
+                )));
+            }
+
+            let active: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM payment_reservations
+                WHERE payer_address = $1 AND status = 'active' AND expires_at > NOW()",
+            )
+            .bind(&input.payer_address)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active >= input.max_active_per_payer {
+                tx.commit().await?;
+                return Ok(ReserveReservationResult::PayerLimitReached {
+                    active,
+                    max_active: input.max_active_per_payer,
+                });
+            }
+
+            let expires_at = Utc::now() + Duration::seconds(input.ttl_seconds.clamp(1, 3_600));
+            let insert_sql = format!(
+                "INSERT INTO payment_reservations (
+                    payment_id, auth_entry_fingerprint, payer_address, auth_nonce,
+                    request_fingerprint, execution_mode, compute_units, status, expires_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8)
+                RETURNING {RESERVATION_COLUMNS}"
+            );
+            let inserted = sqlx::query_as::<_, PaymentReservation>(&insert_sql)
+                .bind(&input.payment_id)
+                .bind(&input.auth_entry_fingerprint)
+                .bind(&input.payer_address)
+                .bind(input.auth_nonce)
+                .bind(&input.request_fingerprint)
+                .bind(&input.execution_mode)
+                .bind(input.compute_units)
+                .bind(expires_at)
+                .fetch_one(&mut *tx)
+                .await;
+
+            match inserted {
+                Ok(rec) => {
+                    tx.commit().await?;
+                    return Ok(ReserveReservationResult::Reserved(rec));
+                }
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    if is_unique_violation(&err) {
+                        continue;
+                    }
+                    return Err(DbError::Sqlx(err));
+                }
+            }
+        }
+
+        Err(DbError::InvalidState(format!(
+            "could not resolve reservation conflict for payment_id {}",
+            input.payment_id
+        )))
+    }
+
+    pub async fn mark_reservation_claimed(&self, payment_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE payment_reservations
+            SET status = 'claimed', updated_at = NOW()
+            WHERE payment_id = $1 AND status = 'active'",
+        )
+        .bind(payment_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn complete_reservation(&self, payment_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE payment_reservations
+            SET status = 'completed', updated_at = NOW()
+            WHERE payment_id = $1 AND status IN ('active', 'claimed')",
+        )
+        .bind(payment_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn release_reservation(&self, payment_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE payment_reservations
+            SET status = 'released', updated_at = NOW()
+            WHERE payment_id = $1 AND status = 'active'",
+        )
+        .bind(payment_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     pub async fn get_receipt(&self, payment_id: &str) -> Result<Option<ReceiptRecord>, DbError> {
@@ -237,6 +471,7 @@ impl EncoreDb {
                 updated_at = NOW()
             WHERE payment_id = $1
               AND network = $6
+              AND execution_mode = 'compute_before_settle'
               AND status IN ('pending_settle', 'unknown_do_not_repay')",
         )
         .bind(payment_id)
@@ -263,6 +498,178 @@ impl EncoreDb {
                 Err(DbError::Sqlx(err))
             }
         }
+    }
+
+    pub async fn mark_paid_pending_execution(
+        &self,
+        payment_id: &str,
+        network: &str,
+        tx_hash: &str,
+        ledger: i64,
+        op_index: i32,
+    ) -> Result<bool, DbError> {
+        let res = sqlx::query(
+            "UPDATE receipts
+            SET status = $2,
+                settled_tx_hash = $3,
+                settled_ledger = $4,
+                settled_op_index = $5,
+                execution_claimed_at = NOW(),
+                execution_attempts = execution_attempts + 1,
+                last_error = NULL,
+                updated_at = NOW()
+            WHERE payment_id = $1
+              AND network = $6
+              AND execution_mode = 'settle_before_compute'
+              AND status IN ('pending_settle', 'unknown_do_not_repay')",
+        )
+        .bind(payment_id)
+        .bind(ReceiptStatus::PaidPendingExecution.as_str())
+        .bind(tx_hash)
+        .bind(ledger)
+        .bind(op_index)
+        .bind(network)
+        .execute(&self.pool)
+        .await;
+
+        match res {
+            Ok(done) => Ok(done.rows_affected() == 1),
+            Err(err) => {
+                if is_unique_violation(&err) {
+                    let detail = unique_constraint_name(&err, "uq_receipts_network_tx_op");
+                    return Err(DbError::DuplicateAuthorization(detail));
+                }
+                Err(DbError::Sqlx(err))
+            }
+        }
+    }
+
+    pub async fn complete_paid_execution(
+        &self,
+        payment_id: &str,
+        payload_ciphertext: &[u8],
+        payload_nonce: &[u8],
+        payload_sha256: &str,
+    ) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE receipts
+            SET status = $2,
+                payload_ciphertext = $3,
+                payload_nonce = $4,
+                payload_sha256 = $5,
+                payload_ready = TRUE,
+                compute_count = compute_count + 1,
+                last_error = NULL,
+                updated_at = NOW()
+            WHERE payment_id = $1
+              AND status = $6
+              AND payload_ready = FALSE",
+        )
+        .bind(payment_id)
+        .bind(ReceiptStatus::Paid.as_str())
+        .bind(payload_ciphertext)
+        .bind(payload_nonce)
+        .bind(payload_sha256)
+        .bind(ReceiptStatus::PaidPendingExecution.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn fail_paid_execution(
+        &self,
+        payment_id: &str,
+        reason: &str,
+    ) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE receipts
+            SET status = $2,
+                payload_ready = FALSE,
+                last_error = $3,
+                updated_at = NOW()
+            WHERE payment_id = $1
+              AND status = $4",
+        )
+        .bind(payment_id)
+        .bind(ReceiptStatus::PaidUpstreamFailed.as_str())
+        .bind(reason)
+        .bind(ReceiptStatus::PaidPendingExecution.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn claim_paid_execution_retry(&self, payment_id: &str) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE receipts
+            SET status = $2,
+                execution_claimed_at = NOW(),
+                execution_attempts = execution_attempts + 1,
+                last_error = NULL,
+                updated_at = NOW()
+            WHERE payment_id = $1
+              AND status = $3
+              AND execution_mode = 'settle_before_compute'
+              AND payload_ready = FALSE",
+        )
+        .bind(payment_id)
+        .bind(ReceiptStatus::PaidPendingExecution.as_str())
+        .bind(ReceiptStatus::PaidUpstreamFailed.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    pub async fn list_stale_paid_pending_executions(
+        &self,
+        limit: i64,
+        stale_after_seconds: i64,
+    ) -> Result<Vec<ReceiptRecord>, DbError> {
+        let sql = format!(
+            "SELECT {RECEIPT_COLUMNS}
+            FROM receipts
+            WHERE status = $1
+              AND execution_mode = 'settle_before_compute'
+              AND payload_ready = FALSE
+              AND (
+                  execution_claimed_at IS NULL
+                  OR execution_claimed_at <= NOW() - ($2 * INTERVAL '1 second')
+              )
+            ORDER BY updated_at ASC
+            LIMIT $3"
+        );
+        let rows = sqlx::query_as::<_, ReceiptRecord>(&sql)
+            .bind(ReceiptStatus::PaidPendingExecution.as_str())
+            .bind(stale_after_seconds.clamp(1, 86_400))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
+    pub async fn claim_stale_paid_execution(
+        &self,
+        payment_id: &str,
+        stale_after_seconds: i64,
+    ) -> Result<bool, DbError> {
+        let done = sqlx::query(
+            "UPDATE receipts
+            SET execution_claimed_at = NOW(),
+                execution_attempts = execution_attempts + 1,
+                updated_at = NOW()
+            WHERE payment_id = $1
+              AND status = 'paid_pending_execution'
+              AND payload_ready = FALSE
+              AND (
+                  execution_claimed_at IS NULL
+                  OR execution_claimed_at <= NOW() - ($2 * INTERVAL '1 second')
+              )",
+        )
+        .bind(payment_id)
+        .bind(stale_after_seconds.clamp(1, 86_400))
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() == 1)
     }
 
     pub async fn mark_escalated(&self, payment_id: &str, reason: &str) -> Result<bool, DbError> {
@@ -754,6 +1161,17 @@ impl EncoreDb {
             locked_receipts,
             active_api_keys,
         })
+    }
+}
+
+fn is_unique_violation(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err) if db_err.code().as_deref() == Some("23505"))
+}
+
+fn unique_constraint_name(err: &sqlx::Error, fallback: &str) -> String {
+    match err {
+        sqlx::Error::Database(db_err) => db_err.constraint().unwrap_or(fallback).to_owned(),
+        _ => fallback.to_owned(),
     }
 }
 

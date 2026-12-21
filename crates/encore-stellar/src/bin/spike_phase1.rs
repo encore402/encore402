@@ -241,6 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_timeout_seconds: 60,
         extra: PaymentRequirementsExtra {
             are_fees_sponsored: true,
+            extensions: None,
         },
     };
     let resource = ResourceInfo {

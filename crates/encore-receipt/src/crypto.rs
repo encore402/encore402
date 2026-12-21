@@ -95,6 +95,8 @@ pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     hex::encode(digest)
 }
 
+pub const REQUEST_FINGERPRINT_V2_DOMAIN: &str = "encore402.request.v2";
+
 pub fn compute_request_fingerprint(method: &str, path: &str, query: Option<&str>) -> String {
     let normalized_method = method.trim().to_ascii_uppercase();
     let normalized_path = normalize_path(path);
@@ -105,6 +107,64 @@ pub fn compute_request_fingerprint(method: &str, path: &str, query: Option<&str>
     };
 
     compute_sha256_hex(canonical.as_bytes())
+}
+
+pub fn normalize_content_type(content_type: Option<&str>) -> String {
+    let Some(raw) = content_type else {
+        return String::new();
+    };
+    raw.split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+pub fn compute_request_fingerprint_v2(
+    method: &str,
+    path: &str,
+    query: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> String {
+    let normalized_method = method.trim().to_ascii_uppercase();
+    let normalized_path = normalize_path(path);
+    let normalized_query = normalize_query_v2(query).unwrap_or_default();
+    let normalized_content_type = normalize_content_type(content_type);
+    let body_sha256 = compute_sha256_hex(body);
+    let canonical = format!(
+        "{REQUEST_FINGERPRINT_V2_DOMAIN}\n{normalized_method}\n{normalized_path}\n{normalized_query}\n{normalized_content_type}\n{body_sha256}"
+    );
+    compute_sha256_hex(canonical.as_bytes())
+}
+
+pub fn fingerprint_matches(stored: &str, candidate: &str, legacy_candidate: Option<&str>) -> bool {
+    stored == candidate || legacy_candidate.is_some_and(|legacy| stored == legacy)
+}
+
+fn normalize_query_v2(query: Option<&str>) -> Option<String> {
+    let raw = query?.trim();
+    let raw = raw.strip_prefix('?').unwrap_or(raw);
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut pairs: Vec<(&str, &str)> = raw
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.split_once('=').unwrap_or((part, "")))
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    pairs.sort_unstable();
+    Some(
+        pairs
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join("&"),
+    )
 }
 
 fn normalize_path(path: &str) -> String {
@@ -170,4 +230,109 @@ fn normalize_query(query: Option<&str>) -> Option<String> {
         .join("&");
 
     Some(joined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_v2_normalizes_method_path_query_order_and_content_type_params() {
+        let body = br#"{"input":"hello"}"#;
+        let a = compute_request_fingerprint_v2(
+            "post",
+            "/api/jobs",
+            Some("b=2&a=1"),
+            Some("application/json"),
+            body,
+        );
+        let b = compute_request_fingerprint_v2(
+            "POST",
+            "/api/jobs/",
+            Some("?a=1&b=2"),
+            Some("Application/JSON; charset=utf-8"),
+            body,
+        );
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn fingerprint_v2_binds_exact_body_bytes_and_content_type() {
+        let base = compute_request_fingerprint_v2(
+            "POST",
+            "/api/jobs",
+            None,
+            Some("application/json"),
+            br#"{"a":1,"b":2}"#,
+        );
+        let reordered = compute_request_fingerprint_v2(
+            "POST",
+            "/api/jobs",
+            None,
+            Some("application/json"),
+            br#"{"b":2,"a":1}"#,
+        );
+        let changed = compute_request_fingerprint_v2(
+            "POST",
+            "/api/jobs",
+            None,
+            Some("application/json"),
+            br#"{"a":1,"b":3}"#,
+        );
+        let other_content_type = compute_request_fingerprint_v2(
+            "POST",
+            "/api/jobs",
+            None,
+            Some("text/plain"),
+            br#"{"a":1,"b":2}"#,
+        );
+        assert_ne!(base, reordered);
+        assert_ne!(base, changed);
+        assert_ne!(base, other_content_type);
+    }
+
+    #[test]
+    fn fingerprint_v2_query_change_changes_fingerprint() {
+        let a = compute_request_fingerprint_v2("GET", "/api/fee-stats", Some("z=1&a=2"), None, &[]);
+        let b = compute_request_fingerprint_v2("GET", "/api/fee-stats", Some("a=2&z=1"), None, &[]);
+        let c = compute_request_fingerprint_v2("GET", "/api/fee-stats", Some("a=2&z=2"), None, &[]);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn fingerprint_v2_domain_separated_from_v1_and_legacy_get_replays() {
+        let v1 = compute_request_fingerprint("GET", "/api/fee-stats", None);
+        let v2 = compute_request_fingerprint_v2("GET", "/api/fee-stats", None, None, &[]);
+        assert_ne!(v1, v2);
+
+        // Pin the exact v2 canonical string (domain-separated).
+        let expected = compute_sha256_hex(
+            format!(
+                "encore402.request.v2\nGET\n/api/fee-stats\n\n\n{}",
+                compute_sha256_hex(b"")
+            )
+            .as_bytes(),
+        );
+        assert_eq!(v2, expected);
+
+        // Existing receipts stored under the legacy GET fingerprint still replay.
+        assert!(fingerprint_matches(&v1, &v2, Some(&v1)));
+        assert!(!fingerprint_matches(&v1, &v2, None));
+        assert!(fingerprint_matches(&v2, &v2, Some(&v1)));
+        assert!(!fingerprint_matches(&v1, &v2, Some(&v2)));
+    }
+
+    #[test]
+    fn normalize_content_type_strips_parameters_and_lowercases() {
+        assert_eq!(
+            normalize_content_type(Some("Application/JSON; charset=utf-8")),
+            "application/json"
+        );
+        assert_eq!(
+            normalize_content_type(Some(" application/json ")),
+            "application/json"
+        );
+        assert_eq!(normalize_content_type(None), "");
+    }
 }

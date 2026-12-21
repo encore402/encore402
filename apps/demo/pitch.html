@@ -267,8 +267,9 @@
               <div class="mono" style="font-size: 2rem; font-weight: 700;">20 / 20</div>
               <p style="font-size: 0.9rem; margin-top: 8px;">
                 <strong>100% pass rate</strong> on consecutive dropped-reply live Testnet runs
-                across <strong>2 paid endpoints</strong> (<span class="mono">/api/fee-stats</span>
-                &amp; <span class="mono">/api/ledger-head</span>).
+                across <strong>3 paid endpoints</strong> (<span class="mono">GET /api/fee-stats</span>,
+                <span class="mono">GET /api/ledger-head</span> with <span class="mono">compute_before_settle</span>,
+                and <span class="mono">POST /api/jobs</span> with <span class="mono">settle_before_compute</span>).
               </p>
             </div>
             <div class="pitch-stat">

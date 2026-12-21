@@ -4,7 +4,8 @@ pub mod repo;
 
 pub use error::DbError;
 pub use models::{
-    ChallengeRecord, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord,
+    ChallengeRecord, LockReceiptResult, NewPaymentReservation, NewPendingReceipt,
+    PaymentReservation, ReceiptRecord, ReserveReservationResult, TenantApiKeyRecord,
     TenantAuthChallengeRecord, TenantRecord, TenantStats,
 };
 pub use repo::{

@@ -9,6 +9,7 @@ description = "Zero-trust Stellar on-chain reconciliation worker for Encore402."
 
 [dependencies]
 encore-db = { path = "../encore-db" }
+encore-receipt = { path = "../encore-receipt" }
 encore-stellar = { path = "../encore-stellar" }
 serde.workspace = true
 thiserror.workspace = true

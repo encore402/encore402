@@ -18,10 +18,55 @@ pub struct NewPendingReceipt {
     pub auth_entry_fingerprint: String,
     pub auth_intent_fingerprint: String,
     pub start_ledger: i64,
-    pub payload_ciphertext: Vec<u8>,
-    pub payload_nonce: Vec<u8>,
+    pub execution_mode: String,
+    pub compute_units: i32,
+    pub compute_count: i32,
+    pub payload_ready: bool,
+    pub payload_ciphertext: Option<Vec<u8>>,
+    pub payload_nonce: Option<Vec<u8>>,
     pub payload_sha256: String,
+    pub request_body_ciphertext: Option<Vec<u8>>,
+    pub request_body_nonce: Option<Vec<u8>>,
+    pub request_body_sha256: Option<String>,
     pub retention_seconds: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewPaymentReservation {
+    pub payment_id: String,
+    pub auth_entry_fingerprint: String,
+    pub payer_address: String,
+    pub auth_nonce: i64,
+    pub request_fingerprint: String,
+    pub execution_mode: String,
+    pub compute_units: i32,
+    pub ttl_seconds: i64,
+    pub max_active_per_payer: i64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+pub struct PaymentReservation {
+    pub reservation_id: i64,
+    pub payment_id: String,
+    pub auth_entry_fingerprint: String,
+    pub payer_address: String,
+    pub auth_nonce: i64,
+    pub request_fingerprint: String,
+    pub execution_mode: String,
+    pub compute_units: i32,
+    pub status: String,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ReserveReservationResult {
+    Reserved(PaymentReservation),
+    SameRequestInFlight(PaymentReservation),
+    DifferentRequest(PaymentReservation),
+    DuplicateAuthorization(String),
+    PayerLimitReached { active: i64, max_active: i64 },
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
@@ -39,9 +84,17 @@ pub struct ReceiptRecord {
     pub auth_intent_fingerprint: String,
     pub start_ledger: i64,
     pub status: String,
+    pub execution_mode: String,
+    pub compute_units: i32,
+    pub payload_ready: bool,
     pub payload_ciphertext: Option<Vec<u8>>,
     pub payload_nonce: Option<Vec<u8>>,
     pub payload_sha256: String,
+    pub request_body_ciphertext: Option<Vec<u8>>,
+    pub request_body_nonce: Option<Vec<u8>>,
+    pub request_body_sha256: Option<String>,
+    pub execution_claimed_at: Option<DateTime<Utc>>,
+    pub execution_attempts: i32,
     pub settled_tx_hash: Option<String>,
     pub settled_ledger: Option<i64>,
     pub settled_op_index: Option<i32>,

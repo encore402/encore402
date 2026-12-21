@@ -572,6 +572,7 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "serde",
+ "serde_json",
  "sha2",
  "stellar-strkey",
  "thiserror",
@@ -625,6 +626,7 @@ name = "encore-worker"
 version = "0.1.0"
 dependencies = [
  "encore-db",
+ "encore-receipt",
  "encore-stellar",
  "serde",
  "thiserror",

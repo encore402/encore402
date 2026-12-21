@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderName, RETRY_AFTER, SET_COOKIE,
@@ -15,17 +15,21 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
 use encore_db::{
-    DbError, LockReceiptResult, NewPendingReceipt, ReceiptRecord, TenantApiKeyRecord, TenantRecord,
-    is_demo_wallet_provider, max_active_api_keys_for_provider,
+    DbError, LockReceiptResult, NewPaymentReservation, NewPendingReceipt, ReceiptRecord,
+    ReserveReservationResult, TenantApiKeyRecord, TenantRecord, is_demo_wallet_provider,
+    max_active_api_keys_for_provider,
 };
 use encore_receipt::{
-    OwnershipChallenge, ReceiptStatus, canonical_challenge_message, compute_request_fingerprint,
-    compute_sha256_hex, verify_challenge_signature,
+    OwnershipChallenge, ReceiptStatus, canonical_challenge_message, compute_job_result_bytes,
+    compute_request_fingerprint, compute_request_fingerprint_v2, compute_sha256_hex,
+    fingerprint_matches, job_compute_units, normalize_content_type, verify_challenge_signature,
 };
+use encore_stellar::xdr_auth::VerifiedTransferAuth;
 use encore_stellar::{
-    PaymentPayload, PaymentRequirements, PaymentRequirementsExtra, ResourceInfo,
-    STELLAR_TESTNET_NETWORK, STELLAR_TESTNET_USDC_SAC, SettleRequest, SettleResponse, StellarError,
-    StellarRpcClient, decode_transaction_envelope, extract_exact_transfer,
+    ExecutionMode, IdempotencyExtension, PaymentPayload, PaymentRequirements,
+    PaymentRequirementsExtensions, PaymentRequirementsExtra, ResourceInfo, STELLAR_TESTNET_NETWORK,
+    STELLAR_TESTNET_USDC_SAC, SettleRequest, SettleResponse, StellarError, StellarRpcClient,
+    decode_transaction_envelope, extract_exact_transfer, verify_usdc_payment_funding,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,8 +47,13 @@ const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
 const PAYMENT_REQUIRED_HEADER: &str = "payment-required";
 const PAYMENT_RESPONSE_HEADER: &str = "payment-response";
 const PAYMENT_ID_HEADER: &str = "x-payment-id";
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const ENCORE_PAYMENT_ID_HEADER: &str = "x-encore-payment-id";
 const ENCORE_DIGEST_HEADER: &str = "x-encore-digest";
+const ENCORE_REPLAY_HEADER: &str = "x-encore-replay";
+const ENCORE_EXECUTION_MODE_HEADER: &str = "x-encore-execution-mode";
+const ENCORE_IDEMPOTENCY_MODE_HEADER: &str = "x-encore-idempotency-mode";
+const ENCORE_PROFILE_HEADER: &str = "x-encore-profile";
 const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
 
 const RECOVERY_CHALLENGE_TTL_SECONDS: i64 = 120;
@@ -69,6 +78,27 @@ const DEMO_SDK_MJS: &str = include_str!("../../../sdk/js/encore402.mjs");
 struct PaidEndpointSpec {
     path: &'static str,
     description: &'static str,
+    execution_mode: ExecutionMode,
+    compute_units: u64,
+    body_limit_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+struct PaidComputeInput {
+    rpc: StellarRpcClient,
+    payment_id: String,
+    request_fingerprint: String,
+    request_body: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+struct PaidRequestContext {
+    headers: HeaderMap,
+    body: Bytes,
+    request_fingerprint: String,
+    legacy_request_fingerprint: Option<String>,
+    effective_compute_units: u64,
+    spec: PaidEndpointSpec,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,6 +123,9 @@ pub(crate) struct PublicReceiptResponse {
     auth_nonce: i64,
     signature_expiration_ledger: i64,
     start_ledger: i64,
+    execution_mode: String,
+    compute_units: i32,
+    payload_ready: bool,
     payload_sha256: String,
     settled_tx_hash: Option<String>,
     settled_ledger: Option<i64>,
@@ -808,19 +841,45 @@ pub async fn get_fee_stats(
     let spec = PaidEndpointSpec {
         path: "/api/fee-stats",
         description: "Live Stellar Testnet Soroban fee stats snapshot (0.01 USDC)",
+        execution_mode: ExecutionMode::ComputeBeforeSettle,
+        compute_units: 1,
+        body_limit_bytes: 0,
+    };
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let request_fingerprint = compute_request_fingerprint_v2(
+        method.as_str(),
+        uri.path(),
+        uri.query(),
+        content_type.as_deref(),
+        &[],
+    );
+    let legacy_request_fingerprint =
+        Some(compute_request_fingerprint("GET", uri.path(), uri.query()));
+    let context = PaidRequestContext {
+        headers,
+        body: Bytes::new(),
+        request_fingerprint,
+        legacy_request_fingerprint,
+        effective_compute_units: spec.compute_units,
+        spec,
     };
 
-    handle_paid_get(state, uri, headers, spec, |rpc| async move {
-        let stats = rpc
+    handle_paid_request(state, context, |input| async move {
+        let stats = input
+            .rpc
             .get_fee_stats()
             .await
             .map_err(|err| format!("failed to fetch Stellar fee stats: {err}"))?;
-        Ok(json!({
+        serde_json::to_vec(&json!({
             "endpoint": "/api/fee-stats",
             "network": STELLAR_TESTNET_NETWORK,
             "capturedAt": Utc::now().to_rfc3339(),
             "feeStats": stats,
         }))
+        .map_err(|err| format!("failed to serialize fee stats: {err}"))
     })
     .await
 }
@@ -838,40 +897,223 @@ pub async fn get_ledger_head(
     let spec = PaidEndpointSpec {
         path: "/api/ledger-head",
         description: "Live Stellar Testnet latest ledger head snapshot (0.01 USDC)",
+        execution_mode: ExecutionMode::ComputeBeforeSettle,
+        compute_units: 1,
+        body_limit_bytes: 0,
+    };
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let request_fingerprint = compute_request_fingerprint_v2(
+        method.as_str(),
+        uri.path(),
+        uri.query(),
+        content_type.as_deref(),
+        &[],
+    );
+    let legacy_request_fingerprint =
+        Some(compute_request_fingerprint("GET", uri.path(), uri.query()));
+    let context = PaidRequestContext {
+        headers,
+        body: Bytes::new(),
+        request_fingerprint,
+        legacy_request_fingerprint,
+        effective_compute_units: spec.compute_units,
+        spec,
     };
 
-    handle_paid_get(state, uri, headers, spec, |rpc| async move {
-        let head = rpc
+    handle_paid_request(state, context, |input| async move {
+        let head = input
+            .rpc
             .get_latest_ledger()
             .await
             .map_err(|err| format!("failed to fetch Stellar latest ledger: {err}"))?;
-        Ok(json!({
+        serde_json::to_vec(&json!({
             "endpoint": "/api/ledger-head",
             "network": STELLAR_TESTNET_NETWORK,
             "capturedAt": Utc::now().to_rfc3339(),
             "ledgerHead": head,
         }))
+        .map_err(|err| format!("failed to serialize ledger head: {err}"))
     })
     .await
 }
 
-async fn handle_paid_get<F, Fut>(
-    state: SellerState,
+pub async fn create_job(
+    State(state): State<SellerState>,
+    method: Method,
     uri: Uri,
     headers: HeaderMap,
-    spec: PaidEndpointSpec,
+    body: Body,
+) -> Response<Body> {
+    if method != Method::POST {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let body_limit = state.config.paid_post_body_limit_bytes;
+    if let Some(content_length) = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        && content_length > body_limit
+    {
+        return payload_too_large_response(body_limit);
+    }
+    let body_bytes = match axum::body::to_bytes(body, body_limit).await {
+        Ok(bytes) => bytes,
+        Err(_) => return payload_too_large_response(body_limit),
+    };
+    if body_bytes.len() > body_limit {
+        return payload_too_large_response(body_limit);
+    }
+
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    if normalize_content_type(content_type.as_deref()) != "application/json" {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(json!({
+                "error": "unsupported_media_type",
+                "message": "Paid POST /api/jobs requires Content-Type: application/json"
+            })),
+        )
+            .into_response();
+    }
+    if let Err(err) = serde_json::from_slice::<Value>(&body_bytes) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_json_body",
+                "message": format!("Request body must be valid bounded JSON: {err}")
+            })),
+        )
+            .into_response();
+    }
+
+    let spec = PaidEndpointSpec {
+        path: "/api/jobs",
+        description: "Deterministic paid job result with body-bound idempotency (0.01 USDC)",
+        execution_mode: ExecutionMode::SettleBeforeCompute,
+        compute_units: 64,
+        body_limit_bytes: body_limit as u64,
+    };
+    let effective_compute_units = job_compute_units(body_bytes.len());
+    let request_fingerprint = compute_request_fingerprint_v2(
+        method.as_str(),
+        uri.path(),
+        uri.query(),
+        content_type.as_deref(),
+        &body_bytes,
+    );
+    let context = PaidRequestContext {
+        headers,
+        body: body_bytes,
+        request_fingerprint,
+        legacy_request_fingerprint: None,
+        effective_compute_units,
+        spec,
+    };
+
+    handle_paid_request(state, context, |input| async move {
+        compute_job_result_bytes(
+            &input.payment_id,
+            &input.request_fingerprint,
+            &input.request_body,
+        )
+    })
+    .await
+}
+
+fn payload_too_large_response(limit: usize) -> Response<Body> {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(json!({
+            "error": "payload_too_large",
+            "message": format!("Paid POST request body exceeds the {limit}-byte limit"),
+            "body_limit_bytes": limit
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_paid_request<F, Fut>(
+    state: SellerState,
+    context: PaidRequestContext,
     compute_payload: F,
 ) -> Response<Body>
 where
-    F: FnOnce(StellarRpcClient) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
 {
+    let idempotency_mode = state.facilitator_compat.idempotency_mode.as_str();
+    let execution_mode = context.spec.execution_mode.as_str();
+    let mut resp = handle_paid_request_inner(state, context, compute_payload).await;
+    let headers = resp.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(idempotency_mode) {
+        headers.insert(
+            HeaderName::from_static(ENCORE_IDEMPOTENCY_MODE_HEADER),
+            value,
+        );
+    }
+    if let Ok(value) = HeaderValue::from_str(execution_mode) {
+        headers.insert(HeaderName::from_static(ENCORE_EXECUTION_MODE_HEADER), value);
+    }
+    headers.insert(
+        HeaderName::from_static(ENCORE_PROFILE_HEADER),
+        HeaderValue::from_static(encore_stellar::IDEMPOTENCY_PROFILE_ID),
+    );
+    resp
+}
+
+async fn handle_paid_request_inner<F, Fut>(
+    state: SellerState,
+    context: PaidRequestContext,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let PaidRequestContext {
+        headers,
+        body,
+        request_fingerprint,
+        legacy_request_fingerprint,
+        effective_compute_units,
+        spec,
+    } = context;
+
+    if effective_compute_units == 0
+        || effective_compute_units > spec.compute_units
+        || effective_compute_units > state.config.max_compute_units_per_payment
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "compute_budget_exceeded",
+                "message": "Request exceeds the declared compute budget for this endpoint",
+                "compute_units": effective_compute_units,
+                "endpoint_compute_budget": spec.compute_units,
+                "max_compute_units_per_payment": state.config.max_compute_units_per_payment
+            })),
+        )
+            .into_response();
+    }
+
     let resource = ResourceInfo {
         url: format!("https://{}{}", state.config.domain, spec.path),
         description: spec.description.to_string(),
         mime_type: "application/json".to_string(),
     };
 
+    let idempotency_extension = IdempotencyExtension::new(
+        spec.execution_mode,
+        spec.body_limit_bytes,
+        effective_compute_units,
+    );
     let requirements = PaymentRequirements {
         scheme: "exact".to_string(),
         network: STELLAR_TESTNET_NETWORK.to_string(),
@@ -881,6 +1123,9 @@ where
         max_timeout_seconds: 60,
         extra: PaymentRequirementsExtra {
             are_fees_sponsored: true,
+            extensions: Some(PaymentRequirementsExtensions {
+                idempotency: Some(idempotency_extension),
+            }),
         },
     };
 
@@ -894,13 +1139,13 @@ where
         return payment_required_response(&resource, &requirements, None);
     };
 
-    let payment_id = match extract_payment_id(&headers) {
+    let payment_id = match extract_idempotency_key(&headers) {
         Ok(id) => id,
-        Err(reason) => {
+        Err((code, reason)) => {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({
-                    "error": "invalid_payment_id",
+                    "error": code,
                     "message": reason
                 })),
             )
@@ -981,25 +1226,30 @@ where
         );
     }
 
-    let request_fingerprint = compute_request_fingerprint("GET", uri.path(), uri.query());
-
     // Fast-path idempotency check before calling /verify or computing again.
     match state.db.get_receipt(&payment_id).await {
         Ok(Some(existing)) => {
-            if existing.request_fingerprint != request_fingerprint
-                || existing.payer_address != auth.from
+            if !fingerprint_matches(
+                &existing.request_fingerprint,
+                &request_fingerprint,
+                legacy_request_fingerprint.as_deref(),
+            ) || existing.payer_address != auth.from
             {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "request_conflict",
-                        "payment_id": payment_id,
-                        "message": "payment_id already exists for a different request or payer"
-                    })),
-                )
-                    .into_response();
+                return idempotency_key_reuse_response(
+                    &payment_id,
+                    &existing.status,
+                    &existing.request_fingerprint,
+                    &request_fingerprint,
+                );
             }
-            return existing_receipt_response(existing);
+            return existing_paid_request_response(
+                &state,
+                existing,
+                spec,
+                &headers,
+                compute_payload,
+            )
+            .await;
         }
         Ok(None) => {}
         Err(err) => {
@@ -1055,26 +1305,232 @@ where
         }
     }
 
-    // 4. Fetch start_ledger and compute the paid resource bytes ONCE.
-    let latest_ledger = match state.rpc.get_latest_ledger().await {
-        Ok(ledger) => ledger,
+    // 4. Strict preflight: simulate the exact envelope with authMode=enforce, enforce
+    // authorization expiry safety margin, then verify payer balance and recipient trustline.
+    let simulation = match state
+        .rpc
+        .simulate_transaction_enforced(&payment_payload.payload.transaction)
+        .await
+    {
+        Ok(simulation) => simulation,
+        Err(StellarError::SimulationFailed(reason)) => {
+            warn!(payment_id = %payment_id, reason = %reason, "preflight simulation rejected payment");
+            return payment_required_response(
+                &resource,
+                &requirements,
+                Some(format!("preflight simulation failed: {reason}")),
+            );
+        }
         Err(err) => {
-            warn!(payment_id = %payment_id, error = %err, "failed to fetch start_ledger");
+            warn!(payment_id = %payment_id, error = %err, "preflight simulation unavailable");
             return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
                     "error": "stellar_rpc_unavailable",
-                    "message": "Failed to fetch current Stellar ledger"
+                    "message": "Preflight simulation unavailable; payment was not computed"
                 })),
             )
                 .into_response();
         }
     };
-    let start_ledger = i64::from(latest_ledger.sequence);
 
-    let payload_value = match compute_payload(state.rpc.clone()).await {
-        Ok(val) => val,
+    let latest_ledger = if simulation.latest_ledger > 0 {
+        simulation.latest_ledger
+    } else {
+        match state.rpc.get_latest_ledger().await {
+            Ok(ledger) => ledger.sequence,
+            Err(err) => {
+                warn!(payment_id = %payment_id, error = %err, "failed to fetch latest ledger");
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "stellar_rpc_unavailable",
+                        "message": "Failed to fetch current Stellar ledger"
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let minimum_expiration = latest_ledger.saturating_add(state.config.expiry_safety_ledger_margin);
+    if auth.signature_expiration_ledger <= minimum_expiration {
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!(
+                "authorization expires too soon: expiration ledger {} must exceed latest ledger {} plus safety margin {} ledgers",
+                auth.signature_expiration_ledger,
+                latest_ledger,
+                state.config.expiry_safety_ledger_margin
+            )),
+        );
+    }
+    let start_ledger = i64::from(latest_ledger);
+
+    if let Err(err) =
+        verify_usdc_payment_funding(&state.config.horizon_url, &auth.from, &auth.to, auth.amount)
+            .await
+    {
+        warn!(payment_id = %payment_id, error = %err, "preflight balance/trustline check failed");
+        return payment_required_response(
+            &resource,
+            &requirements,
+            Some(format!("preflight balance/trustline check failed: {err}")),
+        );
+    }
+
+    // 5. Atomically reserve single-flight capacity in PostgreSQL before any paid work.
+    let reservation = NewPaymentReservation {
+        payment_id: payment_id.clone(),
+        auth_entry_fingerprint: auth.auth_entry_fingerprint.clone(),
+        payer_address: auth.from.clone(),
+        auth_nonce: auth.nonce,
+        request_fingerprint: request_fingerprint.clone(),
+        execution_mode: spec.execution_mode.as_str().to_string(),
+        compute_units: effective_compute_units as i32,
+        ttl_seconds: state.config.reservation_ttl_seconds,
+        max_active_per_payer: state.config.max_active_reservations_per_payer,
+    };
+    match state.db.reserve_payment(&reservation).await {
+        Ok(ReserveReservationResult::Reserved(_)) => {}
+        Ok(ReserveReservationResult::SameRequestInFlight(existing_reservation)) => {
+            match state.db.get_receipt(&payment_id).await {
+                Ok(Some(existing_receipt)) => {
+                    return existing_paid_request_response(
+                        &state,
+                        existing_receipt,
+                        spec,
+                        &headers,
+                        compute_payload,
+                    )
+                    .await;
+                }
+                _ => {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "reservation_in_flight",
+                            "status": "in_flight",
+                            "do_not_repay": true,
+                            "payment_id": payment_id,
+                            "request_fingerprint": existing_reservation.request_fingerprint,
+                            "message": "An identical paid request is already in flight; do not pay again"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        Ok(ReserveReservationResult::DifferentRequest(existing_reservation)) => {
+            return idempotency_key_reuse_response(
+                &payment_id,
+                &existing_reservation.status,
+                &existing_reservation.request_fingerprint,
+                &request_fingerprint,
+            );
+        }
+        Ok(ReserveReservationResult::DuplicateAuthorization(detail)) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "duplicate_authorization",
+                    "do_not_repay": true,
+                    "message": format!("payment authorization already reserved: {detail}")
+                })),
+            )
+                .into_response();
+        }
+        Ok(ReserveReservationResult::PayerLimitReached { active, max_active }) => {
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": "payer_reservation_limit",
+                    "status": "throttled",
+                    "do_not_repay": true,
+                    "active_reservations": active,
+                    "max_active_reservations": max_active,
+                    "message": "Payer has reached the active reservation cap; retry after the current reservation completes or expires"
+                })),
+            )
+                .into_response();
+            if let Ok(value) =
+                HeaderValue::from_str(&state.config.reservation_ttl_seconds.max(1).to_string())
+            {
+                resp.headers_mut().insert(RETRY_AFTER, value);
+            }
+            return resp;
+        }
         Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to reserve payment");
+            return internal_error_response("Failed to reserve payment in database");
+        }
+    }
+
+    // 6. Dispatch by declared execution mode.
+    match spec.execution_mode {
+        ExecutionMode::ComputeBeforeSettle => {
+            compute_before_settle_flow(
+                &state,
+                payment_id,
+                auth,
+                payment_payload,
+                requirements,
+                &headers,
+                request_fingerprint,
+                start_ledger,
+                effective_compute_units,
+                compute_payload,
+            )
+            .await
+        }
+        ExecutionMode::SettleBeforeCompute => {
+            settle_before_compute_flow(
+                &state,
+                payment_id,
+                auth,
+                payment_payload,
+                requirements,
+                &headers,
+                request_fingerprint,
+                body.to_vec(),
+                start_ledger,
+                effective_compute_units,
+                spec,
+                compute_payload,
+            )
+            .await
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn compute_before_settle_flow<F, Fut>(
+    state: &SellerState,
+    payment_id: String,
+    auth: VerifiedTransferAuth,
+    payment_payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    headers: &HeaderMap,
+    request_fingerprint: String,
+    start_ledger: i64,
+    effective_compute_units: u64,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let payload_bytes = match compute_payload(PaidComputeInput {
+        rpc: state.rpc.clone(),
+        payment_id: payment_id.clone(),
+        request_fingerprint: request_fingerprint.clone(),
+        request_body: Vec::new(),
+    })
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = state.db.release_reservation(&payment_id).await;
             warn!(payment_id = %payment_id, error = %err, "failed to compute paid resource");
             return (
                 StatusCode::BAD_GATEWAY,
@@ -1087,18 +1543,10 @@ where
         }
     };
 
-    let payload_bytes = match serde_json::to_vec(&payload_value) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            error!(payment_id = %payment_id, error = %err, "failed to serialize payload");
-            return internal_error_response("Failed to serialize resource payload");
-        }
-    };
-
-    // 5. Encrypt payload with payment_id as AAD and lock pending receipt BEFORE calling /settle.
     let encrypted = match state.cipher.encrypt(&payload_bytes, &payment_id) {
         Ok(enc) => enc,
         Err(err) => {
+            let _ = state.db.release_reservation(&payment_id).await;
             error!(payment_id = %payment_id, error = %err, "payload encryption failed");
             return internal_error_response("Failed to encrypt payload");
         }
@@ -1112,49 +1560,70 @@ where
         network: STELLAR_TESTNET_NETWORK.to_string(),
         asset_contract: auth.contract_id.clone(),
         amount_stroops: state.config.price_stroops,
-        request_fingerprint,
+        request_fingerprint: request_fingerprint.clone(),
         auth_nonce: auth.nonce,
         signature_expiration_ledger: i64::from(auth.signature_expiration_ledger),
         auth_entry_fingerprint: auth.auth_entry_fingerprint.clone(),
         auth_intent_fingerprint: auth.auth_intent_fingerprint.clone(),
         start_ledger,
-        payload_ciphertext: encrypted.ciphertext,
-        payload_nonce: encrypted.nonce.to_vec(),
+        execution_mode: ExecutionMode::ComputeBeforeSettle.as_str().to_string(),
+        compute_units: effective_compute_units as i32,
+        compute_count: 1,
+        payload_ready: true,
+        payload_ciphertext: Some(encrypted.ciphertext),
+        payload_nonce: Some(encrypted.nonce.to_vec()),
         payload_sha256: payload_sha256.clone(),
+        request_body_ciphertext: None,
+        request_body_nonce: None,
+        request_body_sha256: None,
         retention_seconds: state.config.payload_retention_seconds,
     };
 
     let created_receipt = match state.db.lock_pending_receipt(&new_receipt).await {
         Ok(LockReceiptResult::Created(rec)) => rec,
         Ok(LockReceiptResult::Existing(rec)) => {
+            let _ = state.db.release_reservation(&payment_id).await;
             return existing_receipt_response(rec);
         }
         Err(DbError::RequestConflict { payment_id }) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            if let Ok(Some(rec)) = state.db.get_receipt(&payment_id).await {
+                return idempotency_key_reuse_response(
+                    &payment_id,
+                    &rec.status,
+                    &rec.request_fingerprint,
+                    &request_fingerprint,
+                );
+            }
             return (
                 StatusCode::CONFLICT,
                 Json(json!({
                     "error": "request_conflict",
                     "payment_id": payment_id,
-                    "message": "payment_id already exists for a different request"
+                    "do_not_repay": true
                 })),
             )
                 .into_response();
         }
         Err(DbError::DuplicateAuthorization(detail)) => {
+            let _ = state.db.release_reservation(&payment_id).await;
             return (
                 StatusCode::CONFLICT,
                 Json(json!({
                     "error": "duplicate_authorization",
+                    "do_not_repay": true,
                     "message": format!("payment authorization already locked: {detail}")
                 })),
             )
                 .into_response();
         }
         Err(err) => {
+            let _ = state.db.release_reservation(&payment_id).await;
             error!(payment_id = %payment_id, error = %err, "failed to lock pending receipt");
             return internal_error_response("Failed to persist pending payment receipt");
         }
     };
+    let _ = state.db.mark_reservation_claimed(&payment_id).await;
 
     // 6. Forward POST /settle to FACILITATOR_URL, propagating x-encore-drop-settle-reply if set.
     let settle_req = SettleRequest {
@@ -1195,7 +1664,7 @@ where
                         "facilitator /settle returned success=true without transaction hash"
                     );
                     return transition_unknown_and_respond(
-                        &state,
+                        state,
                         &created_receipt,
                         "facilitator returned success=true without transaction hash",
                     )
@@ -1210,7 +1679,7 @@ where
                         "RPC has not indexed confirmed ledger yet; deferring to reconciler"
                     );
                     return transition_unknown_and_respond(
-                        &state,
+                        state,
                         &created_receipt,
                         "settlement reported by facilitator; awaiting RPC ledger confirmation",
                     )
@@ -1229,6 +1698,7 @@ where
                     .await
                 {
                     Ok(true) => {
+                        let _ = state.db.complete_reservation(&payment_id).await;
                         info!(
                             payment_id = %payment_id,
                             settled_ledger,
@@ -1272,7 +1742,7 @@ where
                             "mark_paid_atomic failed after settlement"
                         );
                         transition_unknown_and_respond(
-                            &state,
+                            state,
                             &created_receipt,
                             "database error recording settlement",
                         )
@@ -1292,7 +1762,7 @@ where
                 );
                 // Always return 202 Accepted (do-not-repay, digest-only) once /settle was invoked
                 // so clients never double-pay while the RPC reconciler verifies on-chain finality.
-                transition_unknown_and_respond(&state, &created_receipt, &reason).await
+                transition_unknown_and_respond(state, &created_receipt, &reason).await
             }
             Err(err) => {
                 warn!(
@@ -1301,7 +1771,7 @@ where
                     "failed to decode facilitator /settle JSON response"
                 );
                 transition_unknown_and_respond(
-                    &state,
+                    state,
                     &created_receipt,
                     &format!("malformed facilitator /settle response: {err}"),
                 )
@@ -1316,7 +1786,7 @@ where
                 "facilitator /settle returned non-2xx status"
             );
             let note = format!("facilitator /settle returned HTTP {status_code}");
-            transition_unknown_and_respond(&state, &created_receipt, &note).await
+            transition_unknown_and_respond(state, &created_receipt, &note).await
         }
         Err(err) => {
             warn!(
@@ -1325,9 +1795,544 @@ where
                 "facilitator /settle transport error or timeout"
             );
             let note = format!("facilitator /settle transport error: {err}");
-            transition_unknown_and_respond(&state, &created_receipt, &note).await
+            transition_unknown_and_respond(state, &created_receipt, &note).await
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle_before_compute_flow<F, Fut>(
+    state: &SellerState,
+    payment_id: String,
+    auth: VerifiedTransferAuth,
+    payment_payload: PaymentPayload,
+    requirements: PaymentRequirements,
+    headers: &HeaderMap,
+    request_fingerprint: String,
+    request_body: Vec<u8>,
+    start_ledger: i64,
+    effective_compute_units: u64,
+    spec: PaidEndpointSpec,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let request_body_aad = format!("request_body:{payment_id}");
+    let encrypted_body = match state.cipher.encrypt(&request_body, &request_body_aad) {
+        Ok(enc) => enc,
+        Err(err) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            error!(payment_id = %payment_id, error = %err, "request body encryption failed");
+            return internal_error_response("Failed to encrypt paid request body");
+        }
+    };
+    let request_body_sha256 = compute_sha256_hex(&request_body);
+
+    let new_receipt = NewPendingReceipt {
+        payment_id: payment_id.clone(),
+        payer_address: auth.from.clone(),
+        recipient_address: auth.to.clone(),
+        network: STELLAR_TESTNET_NETWORK.to_string(),
+        asset_contract: auth.contract_id.clone(),
+        amount_stroops: state.config.price_stroops,
+        request_fingerprint: request_fingerprint.clone(),
+        auth_nonce: auth.nonce,
+        signature_expiration_ledger: i64::from(auth.signature_expiration_ledger),
+        auth_entry_fingerprint: auth.auth_entry_fingerprint.clone(),
+        auth_intent_fingerprint: auth.auth_intent_fingerprint.clone(),
+        start_ledger,
+        execution_mode: ExecutionMode::SettleBeforeCompute.as_str().to_string(),
+        compute_units: effective_compute_units as i32,
+        compute_count: 0,
+        payload_ready: false,
+        payload_ciphertext: None,
+        payload_nonce: None,
+        payload_sha256: String::new(),
+        request_body_ciphertext: Some(encrypted_body.ciphertext),
+        request_body_nonce: Some(encrypted_body.nonce.to_vec()),
+        request_body_sha256: Some(request_body_sha256),
+        retention_seconds: state.config.payload_retention_seconds,
+    };
+
+    let created_receipt = match state.db.lock_pending_receipt(&new_receipt).await {
+        Ok(LockReceiptResult::Created(rec)) => rec,
+        Ok(LockReceiptResult::Existing(rec)) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            if !fingerprint_matches(&rec.request_fingerprint, &request_fingerprint, None)
+                || rec.payer_address != auth.from
+            {
+                return idempotency_key_reuse_response(
+                    &payment_id,
+                    &rec.status,
+                    &rec.request_fingerprint,
+                    &request_fingerprint,
+                );
+            }
+            return existing_paid_request_response(state, rec, spec, headers, compute_payload)
+                .await;
+        }
+        Err(DbError::RequestConflict { payment_id }) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            if let Ok(Some(rec)) = state.db.get_receipt(&payment_id).await
+                && rec.payer_address == auth.from
+            {
+                return idempotency_key_reuse_response(
+                    &payment_id,
+                    &rec.status,
+                    &rec.request_fingerprint,
+                    &request_fingerprint,
+                );
+            }
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "request_conflict",
+                    "payment_id": payment_id,
+                    "do_not_repay": true
+                })),
+            )
+                .into_response();
+        }
+        Err(DbError::DuplicateAuthorization(detail)) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "duplicate_authorization",
+                    "do_not_repay": true,
+                    "message": format!("payment authorization already locked: {detail}")
+                })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            let _ = state.db.release_reservation(&payment_id).await;
+            error!(payment_id = %payment_id, error = %err, "failed to lock pending receipt");
+            return internal_error_response("Failed to persist pending payment receipt");
+        }
+    };
+    let _ = state.db.mark_reservation_claimed(&payment_id).await;
+
+    let settle_req = SettleRequest {
+        x402_version: payment_payload.x402_version,
+        payment_payload,
+        payment_requirements: requirements.clone(),
+    };
+    let drop_header_val = if state.config.allow_demo_fault_header {
+        headers
+            .get(HeaderName::from_static(DROP_SETTLE_REPLY_HEADER))
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    let settle_url = format!("{}/settle", state.config.facilitator_url);
+    let mut req_builder = state.http.post(&settle_url).json(&settle_req);
+    if let Some(ref flag) = drop_header_val {
+        req_builder = req_builder.header(DROP_SETTLE_REPLY_HEADER, flag);
+    }
+
+    match req_builder.send().await {
+        Ok(resp) if resp.status().is_success() => match resp.json::<SettleResponse>().await {
+            Ok(settle_resp) if settle_resp.success => {
+                let tx_hash = settle_resp
+                    .transaction
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(tx_hash) = tx_hash else {
+                    return transition_unknown_and_respond(
+                        state,
+                        &created_receipt,
+                        "facilitator returned success=true without transaction hash",
+                    )
+                    .await;
+                };
+                let settled_ledger = fetch_confirmed_ledger(&state.rpc, tx_hash).await;
+                let Some(settled_ledger) = settled_ledger else {
+                    return transition_unknown_and_respond(
+                        state,
+                        &created_receipt,
+                        "settlement reported by facilitator; awaiting RPC ledger confirmation",
+                    )
+                    .await;
+                };
+
+                match state
+                    .db
+                    .mark_paid_pending_execution(
+                        &payment_id,
+                        STELLAR_TESTNET_NETWORK,
+                        tx_hash,
+                        settled_ledger,
+                        0,
+                    )
+                    .await
+                {
+                    Ok(true) => {
+                        info!(
+                            payment_id = %payment_id,
+                            settled_ledger,
+                            "payment settled; executing paid job exactly once"
+                        );
+                        execute_settled_job(
+                            state,
+                            &payment_id,
+                            &request_fingerprint,
+                            &request_body,
+                            Some(&settle_resp),
+                            compute_payload,
+                        )
+                        .await
+                    }
+                    Ok(false) => match state.db.get_receipt(&payment_id).await {
+                        Ok(Some(rec)) => {
+                            existing_paid_request_response(
+                                state,
+                                rec,
+                                spec,
+                                headers,
+                                compute_payload,
+                            )
+                            .await
+                        }
+                        _ => (
+                            StatusCode::CONFLICT,
+                            Json(json!({
+                                "error": "receipt_state_changed",
+                                "do_not_repay": true,
+                                "payment_id": payment_id,
+                                "message": "Receipt state changed concurrently; check /api/receipts/{payment_id}."
+                            })),
+                        )
+                            .into_response(),
+                    },
+                    Err(DbError::DuplicateAuthorization(detail)) => (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "duplicate_settlement",
+                            "do_not_repay": true,
+                            "payment_id": payment_id,
+                            "message": format!("transaction already credited: {detail}")
+                        })),
+                    )
+                        .into_response(),
+                    Err(err) => {
+                        error!(
+                            payment_id = %payment_id,
+                            error = %err,
+                            "mark_paid_pending_execution failed after settlement"
+                        );
+                        transition_unknown_and_respond(
+                            state,
+                            &created_receipt,
+                            "database error recording settlement",
+                        )
+                        .await
+                    }
+                }
+            }
+            Ok(settle_resp) => {
+                let reason = settle_resp
+                    .error_message
+                    .or(settle_resp.error_reason)
+                    .unwrap_or_else(|| "facilitator /settle returned success=false".to_string());
+                transition_unknown_and_respond(state, &created_receipt, &reason).await
+            }
+            Err(err) => {
+                transition_unknown_and_respond(
+                    state,
+                    &created_receipt,
+                    &format!("malformed facilitator /settle response: {err}"),
+                )
+                .await
+            }
+        },
+        Ok(resp) => {
+            let note = format!(
+                "facilitator /settle returned HTTP {}",
+                resp.status().as_u16()
+            );
+            transition_unknown_and_respond(state, &created_receipt, &note).await
+        }
+        Err(err) => {
+            let note = format!("facilitator /settle transport error: {err}");
+            transition_unknown_and_respond(state, &created_receipt, &note).await
+        }
+    }
+}
+
+async fn execute_settled_job<F, Fut>(
+    state: &SellerState,
+    payment_id: &str,
+    request_fingerprint: &str,
+    request_body: &[u8],
+    settle_resp: Option<&SettleResponse>,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let result_bytes = match compute_payload(PaidComputeInput {
+        rpc: state.rpc.clone(),
+        payment_id: payment_id.to_string(),
+        request_fingerprint: request_fingerprint.to_string(),
+        request_body: request_body.to_vec(),
+    })
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = state.db.fail_paid_execution(payment_id, &err).await;
+            let _ = state.db.complete_reservation(payment_id).await;
+            return paid_upstream_failed_response(payment_id, &err);
+        }
+    };
+
+    let encrypted = match state.cipher.encrypt(&result_bytes, payment_id) {
+        Ok(enc) => enc,
+        Err(err) => {
+            let reason = format!("failed to encrypt job result: {err}");
+            let _ = state.db.fail_paid_execution(payment_id, &reason).await;
+            let _ = state.db.complete_reservation(payment_id).await;
+            return paid_upstream_failed_response(payment_id, &reason);
+        }
+    };
+
+    match state
+        .db
+        .complete_paid_execution(
+            payment_id,
+            &encrypted.ciphertext,
+            &encrypted.nonce,
+            &encrypted.sha256_hex,
+        )
+        .await
+    {
+        Ok(true) => {
+            let _ = state.db.complete_reservation(payment_id).await;
+            paid_execution_response(payment_id, &encrypted.sha256_hex, result_bytes, settle_resp)
+        }
+        Ok(false) => match state.db.get_receipt(payment_id).await {
+            Ok(Some(rec)) => replay_paid_receipt_response(state, &rec).await,
+            _ => execution_pending_response(payment_id),
+        },
+        Err(err) => {
+            error!(payment_id = %payment_id, error = %err, "failed to store executed job result");
+            execution_pending_response(payment_id)
+        }
+    }
+}
+
+async fn existing_paid_request_response<F, Fut>(
+    state: &SellerState,
+    rec: ReceiptRecord,
+    spec: PaidEndpointSpec,
+    headers: &HeaderMap,
+    compute_payload: F,
+) -> Response<Body>
+where
+    F: FnOnce(PaidComputeInput) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let _ = headers;
+    if spec.execution_mode == ExecutionMode::ComputeBeforeSettle {
+        return existing_receipt_response(rec);
+    }
+
+    match rec.status.as_str() {
+        "paid" => {
+            if !rec.payload_ready {
+                return execution_pending_response(&rec.payment_id);
+            }
+            replay_paid_receipt_response(state, &rec).await
+        }
+        "paid_upstream_failed" => {
+            let request_body = match decrypt_receipt_request_body(state, &rec) {
+                Ok(body) => body,
+                Err(err) => {
+                    error!(payment_id = %rec.payment_id, error = %err, "failed to decrypt request body for execution retry");
+                    return internal_error_response("Failed to decrypt stored request body");
+                }
+            };
+            match state.db.claim_paid_execution_retry(&rec.payment_id).await {
+                Ok(true) => {
+                    info!(payment_id = %rec.payment_id, "retrying paid execution without repayment");
+                    execute_settled_job(
+                        state,
+                        &rec.payment_id,
+                        &rec.request_fingerprint,
+                        &request_body,
+                        None,
+                        compute_payload,
+                    )
+                    .await
+                }
+                Ok(false) => match state.db.get_receipt(&rec.payment_id).await {
+                    Ok(Some(updated)) if updated.status == ReceiptStatus::Paid.as_str() => {
+                        replay_paid_receipt_response(state, &updated).await
+                    }
+                    _ => execution_pending_response(&rec.payment_id),
+                },
+                Err(err) => {
+                    error!(payment_id = %rec.payment_id, error = %err, "failed to claim execution retry");
+                    internal_error_response("Failed to claim paid execution retry")
+                }
+            }
+        }
+        "paid_pending_execution" => execution_pending_response(&rec.payment_id),
+        _ => existing_receipt_response(rec),
+    }
+}
+
+fn decrypt_receipt_request_body(
+    state: &SellerState,
+    rec: &ReceiptRecord,
+) -> Result<Vec<u8>, String> {
+    let ciphertext = rec
+        .request_body_ciphertext
+        .as_deref()
+        .ok_or_else(|| "missing encrypted request body".to_string())?;
+    let nonce = rec
+        .request_body_nonce
+        .as_deref()
+        .ok_or_else(|| "missing request body nonce".to_string())?;
+    let aad = format!("request_body:{}", rec.payment_id);
+    let body = state
+        .cipher
+        .decrypt(ciphertext, nonce, &aad)
+        .map_err(|err| err.to_string())?;
+    if let Some(expected) = rec.request_body_sha256.as_deref()
+        && compute_sha256_hex(&body) != expected
+    {
+        return Err("request body digest mismatch".to_string());
+    }
+    Ok(body)
+}
+
+async fn replay_paid_receipt_response(state: &SellerState, rec: &ReceiptRecord) -> Response<Body> {
+    if rec.status != ReceiptStatus::Paid.as_str() || !rec.payload_ready {
+        return execution_pending_response(&rec.payment_id);
+    }
+    if rec.payload_expires_at <= Utc::now() {
+        return payload_purged_response(rec);
+    }
+    let (Some(ciphertext), Some(nonce)) = (&rec.payload_ciphertext, &rec.payload_nonce) else {
+        return payload_purged_response(rec);
+    };
+    let plaintext = match state.cipher.decrypt(ciphertext, nonce, &rec.payment_id) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            error!(payment_id = %rec.payment_id, error = %err, "stored payload decryption failed");
+            return internal_error_response("Failed to decrypt stored payload");
+        }
+    };
+    if compute_sha256_hex(&plaintext) != rec.payload_sha256 {
+        error!(payment_id = %rec.payment_id, "stored payload digest mismatch");
+        return internal_error_response("Stored payload integrity verification failed");
+    }
+    let mut resp = Response::new(Body::from(plaintext));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Ok(value) = HeaderValue::from_str(&rec.payment_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_PAYMENT_ID_HEADER), value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&rec.payload_sha256) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_DIGEST_HEADER), value);
+    }
+    resp.headers_mut()
+        .insert(ENCORE_REPLAY_HEADER, HeaderValue::from_static("true"));
+    resp
+}
+
+fn paid_execution_response(
+    payment_id: &str,
+    payload_sha256: &str,
+    payload_bytes: Vec<u8>,
+    settle_resp: Option<&SettleResponse>,
+) -> Response<Body> {
+    let mut resp = Response::new(Body::from(payload_bytes));
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Some(settle_resp) = settle_resp
+        && let Ok(encoded) = serde_json::to_vec(settle_resp)
+        && let Ok(value) = HeaderValue::from_str(&BASE64_STANDARD.encode(encoded))
+    {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(PAYMENT_RESPONSE_HEADER), value);
+    }
+    if let Ok(value) = HeaderValue::from_str(payment_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_PAYMENT_ID_HEADER), value);
+    }
+    if let Ok(value) = HeaderValue::from_str(payload_sha256) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static(ENCORE_DIGEST_HEADER), value);
+    }
+    resp
+}
+
+fn execution_pending_response(payment_id: &str) -> Response<Body> {
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "error": "execution_pending",
+            "status": "paid_pending_execution",
+            "payment_id": payment_id,
+            "paid": true,
+            "do_not_repay": true,
+            "message": "Payment is settled and execution is pending. Do not repay; replay the identical request or wait for the reconciler."
+        })),
+    )
+        .into_response()
+}
+
+fn paid_upstream_failed_response(payment_id: &str, reason: &str) -> Response<Body> {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({
+            "error": "paid_upstream_failed",
+            "status": "paid_upstream_failed",
+            "payment_id": payment_id,
+            "paid": true,
+            "do_not_repay": true,
+            "retryable": true,
+            "message": "Payment settled but upstream execution failed. Do not repay; replay the identical request with the same idempotency key to retry execution without a second settlement.",
+            "last_error": reason
+        })),
+    )
+        .into_response()
+}
+
+fn idempotency_key_reuse_response(
+    payment_id: &str,
+    status: &str,
+    stored_request_fingerprint: &str,
+    request_fingerprint: &str,
+) -> Response<Body> {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({
+            "error": "idempotency_key_reuse",
+            "status": status,
+            "payment_id": payment_id,
+            "do_not_repay": true,
+            "body_mismatch": true,
+            "stored_request_fingerprint": stored_request_fingerprint,
+            "request_fingerprint": request_fingerprint,
+            "message": "Idempotency key was already used with a different request fingerprint (body, content-type, query, or payer differs). Use a new payment key; do not repay this one."
+        })),
+    )
+        .into_response()
 }
 
 pub async fn get_receipt(
@@ -2159,22 +3164,68 @@ pub async fn claim_recovery(
         .into_response()
 }
 
-fn extract_payment_id(headers: &HeaderMap) -> Result<String, &'static str> {
-    let header_name = HeaderName::from_static(PAYMENT_ID_HEADER);
-    let Some(raw) = headers.get(&header_name) else {
-        return Err("X-Payment-Id header is required for paid requests");
+fn extract_idempotency_key(headers: &HeaderMap) -> Result<String, (&'static str, &'static str)> {
+    let payment_id = headers
+        .get(HeaderName::from_static(PAYMENT_ID_HEADER))
+        .map(|raw| {
+            raw.to_str()
+                .map_err(|_| ("invalid_payment_id", "X-Payment-Id must be valid UTF-8"))
+                .map(str::trim)
+        })
+        .transpose()?
+        .filter(|value| !value.is_empty());
+    let idempotency_key = headers
+        .get(HeaderName::from_static(IDEMPOTENCY_KEY_HEADER))
+        .map(|raw| {
+            raw.to_str()
+                .map_err(|_| {
+                    (
+                        "invalid_idempotency_key",
+                        "Idempotency-Key must be valid UTF-8",
+                    )
+                })
+                .map(str::trim)
+        })
+        .transpose()?
+        .filter(|value| !value.is_empty());
+
+    let key = match (payment_id, idempotency_key) {
+        (Some(payment_id), Some(idempotency_key)) => {
+            if payment_id != idempotency_key {
+                return Err((
+                    "idempotency_key_mismatch",
+                    "X-Payment-Id and Idempotency-Key headers are both present and must match",
+                ));
+            }
+            payment_id
+        }
+        (Some(payment_id), None) => payment_id,
+        (None, Some(idempotency_key)) => idempotency_key,
+        (None, None) => {
+            return Err((
+                "invalid_payment_id",
+                "X-Payment-Id or Idempotency-Key header is required for paid requests",
+            ));
+        }
     };
-    let s = raw
-        .to_str()
-        .map_err(|_| "X-Payment-Id must be valid UTF-8")?
-        .trim();
-    if s.is_empty() {
-        return Err("X-Payment-Id header must not be empty");
+    if key.is_empty() {
+        return Err((
+            "invalid_payment_id",
+            "Idempotency key header must not be empty",
+        ));
     }
-    if s.len() > 128 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("X-Payment-Id must be 1..=128 non-whitespace printable characters");
+    if key.len() > 128 || key.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err((
+            "invalid_payment_id",
+            "Idempotency key must be 1..=128 non-whitespace printable characters",
+        ));
     }
-    Ok(s.to_string())
+    Ok(key.to_string())
+}
+
+#[cfg(test)]
+fn extract_payment_id(headers: &HeaderMap) -> Result<String, &'static str> {
+    extract_idempotency_key(headers).map_err(|(_, message)| message)
 }
 
 async fn fetch_confirmed_ledger(rpc: &StellarRpcClient, tx_hash: &str) -> Option<i64> {
@@ -2370,6 +3421,9 @@ pub(crate) fn receipt_to_public_response(rec: ReceiptRecord) -> PublicReceiptRes
         auth_nonce: rec.auth_nonce,
         signature_expiration_ledger: rec.signature_expiration_ledger,
         start_ledger: rec.start_ledger,
+        execution_mode: rec.execution_mode,
+        compute_units: rec.compute_units,
+        payload_ready: rec.payload_ready,
         payload_sha256: rec.payload_sha256,
         settled_tx_hash: rec.settled_tx_hash,
         settled_ledger: rec.settled_ledger,
@@ -2672,6 +3726,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idempotency_key_accepts_alias_and_rejects_mismatch() {
+        let mut payment_id_only = HeaderMap::new();
+        payment_id_only.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_static("pay-1"),
+        );
+        assert_eq!(extract_idempotency_key(&payment_id_only).unwrap(), "pay-1");
+
+        let mut alias_only = HeaderMap::new();
+        alias_only.insert(
+            HeaderName::from_static(IDEMPOTENCY_KEY_HEADER),
+            HeaderValue::from_static("job-1"),
+        );
+        assert_eq!(extract_idempotency_key(&alias_only).unwrap(), "job-1");
+
+        let mut both_same = HeaderMap::new();
+        both_same.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_static("pay-1"),
+        );
+        both_same.insert(
+            HeaderName::from_static(IDEMPOTENCY_KEY_HEADER),
+            HeaderValue::from_static("pay-1"),
+        );
+        assert_eq!(extract_idempotency_key(&both_same).unwrap(), "pay-1");
+
+        let mut both_differ = HeaderMap::new();
+        both_differ.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_static("pay-1"),
+        );
+        both_differ.insert(
+            HeaderName::from_static(IDEMPOTENCY_KEY_HEADER),
+            HeaderValue::from_static("pay-2"),
+        );
+        let err = extract_idempotency_key(&both_differ).unwrap_err();
+        assert_eq!(err.0, "idempotency_key_mismatch");
+
+        let missing = HeaderMap::new();
+        assert!(extract_idempotency_key(&missing).is_err());
+
+        let long_key = "a".repeat(129);
+        let mut too_long = HeaderMap::new();
+        too_long.insert(
+            HeaderName::from_static(PAYMENT_ID_HEADER),
+            HeaderValue::from_str(&long_key).unwrap(),
+        );
+        assert!(extract_idempotency_key(&too_long).is_err());
+    }
+
+    #[test]
+    fn profile_error_responses_follow_the_wire_contract() {
+        let reuse = idempotency_key_reuse_response("pay-1", "paid", "stored-fp", "new-fp");
+        assert_eq!(reuse.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let failed = paid_upstream_failed_response("pay-1", "boom");
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
+
+        let pending = execution_pending_response("pay-1");
+        assert_eq!(pending.status(), StatusCode::ACCEPTED);
+    }
+
+    #[test]
+    fn job_endpoint_spec_declares_settle_before_compute() {
+        let body_limit = crate::config::DEFAULT_PAID_POST_BODY_LIMIT_BYTES;
+        assert_eq!(body_limit, 131_072);
+
+        let spec = PaidEndpointSpec {
+            path: "/api/jobs",
+            description: "Deterministic paid job result with body-bound idempotency (0.01 USDC)",
+            execution_mode: ExecutionMode::SettleBeforeCompute,
+            compute_units: 64,
+            body_limit_bytes: body_limit as u64,
+        };
+        assert_eq!(spec.path, "/api/jobs");
+        assert_eq!(spec.execution_mode, ExecutionMode::SettleBeforeCompute);
+        assert_eq!(spec.execution_mode.as_str(), "settle_before_compute");
+        assert_eq!(spec.compute_units, 64);
+        assert_eq!(spec.body_limit_bytes, 131_072);
+
+        // The maximum bounded POST body (128 KiB) derives 33 compute units,
+        // staying inside both the endpoint budget (64) and seller default (64).
+        let max_units = job_compute_units(body_limit);
+        assert_eq!(max_units, 33);
+        assert!(max_units <= spec.compute_units);
+        assert!(spec.compute_units <= crate::config::DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT);
+    }
+
+    #[test]
     fn extract_payment_id_requires_non_empty_header() {
         let empty_headers = HeaderMap::new();
         assert!(extract_payment_id(&empty_headers).is_err());
@@ -2925,11 +4068,18 @@ mod tests {
             encryption_key: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
                 .to_string(),
             stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
+            horizon_url: "https://horizon-testnet.stellar.org".to_string(),
             facilitator_url: "http://127.0.0.1:4021".to_string(),
             seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
             domain: "localhost:4020".to_string(),
             payload_retention_seconds: 600,
             price_stroops: 100_000,
+            max_compute_units_per_payment: crate::config::DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT,
+            expiry_safety_ledger_margin: crate::config::DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN,
+            reservation_ttl_seconds: crate::config::DEFAULT_RESERVATION_TTL_SECONDS,
+            max_active_reservations_per_payer:
+                crate::config::DEFAULT_MAX_ACTIVE_RESERVATIONS_PER_PAYER,
+            paid_post_body_limit_bytes: crate::config::DEFAULT_PAID_POST_BODY_LIMIT_BYTES,
             allow_demo_fault_header: false,
             demo_buyer_url: None,
             evidence_dir: "evidence".to_string(),
@@ -3133,9 +4283,16 @@ mod tests {
             auth_entry_fingerprint: entry_fp.to_string(),
             auth_intent_fingerprint: format!("intent-{pid}"),
             start_ledger: 100,
-            payload_ciphertext: vec![1, 2, 3],
-            payload_nonce: vec![0; 12],
+            execution_mode: "compute_before_settle".to_string(),
+            compute_units: 1,
+            compute_count: 1,
+            payload_ready: true,
+            payload_ciphertext: Some(vec![1, 2, 3]),
+            payload_nonce: Some(vec![0; 12]),
             payload_sha256: "00".repeat(32),
+            request_body_ciphertext: None,
+            request_body_nonce: None,
+            request_body_sha256: None,
             retention_seconds: 600,
         };
         let pid_a = format!("pay-ten-a-{}", uuid::Uuid::new_v4().simple());
