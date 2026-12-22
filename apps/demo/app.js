@@ -1946,7 +1946,7 @@
           return;
         }
 
-        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202) {
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202 && state.orderA.http_status !== 502) {
           stopTimers();
           setWireStep(1, "error", `HTTP ${state.orderA.http_status}`);
           showError(
@@ -3044,7 +3044,7 @@
           return;
         }
 
-        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202) {
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202 && state.orderA.http_status !== 502) {
           stopTimers();
           setDashStep(1, "error", `HTTP ${state.orderA.http_status}`);
           setBadge("dash-a-badge", "rose", `✕ HTTP ${state.orderA.http_status}`);
