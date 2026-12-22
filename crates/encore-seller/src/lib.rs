@@ -121,6 +121,43 @@ fn retry_after_seconds(deque: &VecDeque<Instant>, now: Instant, window: Duration
     ceil_secs.max(1)
 }
 
+/// Bounded in-memory store of completed A2A tasks so `tasks/get` can return
+/// a task previously created by `tasks/send`/`message/send` in this process.
+/// Tasks complete synchronously; the store only retains recent results.
+#[derive(Debug, Clone, Default)]
+pub struct A2aTaskStore {
+    tasks: Arc<Mutex<HashMap<String, serde_json::Value>>>,
+}
+
+pub const A2A_TASK_STORE_MAX: usize = 256;
+
+impl A2aTaskStore {
+    pub fn insert(&self, task: serde_json::Value) {
+        let Some(id) = task.get("id").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if tasks.len() >= A2A_TASK_STORE_MAX
+            && !tasks.contains_key(id)
+            && let Some(evict) = tasks.keys().next().cloned()
+        {
+            tasks.remove(&evict);
+        }
+        tasks.insert(id.to_string(), task);
+    }
+
+    pub fn get(&self, id: &str) -> Option<serde_json::Value> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .cloned()
+    }
+}
+
 #[derive(Clone)]
 pub struct SellerState {
     pub config: Arc<SellerConfig>,
@@ -133,6 +170,7 @@ pub struct SellerState {
     pub http: Client,
     pub demo_run_limiter: IpRateLimiter,
     pub auth_guest_limiter: IpRateLimiter,
+    pub a2a_tasks: A2aTaskStore,
 }
 
 impl SellerState {
@@ -186,6 +224,7 @@ impl SellerState {
                 Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
                 RATE_LIMIT_MAX_TRACKED_IPS,
             ),
+            a2a_tasks: A2aTaskStore::default(),
         })
     }
 
@@ -220,6 +259,7 @@ impl SellerState {
                 Duration::from_secs(RATE_LIMIT_WINDOW_SECONDS),
                 RATE_LIMIT_MAX_TRACKED_IPS,
             ),
+            a2a_tasks: A2aTaskStore::default(),
         }
     }
 

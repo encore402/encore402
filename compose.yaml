@@ -48,6 +48,8 @@ services:
     environment:
       SELLER_BIND_ADDR: ${SELLER_BIND_ADDR:-0.0.0.0:4020}
       FACILITATOR_URL: ${FACILITATOR_URL:-http://proxy:4021}
+      # Advertised to external agents in MCP/A2A offers; never the internal proxy.
+      PUBLIC_FACILITATOR_URL: ${PUBLIC_FACILITATOR_URL:-https://testnet.rail402.dev}
       STELLAR_HORIZON_URL: ${STELLAR_HORIZON_URL:-https://horizon-testnet.stellar.org}
       MAX_COMPUTE_UNITS_PER_PAYMENT: ${MAX_COMPUTE_UNITS_PER_PAYMENT:-64}
       PAYMENT_EXPIRY_SAFETY_LEDGER_MARGIN: ${PAYMENT_EXPIRY_SAFETY_LEDGER_MARGIN:-4}
