@@ -105,6 +105,7 @@ pub struct ReceiptRecord {
     pub updated_at: DateTime<Utc>,
     pub payload_expires_at: DateTime<Utc>,
     pub tenant_id: Option<String>,
+    pub status_history: serde_json::Value,
 }
 
 impl ReceiptRecord {

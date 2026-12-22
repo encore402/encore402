@@ -20,7 +20,7 @@ const RECEIPT_COLUMNS: &str = "\
     request_body_ciphertext, request_body_nonce, request_body_sha256, \
     execution_claimed_at, execution_attempts, settled_tx_hash, \
     settled_ledger, settled_op_index, compute_count, recovery_count, \
-    last_error, created_at, updated_at, payload_expires_at, tenant_id";
+    last_error, created_at, updated_at, payload_expires_at, tenant_id, status_history";
 
 const RESERVATION_COLUMNS: &str = "\
     reservation_id, payment_id, auth_entry_fingerprint, payer_address, auth_nonce, \
@@ -121,14 +121,15 @@ impl EncoreDb {
                 execution_mode, compute_units, compute_count, payload_ready,
                 payload_ciphertext, payload_nonce, payload_sha256,
                 request_body_ciphertext, request_body_nonce, request_body_sha256,
-                payload_expires_at
+                payload_expires_at, status_history
             ) VALUES (
                 $1, $2, $3, $4, $5,
                 $6, $7, $8, $9,
                 $10, $11, $12, $13,
                 $14, $15, $16, $17,
                 $18, $19, $20,
-                $21, $22, $23, $24
+                $21, $22, $23, $24,
+                jsonb_build_array(jsonb_build_object('status', $13::text, 'at', NOW()))
             )
             RETURNING {RECEIPT_COLUMNS}"
         );
@@ -426,6 +427,7 @@ impl EncoreDb {
         let sql = format!(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 last_error = COALESCE($3, last_error),
                 updated_at = NOW()
             WHERE payment_id = $1
@@ -464,6 +466,7 @@ impl EncoreDb {
         let res = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 settled_tx_hash = $3,
                 settled_ledger = $4,
                 settled_op_index = $5,
@@ -511,6 +514,7 @@ impl EncoreDb {
         let res = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 settled_tx_hash = $3,
                 settled_ledger = $4,
                 settled_op_index = $5,
@@ -554,6 +558,7 @@ impl EncoreDb {
         let done = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 payload_ciphertext = $3,
                 payload_nonce = $4,
                 payload_sha256 = $5,
@@ -584,6 +589,7 @@ impl EncoreDb {
         let done = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 payload_ready = FALSE,
                 last_error = $3,
                 updated_at = NOW()
@@ -603,6 +609,7 @@ impl EncoreDb {
         let done = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 execution_claimed_at = NOW(),
                 execution_attempts = execution_attempts + 1,
                 last_error = NULL,
@@ -676,6 +683,7 @@ impl EncoreDb {
         let done = sqlx::query(
             "UPDATE receipts
             SET status = $2,
+                status_history = CASE WHEN status = $2::text THEN status_history ELSE status_history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', NOW())) END,
                 last_error = $3,
                 updated_at = NOW()
             WHERE payment_id = $1

@@ -10,6 +10,7 @@ authors.workspace = true
 chrono = { workspace = true }
 encore-receipt = { path = "../encore-receipt" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

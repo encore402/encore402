@@ -66,10 +66,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence-ci-out
+          POST_ARGS=()
+          if [ -f evidence/post_jobs.json ]; then
+            POST_ARGS=(--post-evidence evidence/post_jobs.json)
+          fi
           if [ -f crates/encore-verify/Cargo.toml ]; then
-            cargo run --locked -p encore-verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+            cargo run --locked -p encore-verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json "${POST_ARGS[@]}" | tee evidence-ci-out/summary.txt
           else
-            cargo run --locked -p encore-stellar --bin encore_verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json | tee evidence-ci-out/summary.txt
+            cargo run --locked -p encore-stellar --bin encore_verify -- --manifest evidence/manifest.json --report evidence-ci-out/report.json "${POST_ARGS[@]}" | tee evidence-ci-out/summary.txt
           fi
           {
             echo "## Encore402 Independent Stellar RPC Evidence Report"
