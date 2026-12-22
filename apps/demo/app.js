@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const POLL_INTERVAL_MS = 1500;
+  const POLL_INTERVAL_MS = 500;
   const POLL_TIMEOUT_MS = 45000;
   const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -196,6 +196,66 @@
       }
     }
     return { status: resp.status, ok: resp.ok, json, rawText: text };
+  }
+
+
+  // Demo runs are asynchronous jobs. The old synchronous POST held the
+  // request open for the whole live execution, so a transport drop
+  // (proxy close / IncompleteRead) rendered as a failed run while the
+  // server was still processing and settling. Now the client generates
+  // an idempotent run_id, POST returns 202 immediately, and this helper
+  // polls the job. If the POST response itself is lost, it polls the
+  // same run_id (and only re-POSTs the same id if the server never saw
+  // it) -- never a second execution, never a false failure screen.
+  async function runDemoJob(payload) {
+    const runId =
+      window.crypto && window.crypto.randomUUID
+        ? window.crypto.randomUUID()
+        : `run-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    const body = JSON.stringify({ ...payload, run_id: runId });
+    const deadline = performance.now() + 180000;
+    let postAttempts = 0;
+    let accepted = false;
+
+    while (performance.now() < deadline) {
+      if (!accepted) {
+        postAttempts += 1;
+        try {
+          const res = await fetchJson("/api/demo/run", { method: "POST", body });
+          if (res.status === 202) {
+            accepted = true;
+          } else if (res.json && res.json.order_a) {
+            return res; // legacy synchronous server
+          } else {
+            return res; // real rejection (429/503/...), not transport
+          }
+        } catch {
+          // Transport dropped: the server may already be processing.
+          // Fall through to polling the same run_id below.
+          accepted = true;
+        }
+      }
+
+      try {
+        const st = await fetchJson(`/api/demo/run/${encodeURIComponent(runId)}`);
+        if (st.json && st.json.run_status === "completed") {
+          return {
+            status: st.json.result_status,
+            ok: st.json.result_status >= 200 && st.json.result_status < 300,
+            json: st.json.result,
+            rawText: "",
+          };
+        }
+        if (st.status === 404 && postAttempts < 3) {
+          // Server never saw the POST (or restarted): re-POST same id.
+          accepted = false;
+        }
+      } catch {
+        // Transient poll failure; keep polling, run continues server-side.
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+    throw new Error("Demo run still processing after 180s; do not re-run, check receipts.");
   }
 
   async function computeClientSha256Hex(payloadObj, rawPayloadText) {
@@ -1932,12 +1992,9 @@
       }, 100);
 
       try {
-        const res = await fetchJson("/api/demo/run", {
-          method: "POST",
-          body: JSON.stringify({
-            endpoint: state.endpoint,
-            mode: "drop_reply",
-          }),
+        const res = await runDemoJob({
+          endpoint: state.endpoint,
+          mode: "drop_reply",
         });
         if (state.runSeq !== mySeq) return;
 
@@ -2908,13 +2965,10 @@
       appendTrace("422 START", `POST /api/demo/run endpoint=/api/jobs mode=body_mismatch payment_id=${state.lastPostPaymentId || "(fresh paid POST first)"}`);
       setDashStatus("amber", "Running 422 body-mismatch: same Idempotency-Key, different JSON body — expecting 422 idempotency_key_reuse with zero recompute...");
       try {
-        const res = await fetchJson("/api/demo/run", {
-          method: "POST",
-          body: JSON.stringify({
-            endpoint: "/api/jobs",
-            mode: "body_mismatch",
-            payment_id: state.lastPostPaymentId || undefined,
-          }),
+        const res = await runDemoJob({
+          endpoint: "/api/jobs",
+          mode: "body_mismatch",
+          payment_id: state.lastPostPaymentId || undefined,
         });
         if (!res.ok || !res.json) {
           if (res.json?.error === "payment_id_not_held" || res.json?.error === "post_job_not_paid_yet") {
@@ -3019,12 +3073,9 @@
       }, 100);
 
       try {
-        const res = await fetchJson("/api/demo/run", {
-          method: "POST",
-          body: JSON.stringify({
-            endpoint: state.endpoint,
-            mode: state.mode,
-          }),
+        const res = await runDemoJob({
+          endpoint: state.endpoint,
+          mode: state.mode,
         });
         if (state.runSeq !== mySeq) return;
 

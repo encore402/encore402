@@ -1374,6 +1374,7 @@ async fn tool_run_testnet_recovery(
         endpoint: Some(endpoint.to_string()),
         mode: Some(mode.to_string()),
         payment_id,
+        run_id: None,
     };
 
     match execute_demo_run_for_tenant(
@@ -1381,6 +1382,7 @@ async fn tool_run_testnet_recovery(
         &rate_limit_key,
         Some(&auth.tenant.tenant_id),
         req,
+        false,
     )
     .await
     {

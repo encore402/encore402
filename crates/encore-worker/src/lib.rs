@@ -262,13 +262,50 @@ pub async fn reconcile_once(
                     }
                 }
                 ReconcileOutcome::Incomplete { reason } => {
-                    tracing::warn!(
-                        payment_id = %rec.payment_id,
-                        %reason,
-                        "reconciliation incomplete; will retry next cycle"
-                    );
-                    let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
-                    stats.still_pending += 1;
+                    // An incomplete scan must not pin a receipt pending
+                    // forever: once the authorization is expired on-ledger
+                    // it can never settle, so escalate like NotFound does.
+                    // Previously a never-settling twin stayed Incomplete
+                    // (page budget) every cycle and blocked the batch.
+                    if is_authorization_expired(
+                        report.latest_ledger,
+                        expectation.signature_expiration_ledger,
+                    ) {
+                        tracing::warn!(
+                            payment_id = %rec.payment_id,
+                            %reason,
+                            latest_ledger = report.latest_ledger,
+                            signature_expiration_ledger =
+                                expectation.signature_expiration_ledger,
+                            "escalating expired receipt after incomplete scan"
+                        );
+                        match db
+                            .mark_escalated(
+                                &rec.payment_id,
+                                "authorization expired on ledger; scan incomplete",
+                            )
+                            .await
+                        {
+                            Ok(true) => stats.escalated += 1,
+                            Ok(false) => {}
+                            Err(err) => {
+                                tracing::warn!(
+                                    payment_id = %rec.payment_id,
+                                    error = %err,
+                                    "mark_escalated failed for expired receipt; continuing batch"
+                                );
+                                stats.still_pending += 1;
+                            }
+                        }
+                    } else {
+                        tracing::warn!(
+                            payment_id = %rec.payment_id,
+                            %reason,
+                            "reconciliation incomplete; will retry next cycle"
+                        );
+                        let _ = db.touch_reconcile_attempt(&rec.payment_id).await;
+                        stats.still_pending += 1;
+                    }
                 }
             },
             Err(err) => {

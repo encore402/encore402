@@ -383,7 +383,7 @@ For least privilege, API key management routes (`/api/tenant/api-keys*`) require
 | Method & Path | Description |
 | :--- | :--- |
 | `GET /api/demo/status` | Report live Testnet demo buyer readiness, USDC SAC address, pricing (`0.01 USDC`), and service health. |
-| `POST /api/demo/run` | Orchestrate a real Stellar Testnet paid call (normal or dropped `/settle` Order A + twin unpaid negative control Order B), attaching receipts to the caller's tenant if signed in. **Per-IP rate limited (`HTTP 429 Too Many Requests`)** to protect the shared Testnet demo buyer's USDC balance. |
+| `POST /api/demo/run` | Start a real Stellar Testnet paid call as an async job (returns `202` with an idempotent client `run_id`; poll `GET /api/demo/run/{run_id}`, and poll the same id instead of re-running if the POST transport drops): (normal or dropped `/settle` Order A + twin unpaid negative control Order B), attaching receipts to the caller's tenant if signed in. **Per-IP rate limited (`HTTP 429 Too Many Requests`)** to protect the shared Testnet demo buyer's USDC balance. |
 | `POST /api/demo/recover` | Trigger Ed25519 challenge-response claim for a reconciled demo receipt without initiating any second on-chain transfer. Subject to per-IP rate limiting (`HTTP 429`). |
 
 Example programmatic tenant query with an `enc_live_...` key:

@@ -172,6 +172,11 @@ pub struct DemoRunRequest {
     /// idempotency key for the 422 attempt when the demo buyer still holds it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payment_id: Option<String>,
+    /// Client-generated idempotency id for the async demo job. If the
+    /// POST transport drops, the client polls this id instead of
+    /// re-running. Never forwarded to the demo buyer.
+    #[serde(default, skip_serializing)]
+    pub run_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -544,6 +549,26 @@ pub(crate) async fn check_body_mismatch_reuse_ownership(
     }
 }
 
+fn validate_demo_run_id(raw: &str) -> Option<String> {
+    let id = raw.trim();
+    if (8..=128).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+/// Starts a live demo run as an asynchronous job and returns 202
+/// immediately. The previous synchronous handler held this request open
+/// for the entire Testnet execution; a transport drop in that window
+/// (proxy close / client IncompleteRead) looked like a failed run in
+/// the UI while the server kept processing and settling. The client
+/// supplies an idempotent `run_id` and polls `GET /api/demo/run/{id}`;
+/// replaying the POST with the same id never executes twice.
 pub async fn demo_run(
     State(state): State<SellerState>,
     extensions: Extensions,
@@ -552,14 +577,46 @@ pub async fn demo_run(
 ) -> Response<Body> {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let client_ip = extract_client_ip_with_peer(&headers, peer);
+
+    let run_id = match req.run_id.as_deref() {
+        Some(raw) => match validate_demo_run_id(raw) {
+            Some(id) => id,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "invalid_run_id",
+                        "message": "run_id must be 8..=128 chars of [A-Za-z0-9_-]"
+                    })),
+                )
+                    .into_response();
+            }
+        },
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+
+    // Idempotent replay first: a lost POST response must not consume
+    // rate-limit budget or execute again.
+    if state.demo_jobs.get(&run_id).is_some() {
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "run_id": run_id,
+                "run_status": "running",
+                "poll_url": format!("/api/demo/run/{run_id}"),
+                "message": "Demo run already accepted; poll poll_url for the result. Do not re-run."
+            })),
+        )
+            .into_response();
+    }
+
     if let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(&client_ip) {
         return rate_limit_exceeded_response("/api/demo/run", retry_after_seconds);
     }
 
-    let base_url = match require_demo_buyer_url(&state) {
-        Ok(url) => url,
-        Err(resp) => return resp,
-    };
+    if let Err(resp) = require_demo_buyer_url(&state) {
+        return resp;
+    }
 
     // Resolve optional authenticated tenant session or API key so live demo runs attach to the caller's private ledger.
     let session_tenant_id = match resolve_cookie_or_api_key_tenant(&state, &headers).await {
@@ -571,65 +628,113 @@ pub async fn demo_run(
         }
     };
 
-    if let Err((status, body)) =
-        check_body_mismatch_reuse_ownership(&state, &req, session_tenant_id.as_deref()).await
+    if !state
+        .demo_jobs
+        .insert_running(&run_id, session_tenant_id.clone())
     {
-        return (status, Json(body)).into_response();
+        // Idempotent replay (or store full): never execute twice for one
+        // run_id. The client polls the existing job.
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "run_id": run_id,
+                "run_status": "running",
+                "poll_url": format!("/api/demo/run/{run_id}"),
+                "message": "Demo run already accepted; poll poll_url for the result. Do not re-run."
+            })),
+        )
+            .into_response();
     }
 
-    let url = format!("{base_url}/run");
-    let mut resp = match state
-        .http
-        .post(&url)
-        .timeout(DEMO_RUN_TIMEOUT)
-        .json(&req)
-        .send()
+    let job_state = state.clone();
+    let job_run_id = run_id.clone();
+    tokio::spawn(async move {
+        let (status, body) = match execute_demo_run_for_tenant(
+            &job_state,
+            &client_ip,
+            session_tenant_id.as_deref(),
+            req,
+            true,
+        )
         .await
-    {
-        Ok(resp) => resp,
-        Err(err) => {
-            warn!(error = %err, "demo buyer POST /run failed");
-            return demo_buyer_bad_gateway("Failed to execute demo run via demo buyer");
-        }
+        {
+            Ok(result) => (result.status, result.body),
+            Err((status, body)) => (status, body),
+        };
+        job_state
+            .demo_jobs
+            .complete(&job_run_id, status.as_u16(), body);
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "run_id": run_id,
+            "run_status": "running",
+            "poll_url": format!("/api/demo/run/{run_id}"),
+            "message": "Demo run accepted; poll poll_url for the result."
+        })),
+    )
+        .into_response()
+}
+
+pub async fn demo_run_status(
+    State(state): State<SellerState>,
+    headers: HeaderMap,
+    Path(run_id): Path<String>,
+) -> Response<Body> {
+    let Some(entry) = state.demo_jobs.get(&run_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "demo_run_not_found",
+                "run_id": run_id,
+                "message": "Unknown or expired demo run id"
+            })),
+        )
+            .into_response();
     };
 
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let content_type = resp
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| HeaderValue::from_str(s).ok())
-        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
-
-    let bytes = match read_bounded_demo_body(&mut resp).await {
-        Ok(b) => b,
-        Err(reason) => {
-            warn!(reason, "failed reading bounded demo buyer response body");
-            return demo_buyer_bad_gateway("Demo buyer response could not be read");
-        }
-    };
-
-    if let Some(tenant_id) = session_tenant_id {
-        for payment_id in extract_demo_run_payment_ids(&bytes) {
-            if let Err(err) = state
-                .db
-                .attach_receipt_to_tenant(&payment_id, &tenant_id)
-                .await
-            {
-                warn!(
-                    payment_id = %payment_id,
-                    tenant_id = %tenant_id,
-                    error = %err,
-                    "failed to attach demo run receipt to tenant"
-                );
-            }
+    if let Some(owner) = entry.owner_tenant_id.as_deref() {
+        let caller = match resolve_cookie_or_api_key_tenant(&state, &headers).await {
+            Ok(Some(auth)) => Some(auth.tenant.tenant_id),
+            _ => None,
+        };
+        if caller.as_deref() != Some(owner) {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "demo_run_not_found",
+                    "run_id": run_id,
+                    "message": "Unknown or expired demo run id"
+                })),
+            )
+                .into_response();
         }
     }
 
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = status;
-    response.headers_mut().insert(CONTENT_TYPE, content_type);
-    response
+    if entry.completed {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "run_id": run_id,
+                "run_status": "completed",
+                "result_status": entry.result_status,
+                "result": entry.result.unwrap_or(Value::Null),
+            })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "run_id": run_id,
+                "run_status": "running",
+                "poll_url": format!("/api/demo/run/{run_id}"),
+            })),
+        )
+            .into_response()
+    }
 }
 
 pub async fn demo_recover(
@@ -693,8 +798,11 @@ pub(crate) async fn execute_demo_run_for_tenant(
     rate_limit_key: &str,
     tenant_id: Option<&str>,
     req: DemoRunRequest,
+    rate_limit_already_recorded: bool,
 ) -> Result<DemoRunExecResult, (StatusCode, Value)> {
-    if let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(rate_limit_key) {
+    if !rate_limit_already_recorded
+        && let Err(retry_after_seconds) = state.demo_run_limiter.check_and_record(rate_limit_key)
+    {
         return Err((
             StatusCode::TOO_MANY_REQUESTS,
             json!({

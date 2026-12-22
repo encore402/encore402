@@ -198,6 +198,92 @@ impl A2aTaskStore {
     }
 }
 
+/// One asynchronous demo run. `POST /api/demo/run` used to hold the HTTP
+/// request open for the whole live Testnet execution (10-35s, longer when
+/// queued behind another run on the single demo wallet). Any transport
+/// hiccup in that window (proxy/Cloudflare close, client IncompleteRead)
+/// surfaced in the UI as a failed run even though the server was still
+/// processing and had already settled. Runs are now jobs: POST returns
+/// 202 immediately with a client-supplied idempotent `run_id`, execution
+/// continues server-side, and the UI polls `GET /api/demo/run/{run_id}`.
+/// If the POST response itself is lost, the client polls the same
+/// `run_id` instead of re-running (and never double-charges).
+#[derive(Debug, Clone)]
+pub struct DemoJobEntry {
+    pub completed: bool,
+    pub result_status: u16,
+    pub result: Option<serde_json::Value>,
+    pub owner_tenant_id: Option<String>,
+    pub created_at: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DemoJobStore {
+    jobs: Arc<Mutex<HashMap<String, DemoJobEntry>>>,
+}
+
+pub const DEMO_JOB_STORE_MAX: usize = 256;
+pub const DEMO_JOB_TTL: Duration = Duration::from_secs(600);
+
+impl DemoJobStore {
+    /// Registers a running job. Returns false when the id already exists
+    /// (idempotent replay: caller must not execute again).
+    pub fn insert_running(&self, id: &str, owner_tenant_id: Option<String>) -> bool {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.retain(|_, entry| entry.created_at.elapsed() < DEMO_JOB_TTL);
+        if jobs.contains_key(id) {
+            return false;
+        }
+        if jobs.len() >= DEMO_JOB_STORE_MAX
+            && let Some(evict) = jobs
+                .iter()
+                .filter(|(_, entry)| entry.completed)
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(key, _)| key.clone())
+        {
+            jobs.remove(&evict);
+        }
+        if jobs.len() >= DEMO_JOB_STORE_MAX {
+            return false;
+        }
+        jobs.insert(
+            id.to_string(),
+            DemoJobEntry {
+                completed: false,
+                result_status: 202,
+                result: None,
+                owner_tenant_id,
+                created_at: Instant::now(),
+            },
+        );
+        true
+    }
+
+    pub fn complete(&self, id: &str, result_status: u16, result: serde_json::Value) {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = jobs.get_mut(id) {
+            entry.completed = true;
+            entry.result_status = result_status;
+            entry.result = Some(result);
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<DemoJobEntry> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .filter(|entry| entry.created_at.elapsed() < DEMO_JOB_TTL)
+            .cloned()
+    }
+}
+
 #[derive(Clone)]
 pub struct SellerState {
     pub config: Arc<SellerConfig>,
@@ -211,6 +297,7 @@ pub struct SellerState {
     pub demo_run_limiter: IpRateLimiter,
     pub auth_guest_limiter: IpRateLimiter,
     pub a2a_tasks: A2aTaskStore,
+    pub demo_jobs: DemoJobStore,
 }
 
 impl SellerState {
@@ -265,6 +352,7 @@ impl SellerState {
                 RATE_LIMIT_MAX_TRACKED_IPS,
             ),
             a2a_tasks: A2aTaskStore::default(),
+            demo_jobs: DemoJobStore::default(),
         })
     }
 
@@ -300,6 +388,7 @@ impl SellerState {
                 RATE_LIMIT_MAX_TRACKED_IPS,
             ),
             a2a_tasks: A2aTaskStore::default(),
+            demo_jobs: DemoJobStore::default(),
         }
     }
 
@@ -351,6 +440,7 @@ pub fn build_router(state: SellerState) -> Router {
         .route("/encore402-icon.svg", get(handlers::demo_icon_svg))
         .route("/api/demo/status", get(handlers::demo_status))
         .route("/api/demo/run", post(handlers::demo_run))
+        .route("/api/demo/run/{run_id}", get(handlers::demo_run_status))
         .route("/api/demo/recover", post(handlers::demo_recover))
         .route("/api/auth/challenge", post(handlers::auth_challenge))
         .route("/api/auth/verify", post(handlers::auth_verify))
@@ -425,5 +515,21 @@ mod tests {
             assert!(limiter.tracked_ip_count() <= 4);
         }
         assert_eq!(limiter.tracked_ip_count(), 4);
+    }
+
+    #[test]
+    fn demo_job_store_is_idempotent_per_run_id() {
+        let store = DemoJobStore::default();
+        assert!(store.insert_running("run-12345678", None));
+        // Replay with the same run_id must not execute twice.
+        assert!(!store.insert_running("run-12345678", None));
+        let running = store.get("run-12345678").unwrap();
+        assert!(!running.completed);
+        store.complete("run-12345678", 200, serde_json::json!({"ok": true}));
+        let done = store.get("run-12345678").unwrap();
+        assert!(done.completed);
+        assert_eq!(done.result_status, 200);
+        assert_eq!(done.result.unwrap()["ok"], true);
+        assert!(store.get("run-unknown").is_none());
     }
 }
