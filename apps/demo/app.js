@@ -1335,7 +1335,7 @@
       const x = padLeft + idx * slotW + (slotW - barW) / 2;
       const y = padTop + plotH - barH;
 
-      const fill = !passed ? "#fb7185" : isRestart ? "#fbbf24" : "#34d399";
+      const fill = !passed ? "#fb7185" : isRestart || isNegativeControlLocked(t) ? "#fbbf24" : "#34d399";
 
       const g = svgEl("g");
       const title = svgEl("title");
@@ -2034,7 +2034,7 @@
 
           const sub = el("landing-bench-subtitle");
           if (sub) {
-            sub.textContent = `Median recovery ${medianSec}s (<30s SLA) · ${negLocked}/${negTotal} twin unpaid orders strictly locked (409)${restartTrial ? ` · Trial #${restartTrial} survived a mid-flight seller & worker restart` : ""}. This 20/20 is the GET regression; POST /api/jobs has its own separate 5/5 evidence run below.`;
+            sub.textContent = `Median recovery ${medianSec}s (<30s SLA) · ${negLocked}/${negTotal} twin unpaid orders strictly locked (409)${restartTrial ? ` · Trial #${restartTrial} survived a mid-flight seller & worker restart` : ""}. This ${passed}/${total} is the GET regression; POST /api/jobs has its own separate 5/5 evidence run below.`;
           }
           const heroStat = el("hero-median-stat");
           if (heroStat) {
@@ -3209,7 +3209,7 @@
       const cases = Array.isArray(postEv?.cases) ? postEv.cases : [];
       if (badge) {
         badge.textContent = postEv
-          ? `✓ ${postEv.passed_cases}/${postEv.total_cases} POST PASSED ON TESTNET`
+          ? `${postEv.all_passed ? "✓" : "✕"} ${postEv.passed_cases}/${postEv.total_cases} POST ${postEv.all_passed ? "PASSED" : "FAILED"} ON TESTNET`
           : "UNAVAILABLE";
         badge.className = `pill-badge${postEv?.all_passed ? " is-emerald" : ""}`;
       }
@@ -3450,7 +3450,7 @@
           tbody.replaceChildren();
           const tr = document.createElement("tr");
           const td = document.createElement("td");
-          td.colSpan = 6;
+          td.colSpan = 7;
           td.className = "mono";
           td.style.color = "var(--rose)";
           td.textContent = `Could not load receipts (HTTP ${res.status}).`;
@@ -4125,6 +4125,10 @@
       if (progressFill) {
         const pct = ((currentIdx + 1) / slides.length) * 100;
         progressFill.style.width = `${pct.toFixed(1)}%`;
+      }
+      const stage = document.querySelector(".pitch-stage");
+      if (stage && stage.getBoundingClientRect().top < 0) {
+        stage.scrollIntoView({ block: "start" });
       }
     }
 
