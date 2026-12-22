@@ -4250,17 +4250,17 @@ code {
 
 .pitch-stage {
   position: relative;
-  height: 600px;
+  height: auto;
   min-height: 600px;
-  max-height: 600px;
-  overflow-y: auto;
+  max-height: none;
+  overflow-y: visible;
   border-radius: var(--radius-xl);
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   padding: 38px 48px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   box-shadow: 0 28px 70px -28px rgba(0, 0, 0, 0.85);
 }
 

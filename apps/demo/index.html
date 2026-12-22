@@ -85,7 +85,7 @@
               <span class="readout-sep" aria-hidden="true">·</span>
               <span class="readout-label">With</span>
               <strong class="readout-emerald"
-                >$0.01 · <span id="hero-median-stat">3.7s median</span></strong
+                >$0.01 · <span id="hero-median-stat">3.5s median</span></strong
               >
             </p>
           </div>
@@ -945,8 +945,8 @@
               20 consecutive dropped replies on live Stellar Testnet. 20 recovered.
             </h2>
             <p id="landing-bench-subtitle">
-              Median recovery 3.67s (&lt;30s SLA) · 5/5 twin unpaid orders strictly locked (409) ·
-              Trial #10 survived a mid-flight seller &amp; worker restart. This 20/20 is the GET
+              Median recovery 3.51s, max 10.03s (&lt;30s SLA) · 5/5 twin unpaid orders strictly locked (409).
+              This 20/20 is the GET
               regression; POST /api/jobs has its own separate 5/5 evidence run below.
             </p>
           </div>
@@ -961,8 +961,8 @@
                     (normal)</span
                   >
                   <span
-                    ><span class="legend-dot" style="background: #fbbf24"></span>Trial #10 ·
-                    Restart Survived</span
+                    ><span class="legend-dot" style="background: #fbbf24"></span>Negative-control trial ·
+                    Order B locked (409)</span
                   >
                   <span
                     ><span class="legend-dot" style="background: rgba(255, 255, 255, 0.35)"></span
@@ -1025,13 +1025,13 @@
               <div class="bench-3d-hint" aria-hidden="true">Hover bars to inspect · Drag to orbit</div>
 
               <div id="bench-3d-restart-pin" class="bench-3d-restart-pin" hidden>
-                ★ #10 · RESTART SURVIVED
+                ★ #10 · ORDER B LOCKED 409
               </div>
 
               <div id="bench-3d-tooltip" class="bench-3d-tooltip" hidden>
                 <div class="bench-tt-title" data-tt-title>Trial #10</div>
-                <div class="bench-tt-val" data-tt-val>3,319 ms</div>
-                <div class="bench-tt-sub" data-tt-sub>Ledger 6304950</div>
+                <div class="bench-tt-val" data-tt-val>2,007 ms</div>
+                <div class="bench-tt-sub" data-tt-sub>Ledger 6372683</div>
               </div>
             </div>
 
@@ -1052,15 +1052,15 @@
               <div class="bench-tel-left">
                 <span class="bench-tel-dot" aria-hidden="true"></span>
                 <span id="bt-trial-num" class="bench-tel-num">TRIAL #10</span>
-                <span id="bt-trial-ms" class="bench-tel-ms is-amber">3,319 ms (3.32s)</span>
+                <span id="bt-trial-ms" class="bench-tel-ms is-amber">2,007 ms (2.01s)</span>
                 <span class="bench-tel-sep" aria-hidden="true">·</span>
-                <span id="bt-trial-ledger" class="bench-tel-meta">Ledger 6304950</span>
+                <span id="bt-trial-ledger" class="bench-tel-meta">Ledger 6372683</span>
                 <span class="bench-tel-sep" aria-hidden="true">·</span>
-                <span id="bt-trial-tx" class="bench-tel-meta">tx 7184c9ec…1d5208</span>
+                <span id="bt-trial-tx" class="bench-tel-meta">tx d2b0bfe0…70af</span>
               </div>
               <div class="bench-tel-right">
                 <span id="bt-trial-badge" class="pill-badge is-amber"
-                  >★ MID-FLIGHT RESTART SURVIVED</span
+                  >🔒 ORDER B LOCKED · 409</span
                 >
                 <a
                   id="bt-trial-link"
@@ -1083,7 +1083,7 @@
                 <span class="pill-badge is-emerald">GET 20/20 PASSED (100%)</span>
                 <span class="pill-badge is-emerald">POST 5/5 SEPARATE RUN</span>
                 <span class="pill-badge is-emerald">5/5 ORDER B LOCKED (409)</span>
-                <span class="pill-badge is-amber">TRIAL #10 RESTART SURVIVED</span>
+                <span class="pill-badge is-amber">MEDIAN 3.51s · MAX 10.03s</span>
               </div>
             </div>
 

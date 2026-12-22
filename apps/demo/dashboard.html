@@ -846,7 +846,7 @@
                     </thead>
                     <tbody id="tenant-receipts-tbody">
                       <tr>
-                        <td colspan="7" class="mono" style="color: var(--text-muted)">
+                        <td colspan="6" class="mono" style="color: var(--text-muted)">
                           Loading tenant receipts...
                         </td>
                       </tr>
@@ -1132,7 +1132,6 @@
                       <th>Trial</th>
                       <th>Status</th>
                       <th>Recovery</th>
-                      <th>Mid-Flight Restart</th>
                       <th>Order B (409)</th>
                       <th>Settled Ledger</th>
                       <th>Settled Tx Hash</th>
@@ -1140,7 +1139,7 @@
                   </thead>
                   <tbody id="dash-trials-tbody">
                     <tr>
-                      <td colspan="7" class="mono" style="color: var(--text-muted)">
+                      <td colspan="6" class="mono" style="color: var(--text-muted)">
                         Loading regression_trials...
                       </td>
                     </tr>
@@ -1158,7 +1157,7 @@
                       20× table above is the GET regression only.
                     </p>
                   </div>
-                  <span id="dash-post-ev-badge" class="pill-badge">LOADING...</span>
+                  <span id="dash-post-ev-badge" class="pill-badge is-emerald">LOADING...</span>
                 </div>
                 <div class="table-scroll">
                   <table class="clean-table" aria-label="POST jobs evidence cases">
@@ -1238,7 +1237,11 @@
           <div class="footer-col">
             <h3 class="footer-col-title">Protocol &amp; Proof</h3>
             <ul class="footer-col-list">
-              <li><a href="/#benchmark">20× Testnet Benchmark</a></li>
+              <li><a href="/#benchmark">20× GET Testnet Benchmark</a></li>
+              <li><a href="/#post-jobs">POST /api/jobs · 5/5 Evidence · 422</a></li>
+              <li><a href="https://github.com/encore402/encore402/blob/main/SPEC.md" target="_blank" rel="noopener noreferrer">SPEC.md — Idempotency Profile v1 ↗</a></li>
+              <li><a href="/docs#api-reference">MCP (POST /mcp)</a></li>
+              <li><a href="/.well-known/agent.json" target="_blank" rel="noopener noreferrer">A2A Agent Card ↗</a></li>
               <li>
                 <a
                   href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"
