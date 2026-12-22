@@ -18,8 +18,11 @@ use encore_receipt::{
     OwnershipChallenge, compute_job_result_bytes, compute_request_fingerprint_v2,
     compute_sha256_hex, job_compute_units, sign_challenge,
 };
+use encore_stellar::reconcile::{PendingAuthExpectation, evaluate_candidate_match};
 use encore_stellar::types::{ExecutionMode, PaymentRequirements, ResourceInfo};
-use encore_stellar::xdr_auth::signing_key_to_g_address;
+use encore_stellar::xdr_auth::{
+    decode_transaction_envelope, extract_exact_transfer, signing_key_to_g_address,
+};
 use encore_stellar::{DEFAULT_TESTNET_RPC_URL, STELLAR_TESTNET_NETWORK, StellarRpcClient};
 use rand::rngs::OsRng;
 use reqwest::Client;
@@ -50,6 +53,10 @@ const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const POST_BODY_CONTENT_TYPE: &str = "application/json";
 const ORDER_B_SKIP_UPSTREAM: &str = "skip-upstream";
 const POST_EVIDENCE_ENV: &str = "POST_EVIDENCE";
+const POST_ONLY_ENV: &str = "POST_ONLY";
+const POST_EVIDENCE_OUT_ENV: &str = "POST_EVIDENCE_OUT";
+const DEFAULT_POST_EVIDENCE_OUT: &str = "evidence/post_jobs.json";
+const RECOVERY_STATUS_POLL_INTERVAL_MS: u64 = 50;
 
 #[derive(Debug, Serialize)]
 struct NormalRunReport {
@@ -1164,6 +1171,235 @@ fn finish_post_case(
     report
 }
 
+fn env_flag(key: &str) -> bool {
+    std::env::var(key)
+        .map(|v| {
+            !matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn status_history_sequence(rec: &Value) -> Vec<String> {
+    rec.get("status_history")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|e| e.get("status").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn settlement_expectation(
+    order_label: &str,
+    receipt: &Value,
+    meta: &SignedOrderMeta,
+) -> Result<Value, String> {
+    let contract_id = receipt
+        .get("asset_contract")
+        .and_then(Value::as_str)
+        .ok_or("receipt missing asset_contract")?;
+    let payer = receipt
+        .get("payer")
+        .and_then(Value::as_str)
+        .ok_or("receipt missing payer")?;
+    let recipient = receipt
+        .get("recipient")
+        .and_then(Value::as_str)
+        .ok_or("receipt missing recipient")?;
+    let amount = receipt
+        .get("amount_stroops")
+        .and_then(Value::as_i64)
+        .ok_or("receipt missing amount_stroops")?;
+    let start_ledger = receipt
+        .get("start_ledger")
+        .and_then(Value::as_u64)
+        .ok_or("receipt missing start_ledger")?;
+    if payer != meta.payer || recipient != meta.recipient || i128::from(amount) != meta.amount {
+        return Err("signed order meta does not match receipt payer/recipient/amount".to_string());
+    }
+    if receipt.get("auth_nonce").and_then(Value::as_i64) != Some(meta.auth_nonce) {
+        return Err("signed order meta auth_nonce does not match receipt auth_nonce".to_string());
+    }
+    if receipt
+        .get("signature_expiration_ledger")
+        .and_then(Value::as_u64)
+        != Some(u64::from(meta.signature_expiration_ledger))
+    {
+        return Err(
+            "signed order meta signature_expiration_ledger does not match receipt".to_string(),
+        );
+    }
+    Ok(json!({
+        "order_label": order_label,
+        "contract_id": contract_id,
+        "payer": payer,
+        "recipient": recipient,
+        "amount": amount,
+        "nonce": meta.auth_nonce,
+        "signature_expiration_ledger": meta.signature_expiration_ledger,
+        "auth_entry_fingerprint": meta.auth_entry_fingerprint,
+        "auth_intent_fingerprint": meta.auth_intent_fingerprint,
+        "start_ledger": start_ledger,
+    }))
+}
+
+async fn observe_settlement_on_chain(
+    rpc: &StellarRpcClient,
+    tx_hash: &str,
+    expectation_json: &Value,
+) -> Result<Value, String> {
+    let expectation: PendingAuthExpectation = serde_json::from_value(expectation_json.clone())
+        .map_err(|err| format!("invalid settlement expectation: {err}"))?;
+    let tx = rpc
+        .get_transaction(tx_hash)
+        .await
+        .map_err(|err| format!("getTransaction {tx_hash} failed: {err}"))?;
+    if tx.status != "SUCCESS" {
+        return Err(format!(
+            "on-chain tx {tx_hash} status is '{}' (expected SUCCESS)",
+            tx.status
+        ));
+    }
+    let ledger = tx
+        .ledger
+        .ok_or_else(|| "getTransaction response missing on-chain ledger".to_string())?;
+    let env_b64 = tx
+        .envelope_xdr
+        .as_deref()
+        .ok_or_else(|| "getTransaction response missing envelopeXdr".to_string())?;
+    let envelope = decode_transaction_envelope(env_b64)
+        .map_err(|err| format!("envelope decode failed: {err}"))?;
+    let observed = extract_exact_transfer(&envelope)
+        .map_err(|err| format!("x402 exact transfer extraction failed: {err}"))?;
+    evaluate_candidate_match(&expectation, &observed)
+        .map_err(|reason| format!("on-chain transfer does not match expectation: {reason}"))?;
+    if !observed.is_fee_bump {
+        return Err("settled tx is not a fee-bump envelope".to_string());
+    }
+    if observed.auth_intent_fingerprint != expectation.auth_intent_fingerprint {
+        return Err("on-chain auth_intent_fingerprint does not match expectation".to_string());
+    }
+    Ok(json!({
+        "tx_hash": tx_hash,
+        "status": tx.status,
+        "ledger": ledger,
+        "is_fee_bump": observed.is_fee_bump,
+        "contract_id": observed.contract_id,
+        "from": observed.from,
+        "to": observed.to,
+        "amount": observed.amount.to_string(),
+        "auth_nonce": observed.nonce,
+        "signature_expiration_ledger": observed.signature_expiration_ledger,
+        "auth_entry_fingerprint": observed.auth_entry_fingerprint,
+        "auth_intent_fingerprint": observed.auth_intent_fingerprint,
+    }))
+}
+
+async fn poll_receipt_status_observed(
+    http: &Client,
+    seller_url: &str,
+    payment_id: &str,
+    accepted: &[&str],
+    timeout_secs: u64,
+    poll_interval: Duration,
+) -> Result<(String, Value, Vec<Value>), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut observed: Vec<Value> = Vec::new();
+    let mut last_status: Option<String> = None;
+    loop {
+        let (code, rec) = get_receipt_json(http, seller_url, payment_id).await?;
+        if code == 200
+            && let Some(status) = rec.get("status").and_then(Value::as_str)
+        {
+            if last_status.as_deref() != Some(status) {
+                observed.push(json!({
+                    "status": status,
+                    "observed_at": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                }));
+                last_status = Some(status.to_string());
+            }
+            if accepted.contains(&status) {
+                return Ok((status.to_string(), rec, observed));
+            }
+            if status == "failed" || status.starts_with("paid_upstream_failed") {
+                return Err(format!(
+                    "receipt entered terminal failure status '{status}' while waiting for {accepted:?}"
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out after {timeout_secs}s waiting for receipt status {accepted:?} (last observed {last_status:?})"
+            ));
+        }
+        tokio::time::sleep(poll_interval).await;
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct PostJobsEvidenceFile<'a> {
+    schema_version: u32,
+    network: &'a str,
+    rpc_url: &'a str,
+    seller_host: &'a str,
+    endpoint: &'a str,
+    started_at: &'a str,
+    finished_at: &'a str,
+    buyer_address: &'a str,
+    total_cases: usize,
+    passed_cases: usize,
+    all_passed: bool,
+    cases: &'a [PostCaseReport],
+}
+
+fn write_json_file(path: &str, value: &impl Serialize, what: &str) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed creating directory '{}' for {what}: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|err| format!("failed serializing {what}: {err}"))?;
+    fs::write(path, text).map_err(|err| format!("failed writing {what} to '{path}': {err}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_post_jobs_evidence(
+    path: &str,
+    post: &PostEvidenceReport,
+    started_at: &str,
+    finished_at: &str,
+    buyer_address: &str,
+    seller_host: &str,
+    rpc_url: &str,
+) -> Result<(), String> {
+    let file = PostJobsEvidenceFile {
+        schema_version: 1,
+        network: STELLAR_TESTNET_NETWORK,
+        rpc_url,
+        seller_host,
+        endpoint: &post.endpoint,
+        started_at,
+        finished_at,
+        buyer_address,
+        total_cases: post.total_cases,
+        passed_cases: post.passed_cases,
+        all_passed: post.all_passed,
+        cases: &post.cases,
+    };
+    write_json_file(path, &file, "POST evidence")
+}
+
 struct PaidPostArtifacts {
     payment_id: String,
     signature_b64: String,
@@ -1344,6 +1580,38 @@ async fn post_case_paid_replay(
                 Some(t) if is_valid_sha256_hex(t) => {}
                 _ => errors.push("receipt missing valid settled_tx_hash".to_string()),
             }
+            let paid_history = status_history_sequence(&rec);
+            details["status_transition_sequence"] = json!(paid_history);
+            if paid_history.as_slice() != ["pending_settle", "paid_pending_execution", "paid"] {
+                errors.push(format!(
+                    "receipt status_history must record pending_settle -> paid_pending_execution -> paid, got {paid_history:?}"
+                ));
+            }
+            match settlement_expectation("post_paid_200", &rec, &meta) {
+                Ok(expectation) => {
+                    details["settlement_expectation"] = expectation.clone();
+                    match tx.as_deref() {
+                        Some(hash) => {
+                            match observe_settlement_on_chain(rpc, hash, &expectation).await {
+                                Ok(observed) => {
+                                    if observed.get("ledger").and_then(Value::as_u64)
+                                        != rec.get("settled_ledger").and_then(Value::as_u64)
+                                    {
+                                        errors.push(
+                                            "on-chain ledger != receipt settled_ledger".to_string(),
+                                        );
+                                    }
+                                    details["on_chain"] = observed;
+                                }
+                                Err(err) => errors.push(err),
+                            }
+                        }
+                        None => errors
+                            .push("receipt missing settled_tx_hash for on-chain check".to_string()),
+                    }
+                }
+                Err(err) => errors.push(err),
+            }
             if errors.is_empty() {
                 artifacts = Some(PaidPostArtifacts {
                     payment_id: payment_id.clone(),
@@ -1435,6 +1703,7 @@ async fn post_case_mismatch_422(
         errors.push("422 response leaked plaintext payload".to_string());
     }
     details["new_request_fingerprint"] = json!(new_fp);
+    details["stored_request_fingerprint"] = json!(artifacts.request_fingerprint);
 
     match get_receipt_json(http, seller_url, &payment_id).await {
         Err(err) => errors.push(err),
@@ -1498,6 +1767,8 @@ async fn post_case_recovery(
         }
     };
     details["auth_entry_fingerprint"] = json!(meta.auth_entry_fingerprint);
+    details["auth_intent_fingerprint"] = json!(meta.auth_intent_fingerprint);
+    details["auth_nonce"] = json!(meta.auth_nonce);
 
     let dropped =
         match send_signed_post(http, seller_url, &payment_id, &sig, &body_bytes, Some("1")).await {
@@ -1556,14 +1827,23 @@ async fn post_case_recovery(
         errors.push("202 payload_sha256 does not match expected digest".to_string());
     }
 
-    let (_status, recovered) =
-        match wait_for_receipt_status(http, seller_url, &payment_id, &["paid"], 45).await {
-            Ok(v) => v,
-            Err(err) => {
-                errors.push(err);
-                return finish_post_case(report, errors, details);
-            }
-        };
+    let (_status, recovered, observed_polls) = match poll_receipt_status_observed(
+        http,
+        seller_url,
+        &payment_id,
+        &["paid"],
+        45,
+        Duration::from_millis(RECOVERY_STATUS_POLL_INTERVAL_MS),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(err);
+            return finish_post_case(report, errors, details);
+        }
+    };
+    details["observed_status_polls"] = json!(observed_polls);
     let receipt_tx = recovered
         .get("settled_tx_hash")
         .and_then(Value::as_str)
@@ -1578,6 +1858,42 @@ async fn post_case_recovery(
     }
     if recovered.get("recovery_count").and_then(Value::as_u64) != Some(0) {
         errors.push("recovery_count != 0 before claim".to_string());
+    }
+    let recovered_history = status_history_sequence(&recovered);
+    details["status_transition_sequence"] = json!(recovered_history);
+    let expected_history = [
+        "pending_settle",
+        "unknown_do_not_repay",
+        "paid_pending_execution",
+        "paid",
+    ];
+    if recovered_history.as_slice() != expected_history {
+        errors.push(format!(
+            "receipt status_history must record pending_settle -> unknown_do_not_repay -> paid_pending_execution -> paid, got {recovered_history:?}"
+        ));
+    }
+    details["payload_sha256"] = json!(digest_before);
+    match settlement_expectation("post_jobs_recovery", &recovered, &meta) {
+        Ok(expectation) => {
+            details["settlement_expectation"] = expectation.clone();
+            match receipt_tx.as_deref() {
+                Some(hash) => match observe_settlement_on_chain(rpc, hash, &expectation).await {
+                    Ok(observed) => {
+                        if observed.get("ledger").and_then(Value::as_u64)
+                            != recovered.get("settled_ledger").and_then(Value::as_u64)
+                        {
+                            errors.push("on-chain ledger != receipt settled_ledger".to_string());
+                        }
+                        details["on_chain"] = observed;
+                    }
+                    Err(err) => errors.push(err),
+                },
+                None => {
+                    errors.push("receipt missing settled_tx_hash for on-chain check".to_string())
+                }
+            }
+        }
+        Err(err) => errors.push(err),
     }
 
     // Claim WITHOUT payment-signature (hash-free recovery). The payload bytes must be
@@ -2304,6 +2620,36 @@ async fn run() -> Result<bool, String> {
     println!("  Stellar RPC host: {stellar_rpc_host}");
     println!("  Buyer address   : {buyer_address}");
 
+    if env_flag(POST_ONLY_ENV) {
+        println!("\n[POST_ONLY] Paid POST /api/jobs evidence only");
+        let post = run_post_evidence(&http, &rpc, &buyer_key, &wallet_state, &seller_url).await;
+        for c in &post.cases {
+            println!(
+                "  [POST] {} {} (http={:?}, err={:?})",
+                if c.passed { "PASS" } else { "FAIL" },
+                c.case,
+                c.http_statuses,
+                c.error
+            );
+        }
+        let finished_at = Utc::now().to_rfc3339();
+        let out = optional_env(POST_EVIDENCE_OUT_ENV, DEFAULT_POST_EVIDENCE_OUT);
+        write_post_jobs_evidence(
+            &out,
+            &post,
+            &started_at,
+            &finished_at,
+            &buyer_address,
+            &seller_host,
+            &stellar_rpc_url,
+        )?;
+        println!(
+            "POST evidence: {}/{} cases passed -> {out}",
+            post.passed_cases, post.total_cases
+        );
+        return Ok(post.all_passed);
+    }
+
     println!("\n[Step 1] Normal paid request on /api/fee-stats...");
     let normal_fee_stats = run_normal_paid_request(
         &http,
@@ -2410,6 +2756,23 @@ async fn run() -> Result<bool, String> {
     };
 
     let finished_at = Utc::now().to_rfc3339();
+    if let Ok(out) = std::env::var(POST_EVIDENCE_OUT_ENV) {
+        let out = out.trim();
+        if !out.is_empty()
+            && let Some(post) = &post_evidence
+        {
+            write_post_jobs_evidence(
+                out,
+                post,
+                &started_at,
+                &finished_at,
+                &buyer_address,
+                &seller_host,
+                &stellar_rpc_url,
+            )?;
+            println!("POST evidence written to {out}");
+        }
+    }
     let trials_passed = trial_reports.iter().filter(|t| t.passed).count();
     let trials_failed = trial_reports.len().saturating_sub(trials_passed);
     let negative_controls_total = trial_reports

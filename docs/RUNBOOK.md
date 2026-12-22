@@ -7,7 +7,7 @@ preflight + settle-before-compute idempotency release.
 
 | Service | Compose entrypoint | Host port | Role |
 | --- | --- | --- | --- |
-| postgres | postgres:16-alpine | 5432 | Receipts, reservations, payloads (migrations 0001-0003) |
+| postgres | postgres:16-alpine | 5432 | Receipts, reservations, payloads (migrations 0001-0004) |
 | seller | `encore-seller` | 4020 | Axum API: /api/jobs, /api/receipts, /api/recovery/*; applies migrations on boot |
 | worker | `encore-worker` | - | Reconciles unknown receipts without settlement hash; executes settle-before-compute payloads |
 | proxy | `encore-proxy` | 4021 | Facilitator fault-injection proxy in front of `UPSTREAM_FACILITATOR_URL` |
@@ -22,12 +22,18 @@ straight at the upstream silently disables the fault path.
 ## Deploy
 
 ```bash
+# back up the deploy copy (including its local compose.override.yaml) before syncing
+cp -a /root/encore402 "/root/encore402-backup-$(date -u +%Y%m%dT%H%M%SZ)"
 cd /root/encore402
 # keep the previous image for rollback before rebuilding
 docker tag encore402:local encore402:rollback || true
 docker build -t encore402:local .
 docker compose up -d
 ```
+
+Migration 0004 adds `receipts.status_history JSONB NOT NULL DEFAULT '[]'`
+(append-only `{status, at}` transitions). It is applied by the seller on boot
+and is additive: the previous image's explicit column lists ignore it.
 
 Configuration comes from `/root/encore402/.env` (never bake secrets into the
 image). Relevant knobs: `DATABASE_URL`, `ENCORE_ENCRYPTION_KEY`,
@@ -48,8 +54,9 @@ docker compose logs --tail=50 seller worker proxy
 ## Rollback
 
 1. Re-tag and restart: `docker tag encore402:rollback encore402:local && docker compose up -d seller worker proxy`.
-2. Migrations are additive (0003 adds idempotency columns/tables); the previous
-   image keeps working against the migrated schema, so no DB downgrade is needed.
+2. Migrations are additive (0003 adds idempotency columns/tables, 0004 adds
+   `receipts.status_history`); the previous image keeps working against the
+   migrated schema, so no DB downgrade is needed.
 3. Receipts parked in `unknown_do_not_repay` are reconciled by the worker once
    the previous build is back; do not hand-edit receipts or reservations.
 4. Recovery is safe to retry: `POST /api/recovery/claim` is idempotent and never
@@ -106,6 +113,38 @@ concurrent duplicate POSTs (one 200, the duplicate answered with 409
 `pending_settle`/`unknown_do_not_repay`; always a single settle and a single
 compute).
 
+Fresh live POST-only evidence run (writes `evidence/post_jobs.json`; does not
+overwrite the historical 20/20 file):
+
+```bash
+set -a; source /root/encore402/.env; set +a
+export SELLER_URL=http://127.0.0.1:4020
+export POST_ONLY=1 POST_EVIDENCE_OUT=evidence/post_jobs.json
+./target/release/encore_regression
+```
+
+The dropped-settle POST case polls `GET /api/receipts/<id>` every 50 ms while
+the worker recovers and records the `status_history` persisted by migration
+0004 (`pending_settle -> unknown_do_not_repay -> paid_pending_execution -> paid`);
+the paid case records `pending_settle -> paid_pending_execution -> paid`. The
+`paid_pending_execution` transition is milliseconds long in the worker, so the
+receipt's stored status history — not polling — is the authoritative proof.
+
+Verify committed evidence against the live public Stellar Testnet RPC
+(fail-closed; manifest-only invocation still works):
+
+```bash
+cargo run --locked --bin encore_verify -- --manifest evidence/manifest.json
+cargo run --locked --bin encore_verify -- \
+  --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json
+```
+
+The POST verifier checks both settled txs on-chain (SUCCESS, fee-bump x402
+exact transfer, contract/payer/recipient/amount match, Soroban auth entry
+fingerprint + nonce + intent fingerprint match), the recovery and paid status
+transitions, `compute_count: 1`, and that the 422 `idempotency_key_reuse`
+receipt kept the original settled tx, ledger and payload SHA-256.
+
 ## Assumptions
 
 - PostgreSQL is provided by the compose service or an external server reachable
@@ -113,3 +152,9 @@ compute).
   key on first run.
 - The release image is built from the repository Dockerfile
   (`rust:1-bookworm` -> `debian:bookworm-slim`, non-root `encore` user).
+
+## Milestones
+
+- 2026-12-22 10:24 WIB — [start] — POST evidence + README sync started on `feat/post-jobs-evidence` (base 551b6a4).
+- 2026-12-22 10:50 WIB — [code] — migration 0004 `receipts.status_history`, regression 50ms status polling + on-chain fee-bump observation + evidence writer, `encore_verify --post-evidence` — code done, workspace fmt/clippy/test pass.
+- 2026-12-22 11:02 WIB — [tests+e2e] — fresh live Testnet POST evidence 5/5 (`evidence/post_jobs.json`) and `encore_verify --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json` PASSED against live public Stellar Testnet RPC — pass.
