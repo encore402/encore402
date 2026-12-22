@@ -11,7 +11,12 @@ pub const DEFAULT_PAYLOAD_RETENTION_SECONDS: i64 = 600;
 pub const DEFAULT_PRICE_STROOPS: i64 = 100_000;
 pub const DEFAULT_EVIDENCE_DIR: &str = "evidence";
 pub const DEFAULT_MAX_COMPUTE_UNITS_PER_PAYMENT: u64 = 64;
-pub const DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN: u32 = 10;
+/// Ledgers of expiry headroom required at preflight. The x402 offer window is
+/// ~12 ledgers (60s maxTimeout), so a 10-ledger margin left only ~2 ledgers
+/// (~10s) of signing/verify latency before valid authorizations were rejected
+/// as expiring too soon. 4 ledgers (~20s) still covers facilitator submission
+/// and inclusion after preflight while failing closed on stale authorizations.
+pub const DEFAULT_EXPIRY_SAFETY_LEDGER_MARGIN: u32 = 4;
 pub const DEFAULT_RESERVATION_TTL_SECONDS: i64 = 60;
 pub const DEFAULT_MAX_ACTIVE_RESERVATIONS_PER_PAYER: i64 = 1;
 pub const DEFAULT_PAID_POST_BODY_LIMIT_BYTES: usize = 128 * 1024;

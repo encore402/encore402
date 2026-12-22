@@ -1465,6 +1465,13 @@ where
     };
     let minimum_expiration = latest_ledger.saturating_add(state.config.expiry_safety_ledger_margin);
     if auth.signature_expiration_ledger <= minimum_expiration {
+        warn!(
+            payment_id = %payment_id,
+            expiration_ledger = auth.signature_expiration_ledger,
+            latest_ledger,
+            margin = state.config.expiry_safety_ledger_margin,
+            "authorization expires too soon; rejecting before compute/settle"
+        );
         return payment_required_response(
             &resource,
             &requirements,

@@ -1102,26 +1102,14 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         nonce_b = random_positive_nonce();
     }
 
-    // Step 4: Build & sign Order A and Negative Control Order B.
+    // Step 4: Build & sign Negative Control Order B first and send it.
+    // Order A is signed only AFTER B completes, with a freshly fetched ledger:
+    // the authorization window is ~12 ledgers (60s maxTimeout) and the seller
+    // requires an expiry safety margin, so signing A up front and then spending
+    // several seconds on B intermittently expired A before its preflight
+    // (402 "authorization expires too soon", no receipt, UI polling in vain).
     let order_a_id = format!("demo-a-{}", Uuid::new_v4());
     let order_b_id = format!("demo-b-{}", Uuid::new_v4());
-
-    let (payload_a, meta_a) = match build_signed_x402_order(
-        &state.rpc,
-        &state.config.buyer_key,
-        &requirements,
-        &resource,
-        nonce_a,
-        expiration_ledger,
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            warn!(payment_id = %order_a_id, error = %err, "failed building signed Order A");
-            return bad_gateway_json("order_a_signing_failed", &err);
-        }
-    };
 
     let (payload_b, meta_b) = match build_signed_x402_order(
         &state.rpc,
@@ -1137,13 +1125,6 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         Err(err) => {
             warn!(payment_id = %order_b_id, error = %err, "failed building signed Order B");
             return bad_gateway_json("order_b_signing_failed", &err);
-        }
-    };
-
-    let b64_a = match serde_json::to_vec(&payload_a) {
-        Ok(bytes) => BASE64_STANDARD.encode(bytes),
-        Err(err) => {
-            return internal_error_json(&format!("failed encoding Order A payload: {err}"));
         }
     };
     let b64_b = match serde_json::to_vec(&payload_b) {
@@ -1186,39 +1167,98 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         }
     };
 
-    // Step 6: Send Order A (with x-encore-drop-settle-reply: 1 when mode == "drop_reply").
+    // Step 6: Sign Order A against a fresh ledger, then send it (with
+    // x-encore-drop-settle-reply: 1 when mode == "drop_reply"). If preflight
+    // still rejects it as expiring too soon (402, no receipt, nothing settled),
+    // re-sign once with a fresh authorization under the same payment_id.
     let drop_flag_a = if mode == "drop_reply" {
         Some("1")
     } else {
         None
     };
-    let (status_a, body_a) = match send_signed_order(
-        &state.http,
-        &target_url,
-        &order_a_id,
-        &b64_a,
-        drop_flag_a,
-        request_body_bytes.as_deref(),
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
+    let mut attempt = 0u8;
+    let (status_a, body_a, meta_a, b64_a) = loop {
+        attempt += 1;
+        let fresh_ledger = match state.rpc.get_latest_ledger().await {
+            Ok(ledger) => ledger.sequence,
+            Err(err) => {
+                warn!(error = %err, "failed fetching fresh Stellar Testnet ledger for Order A");
+                return bad_gateway_json(
+                    "stellar_rpc_unavailable",
+                    "Failed to fetch latest ledger from Stellar Testnet RPC",
+                );
+            }
+        };
+        let fresh_expiration =
+            compute_expiration_ledger(fresh_ledger, requirements.max_timeout_seconds);
+        let nonce = if attempt == 1 {
+            nonce_a
+        } else {
+            random_positive_nonce()
+        };
+        let (payload_a, meta_a) = match build_signed_x402_order(
+            &state.rpc,
+            &state.config.buyer_key,
+            &requirements,
+            &resource,
+            nonce,
+            fresh_expiration,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                warn!(payment_id = %order_a_id, error = %err, "failed building signed Order A");
+                return bad_gateway_json("order_a_signing_failed", &err);
+            }
+        };
+        let b64_a = match serde_json::to_vec(&payload_a) {
+            Ok(bytes) => BASE64_STANDARD.encode(bytes),
+            Err(err) => {
+                return internal_error_json(&format!("failed encoding Order A payload: {err}"));
+            }
+        };
+        let (status_a, body_a) = match send_signed_order(
+            &state.http,
+            &target_url,
+            &order_a_id,
+            &b64_a,
+            drop_flag_a,
+            request_body_bytes.as_deref(),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                warn!(
+                    payment_id = %order_a_id,
+                    error = %err,
+                    "Order A transport error; returning payment_id so caller can poll/recover"
+                );
+                (
+                    StatusCode::BAD_GATEWAY.as_u16(),
+                    json!({
+                        "status": "unknown_do_not_repay",
+                        "payment_id": order_a_id,
+                        "error": "order_a_transport_error",
+                        "message": "Settlement status unknown — do not pay again. Connection to seller dropped during /settle; poll the receipt to recover."
+                    }),
+                )
+            }
+        };
+        let expires_too_soon = status_a == 402
+            && body_a
+                .get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains("expires too soon"));
+        if expires_too_soon && attempt == 1 {
             warn!(
                 payment_id = %order_a_id,
-                error = %err,
-                "Order A transport error; returning payment_id so caller can poll/recover"
+                "Order A authorization expired before preflight; re-signing once with fresh ledger"
             );
-            (
-                StatusCode::BAD_GATEWAY.as_u16(),
-                json!({
-                    "status": "unknown_do_not_repay",
-                    "payment_id": order_a_id,
-                    "error": "order_a_transport_error",
-                    "message": "Settlement status unknown — do not pay again. Connection to seller dropped during /settle; poll the receipt to recover."
-                }),
-            )
+            continue;
         }
+        break (status_a, body_a, meta_a, b64_a);
     };
 
     if status_a == 200 || status_a == 202 {

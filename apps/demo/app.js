@@ -1777,7 +1777,7 @@
 
     async function verifyOrderBLocked() {
       const pidB = state.orderB?.payment_id;
-      if (!pidB) return true;
+      if (!pidB) return false;
       try {
         const res = await fetchJson("/api/demo/recover", {
           method: "POST",
@@ -1822,15 +1822,20 @@
                   "On-chain settlement verified via public Stellar RPC! Unlocking AES-256-GCM vault with Ed25519 ownership challenge and verifying twin Order B stays locked (409)...";
               }
 
-              const [okA] = await Promise.all([claimA(false), verifyOrderBLocked()]);
+              const [okA, okB] = await Promise.all([claimA(false), verifyOrderBLocked()]);
               if (state.runSeq !== mySeq) return;
 
-              if (okA) {
+              if (okA && okB) {
                 setWireStep(5, "done", "Delivered ($0.01)");
                 renderRecoveredStage();
               } else {
-                setWireStep(5, "error", "Claim failed");
-                showError("Vault unlock failed", "Order A settled on-chain, but Ed25519 recovery claim failed.");
+                setWireStep(5, "error", okA ? "Order B check failed" : "Claim failed");
+                showError(
+                  okA ? "Order B lock not verified" : "Vault unlock failed",
+                  okA
+                    ? "Order A recovered, but twin Order B lock could not be verified at HTTP 409."
+                    : "Order A settled on-chain, but Ed25519 recovery claim failed.",
+                );
               }
               setButtonsRunning(false);
               return;
@@ -1942,6 +1947,19 @@
           stopTimers();
           setWireStep(1, "error", "Missing ID");
           showError("Unexpected response", "Response did not include order_a.payment_id.");
+          setButtonsRunning(false);
+          return;
+        }
+
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202 && state.orderA.http_status !== 502) {
+          stopTimers();
+          setWireStep(1, "error", `HTTP ${state.orderA.http_status}`);
+          showError(
+            `Order A was rejected before settlement (HTTP ${state.orderA.http_status})`,
+            state.orderA.raw?.body?.error ||
+              state.orderA.message ||
+              "No receipt was created and nothing was charged. Run the demo again.",
+          );
           setButtonsRunning(false);
           return;
         }
@@ -2783,7 +2801,7 @@
             );
 
             const okA = await recoverA(false);
-            const okB = pidB ? await attackOrderB(false) : true;
+            const okB = pidB ? await attackOrderB(false) : false;
             if (state.runSeq !== mySeq) return;
 
             if (okA && okB) {
@@ -3027,6 +3045,21 @@
           stopTimers();
           setDashStep(1, "error", "Bad reply");
           setDashStatus("rose", "Missing order_a.payment_id in /api/demo/run response.");
+          finishDashRun();
+          return;
+        }
+
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202 && state.orderA.http_status !== 502) {
+          stopTimers();
+          setDashStep(1, "error", `HTTP ${state.orderA.http_status}`);
+          setBadge("dash-a-badge", "rose", `✕ HTTP ${state.orderA.http_status}`);
+          setDashStatus(
+            "rose",
+            `Order A rejected before settlement (HTTP ${state.orderA.http_status}): ${state.orderA.raw?.body?.error || state.orderA.message || "no receipt created, nothing charged"} — run again.`,
+          );
+          appendTrace(`HTTP ${state.orderA.http_status}`, "Order A rejected pre-settle; not polling a non-existent receipt", "rose");
+          renderOrderACard();
+          renderOrderBCard();
           finishDashRun();
           return;
         }
