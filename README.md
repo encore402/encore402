@@ -1,4 +1,4 @@
-<video controls width="100%" src="https://raw.githubusercontent.com/encore402/encore402/main/docs/encore402-demo.mp4"></video>
+[![Watch the Encore402 demo](docs/encore402-demo-poster.jpg)](https://raw.githubusercontent.com/encore402/encore402/main/docs/encore402-demo.mp4)
 
 <p align="center"><a href="https://youtu.be/TPvZkIMwffQ"><strong>Watch the demo on YouTube (2:31)</strong></a></p>
 
