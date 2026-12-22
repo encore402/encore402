@@ -993,6 +993,18 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         if let Some(stored) = stored.filter(|last| last.payment_id == want) {
             return run_body_mismatch_reuse(&state, stored, started_at).await;
         }
+        // Caller explicitly asked to reuse a paid POST we no longer hold
+        // (e.g. buyer restarted). Never silently charge a fresh payment.
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "payment_id_not_held",
+                "payment_id": want,
+                "do_not_repay": true,
+                "message": "Demo buyer no longer holds that paid POST authorization; no new payment was made. Run POST /api/jobs again, then retry the 422 scenario."
+            })),
+        )
+            .into_response();
     }
     let is_post = endpoint == POST_JOBS_ENDPOINT;
     let request_body = if is_post {
@@ -1160,7 +1172,16 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
             Ok(res) => res,
             Err(err) => {
                 warn!(payment_id = %order_b_id, error = %err, "failed submitting Order B");
-                return bad_gateway_json("order_b_request_failed", &err);
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "order_b_request_failed",
+                        "payment_id": order_b_id,
+                        "do_not_repay": true,
+                        "message": err
+                    })),
+                )
+                    .into_response();
             }
         }
     };
@@ -1205,7 +1226,7 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         wallet.successful_spends = wallet.successful_spends.saturating_add(1);
     }
 
-    if is_post && status_a == 200 {
+    if is_post && (status_a == 200 || status_a == 202) {
         *state.last_post.lock().await = Some(LastPostDemo {
             payment_id: order_a_id.clone(),
             signature_b64: b64_a.clone(),
@@ -1223,12 +1244,19 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
     let mut body_mismatch: Option<Value> = None;
     if mode == "body_mismatch" {
         if status_a != 200 {
-            return bad_gateway_json(
-                "post_job_not_paid",
-                &format!(
-                    "paid POST /api/jobs must return 200 before the body-mismatch attempt, got HTTP {status_a}"
-                ),
-            );
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "post_job_not_paid",
+                    "payment_id": order_a_id,
+                    "http_status": status_a,
+                    "do_not_repay": true,
+                    "message": format!(
+                        "paid POST /api/jobs must return 200 before the body-mismatch attempt, got HTTP {status_a}; authorization retained for retry after recovery"
+                    )
+                })),
+            )
+                .into_response();
         }
         let compute_before = fetch_receipt_compute_count(&state, &order_a_id).await;
         let mismatch_bytes = serde_json::to_vec(&demo_post_mismatch_body()).unwrap_or_default();
@@ -1243,7 +1271,18 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         .await
         {
             Ok(res) => res,
-            Err(err) => return bad_gateway_json("body_mismatch_request_failed", &err),
+            Err(err) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "body_mismatch_request_failed",
+                        "payment_id": order_a_id,
+                        "do_not_repay": true,
+                        "message": err
+                    })),
+                )
+                    .into_response();
+            }
         };
         let compute_after = fetch_receipt_compute_count(&state, &order_a_id).await;
         status_b = mismatch_status;
@@ -1321,6 +1360,20 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
     (StatusCode::OK, Json(response)).into_response()
 }
 
+async fn fetch_receipt_status(state: &BuyerState, payment_id: &str) -> Option<String> {
+    let url = format!("{}/api/receipts/{}", state.config.seller_url, payment_id);
+    let mut resp = state.http.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = read_bounded_body(&mut resp).await.ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 async fn fetch_receipt_compute_count(state: &BuyerState, payment_id: &str) -> Option<u64> {
     let url = format!("{}/api/receipts/{}", state.config.seller_url, payment_id);
     let mut resp = state.http.get(&url).send().await.ok()?;
@@ -1338,6 +1391,26 @@ async fn run_body_mismatch_reuse(
     started_at: String,
 ) -> Response<Body> {
     let target_url = format!("{}{}", state.config.seller_url, POST_JOBS_ENDPOINT);
+    // A retained 202 authorization is only reusable once recovery marked it paid.
+    match fetch_receipt_status(state, &stored.payment_id)
+        .await
+        .as_deref()
+    {
+        Some("paid") => {}
+        other => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "post_job_not_paid_yet",
+                    "payment_id": stored.payment_id,
+                    "status": other,
+                    "do_not_repay": true,
+                    "message": "Retained POST receipt is not paid yet; recover it first, then retry the 422 scenario. No new payment was made."
+                })),
+            )
+                .into_response();
+        }
+    }
     let compute_before = fetch_receipt_compute_count(state, &stored.payment_id).await;
     let mismatch_bytes = serde_json::to_vec(&demo_post_mismatch_body()).unwrap_or_default();
     let (mismatch_status, mismatch_body) = match send_signed_order(
@@ -1351,7 +1424,18 @@ async fn run_body_mismatch_reuse(
     .await
     {
         Ok(res) => res,
-        Err(err) => return bad_gateway_json("body_mismatch_request_failed", &err),
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "body_mismatch_request_failed",
+                    "payment_id": stored.payment_id,
+                    "do_not_repay": true,
+                    "message": err
+                })),
+            )
+                .into_response();
+        }
     };
     let compute_after = fetch_receipt_compute_count(state, &stored.payment_id).await;
     info!(

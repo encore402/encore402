@@ -1980,8 +1980,7 @@
         const res = await fetchJson("/api/evidence/manifest");
         if (!res.ok || !res.json) return;
 
-        const { manifest, regression_summary: summary, regression_trials: trials, post_evidence: postEv } = res.json;
-        renderPostEvidence(postEv);
+        const { manifest, regression_summary: summary, regression_trials: trials } = res.json;
         const chartTrials = Array.isArray(trials) ? trials : [];
         renderBenchmarkChart(el("landing-bench-chart"), chartTrials);
         window.__ENCORE_BENCH_TRIALS__ = chartTrials;
@@ -2627,6 +2626,21 @@
           }
 
           renderOrderACard();
+          if (state.endpoint === "/api/jobs") {
+            state.lastPostPaymentId = pid;
+            renderPostPanel(
+              {
+                ...(state.lastRunJson || {}),
+                order_a: {
+                  ...(state.lastRunJson?.order_a || {}),
+                  payment_id: pid,
+                  http_status: 200,
+                  body: norm.payload,
+                },
+              },
+              "Recovered: unknown_do_not_repay → PAID_PENDING_EXECUTION → PAID, compute exactly once. Now try ⚠ 422 Body-Mismatch with the same key (no second payment).",
+            );
+          }
           const rCount = norm.recovery_count ?? state.receiptA?.recovery_count ?? 1;
           const cCount = norm.compute_count ?? state.receiptA?.compute_count ?? 1;
           appendTrace(
@@ -2873,19 +2887,32 @@
           }),
         });
         if (!res.ok || !res.json) {
+          if (res.json?.error === "payment_id_not_held" || res.json?.error === "post_job_not_paid_yet") {
+            if (res.json?.error === "payment_id_not_held") state.lastPostPaymentId = null;
+            setDashStatus("amber", `${res.json.message} Click ⚠ 422 Body-Mismatch again to run a fresh paid POST first.`);
+            appendTrace(`HTTP ${res.status}`, `body_mismatch reuse refused (${res.json.error}); no new payment made`, "amber");
+            return;
+          }
           setDashStatus("rose", `422 scenario failed (HTTP ${res.status}): ${res.json?.message || "check demo buyer"}`);
           appendTrace(`HTTP ${res.status}`, "POST /api/demo/run body_mismatch failed", "rose");
           return;
         }
         state.lastRunJson = res.json;
         state.orderA = normalizeOrder(res.json.order_a, res.json);
+        state.orderB = null;
+        state.receiptB = null;
+        state.recoveryA = null;
+        state.claimB = null;
+        state.clientSha256A = null;
         if (state.orderA?.payment_id) state.lastPostPaymentId = state.orderA.payment_id;
         const mm = res.json.body_mismatch || {};
         renderPostPanel(
           res.json,
-          mm.http_status === 422
+          mm.http_status === 422 && mm.zero_recompute
             ? `✓ 422 idempotency_key_reuse — compute_count ${mm.compute_count_before} → ${mm.compute_count_after} (zero recompute${mm.reused_paid_post ? ", reused paid POST, no second payment" : ", one paid POST first"}).`
-            : `Unexpected mismatch status HTTP ${mm.http_status}.`,
+            : mm.http_status === 422
+              ? `422 idempotency_key_reuse returned, but compute_count could not be verified (${mm.compute_count_before} → ${mm.compute_count_after}); zero recompute not proven.`
+              : `Unexpected mismatch status HTTP ${mm.http_status}.`,
         );
         try {
           const recA = await fetchJson(`/api/receipts/${encodeURIComponent(state.orderA.payment_id)}`);
@@ -3185,7 +3212,8 @@
           return;
         }
 
-        const { manifest, regression_summary: summary, regression_trials: trials } = res.json;
+        const { manifest, regression_summary: summary, regression_trials: trials, post_evidence: postEv } = res.json;
+        renderPostEvidence(postEv);
         const list = Array.isArray(trials) ? trials : [];
 
         renderDedicatedXdrInspector(manifest);

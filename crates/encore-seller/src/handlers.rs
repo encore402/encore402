@@ -494,6 +494,56 @@ pub async fn demo_status(State(state): State<SellerState>) -> Response<Body> {
     }
 }
 
+/// Tenant-ownership gate for body_mismatch reuse: a cached paid POST result
+/// must never be disclosed to a different tenant (or anonymously) just
+/// because the caller knows its payment_id. Anonymous demo receipts
+/// (tenant_id = None) stay reusable; tenant-owned ones require the owner.
+pub(crate) async fn check_body_mismatch_reuse_ownership(
+    state: &SellerState,
+    req: &DemoRunRequest,
+    caller_tenant_id: Option<&str>,
+) -> Result<(), (StatusCode, Value)> {
+    if req.mode.as_deref() != Some("body_mismatch") {
+        return Ok(());
+    }
+    let Some(payment_id) = req
+        .payment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    match state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => {
+            if let Some(owner) = rec.tenant_id.as_deref()
+                && Some(owner) != caller_tenant_id
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "forbidden_receipt",
+                        "payment_id": payment_id,
+                        "message": "Receipt belongs to a different tenant workspace"
+                    }),
+                ));
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(err) => {
+            error!(payment_id, error = %err, "body-mismatch ownership DB check failed");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify receipt ownership"
+                }),
+            ))
+        }
+    }
+}
+
 pub async fn demo_run(
     State(state): State<SellerState>,
     extensions: Extensions,
@@ -520,6 +570,12 @@ pub async fn demo_run(
             None
         }
     };
+
+    if let Err((status, body)) =
+        check_body_mismatch_reuse_ownership(&state, &req, session_tenant_id.as_deref()).await
+    {
+        return (status, Json(body)).into_response();
+    }
 
     let url = format!("{base_url}/run");
     let mut resp = match state
@@ -648,6 +704,8 @@ pub(crate) async fn execute_demo_run_for_tenant(
             }),
         ));
     }
+
+    check_body_mismatch_reuse_ownership(state, &req, tenant_id).await?;
 
     let base_url = match state.config.demo_buyer_url.as_deref() {
         Some(url) if !url.is_empty() => url,
