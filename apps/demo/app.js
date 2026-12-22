@@ -1946,6 +1946,19 @@
           return;
         }
 
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202) {
+          stopTimers();
+          setWireStep(1, "error", `HTTP ${state.orderA.http_status}`);
+          showError(
+            `Order A was rejected before settlement (HTTP ${state.orderA.http_status})`,
+            state.orderA.raw?.body?.error ||
+              state.orderA.message ||
+              "No receipt was created and nothing was charged. Run the demo again.",
+          );
+          setButtonsRunning(false);
+          return;
+        }
+
         setWireStep(1, "done", "402 Verified");
         setWireStep(2, "done", "AES-256 Locked");
         setWireStep(3, "warning", "202 · 0 txHash");
@@ -3027,6 +3040,21 @@
           stopTimers();
           setDashStep(1, "error", "Bad reply");
           setDashStatus("rose", "Missing order_a.payment_id in /api/demo/run response.");
+          finishDashRun();
+          return;
+        }
+
+        if (state.orderA.http_status !== 200 && state.orderA.http_status !== 202) {
+          stopTimers();
+          setDashStep(1, "error", `HTTP ${state.orderA.http_status}`);
+          setBadge("dash-a-badge", "rose", `✕ HTTP ${state.orderA.http_status}`);
+          setDashStatus(
+            "rose",
+            `Order A rejected before settlement (HTTP ${state.orderA.http_status}): ${state.orderA.raw?.body?.error || state.orderA.message || "no receipt created, nothing charged"} — run again.`,
+          );
+          appendTrace(`HTTP ${state.orderA.http_status}`, "Order A rejected pre-settle; not polling a non-existent receipt", "rose");
+          renderOrderACard();
+          renderOrderBCard();
           finishDashRun();
           return;
         }
