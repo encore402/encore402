@@ -12,9 +12,18 @@ use encore_stellar::{
 
 const POST_EVIDENCE_SCHEMA_VERSION: u32 = 1;
 const POST_ENDPOINT: &str = "/api/jobs";
+const POST_PROBE_CASE: &str = "post_probe_405_and_402_extension";
 const POST_PAID_CASE: &str = "post_paid_200_deterministic_replay_identical";
 const POST_MISMATCH_CASE: &str = "post_body_mismatch_422_zero_recompute";
 const POST_RECOVERY_CASE: &str = "post_order_a_b_recover_then_locked";
+const POST_CONCURRENT_CASE: &str = "post_concurrent_duplicate_single_settlement";
+const POST_EXPECTED_CASES: [&str; 5] = [
+    POST_PROBE_CASE,
+    POST_PAID_CASE,
+    POST_MISMATCH_CASE,
+    POST_RECOVERY_CASE,
+    POST_CONCURRENT_CASE,
+];
 
 #[derive(Debug, Deserialize)]
 struct EvidenceManifest {
@@ -76,45 +85,74 @@ fn print_usage() {
     println!("Usage: encore_verify [--manifest <path>] [--post-evidence <path>] [--report <path>]");
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    let mut manifest_path: Option<String> = None;
-    let mut post_evidence_path: Option<String> = None;
-    let mut report_path: Option<String> = None;
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliArgs {
+    help: bool,
+    manifest_path: Option<String>,
+    post_evidence_path: Option<String>,
+    report_path: Option<String>,
+}
 
+fn parse_args(args: &[String]) -> Result<CliArgs, String> {
+    let mut parsed = CliArgs::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_usage();
-                return Ok(());
+                parsed.help = true;
+                return Ok(parsed);
             }
             "--manifest" => {
                 i += 1;
-                manifest_path = Some(args.get(i).ok_or("--manifest requires a path")?.clone());
+                parsed.manifest_path = Some(
+                    args.get(i)
+                        .ok_or_else(|| "--manifest requires a path".to_string())?
+                        .clone(),
+                );
             }
             "--post-evidence" => {
                 i += 1;
-                post_evidence_path = Some(
+                parsed.post_evidence_path = Some(
                     args.get(i)
-                        .ok_or("--post-evidence requires a path")?
+                        .ok_or_else(|| "--post-evidence requires a path".to_string())?
                         .clone(),
                 );
             }
             "--report" => {
                 i += 1;
-                report_path = Some(args.get(i).ok_or("--report requires a path")?.clone());
+                parsed.report_path = Some(
+                    args.get(i)
+                        .ok_or_else(|| "--report requires a path".to_string())?
+                        .clone(),
+                );
             }
-            other => {
-                return Err(format!("unknown argument: {other}").into());
-            }
+            other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
     }
-    if manifest_path.is_none() && post_evidence_path.is_none() {
-        manifest_path = Some("evidence/manifest.json".to_string());
+    if parsed.manifest_path.is_none() && parsed.post_evidence_path.is_none() {
+        parsed.manifest_path = Some("evidence/manifest.json".to_string());
     }
+    if parsed.report_path.is_some() && parsed.manifest_path.is_none() {
+        return Err(
+            "--report requires --manifest: POST-evidence-only runs do not write a report"
+                .to_string(),
+        );
+    }
+    Ok(parsed)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    let parsed = parse_args(&args)?;
+    if parsed.help {
+        print_usage();
+        return Ok(());
+    }
+    let manifest_path = parsed.manifest_path;
+    let post_evidence_path = parsed.post_evidence_path;
+    let report_path = parsed.report_path;
 
     let rpc_url =
         std::env::var("STELLAR_RPC_URL").unwrap_or_else(|_| DEFAULT_TESTNET_RPC_URL.to_string());
@@ -553,6 +591,8 @@ async fn verify_post_evidence(
             .into());
         }
     }
+    validate_case_set(&evidence)?;
+    validate_probe_case(find_case(&evidence, POST_PROBE_CASE)?)?;
 
     // Order A: normal paid POST /api/jobs (deterministic 200 + byte-identical replay).
     let paid = find_case(&evidence, POST_PAID_CASE)?;
@@ -561,6 +601,7 @@ async fn verify_post_evidence(
         .get("receipt")
         .ok_or("POST paid case missing receipt details")?;
     let paid_ctx = "POST paid case";
+    validate_paid_http_outcomes(paid)?;
     if paid.payment_id.is_empty() {
         return Err(format!("{paid_ctx}: missing payment_id").into());
     }
@@ -688,6 +729,7 @@ async fn verify_post_evidence(
         )
         .into());
     }
+    validate_order_b_case(recovery, recovery_ctx)?;
     if field_str(&recovery.details, "drop_status_field", recovery_ctx)? != "unknown_do_not_repay" {
         return Err(
             format!("{recovery_ctx}: 202 drop_status_field != unknown_do_not_repay").into(),
@@ -786,6 +828,15 @@ async fn verify_post_evidence(
     )
     .await?;
 
+    let concurrent = find_case(&evidence, POST_CONCURRENT_CASE)?;
+    validate_concurrent_duplicate_case(
+        concurrent,
+        &paid.payment_id,
+        &recovery.payment_id,
+        &paid_tx,
+        &recovery_tx,
+    )?;
+
     println!("Encore402 Independent POST /api/jobs Evidence Verifier");
     println!("  Status        : PASSED");
     println!("  Network       : {}", evidence.network);
@@ -814,4 +865,486 @@ async fn verify_post_evidence(
 
 fn field_mismatch(details: &Value, field: &str, expected: &str) -> bool {
     details.get(field).and_then(Value::as_str) != Some(expected)
+}
+
+fn validate_case_set(evidence: &PostEvidenceFile) -> Result<(), Box<dyn std::error::Error>> {
+    if evidence.cases.len() != POST_EXPECTED_CASES.len() {
+        return Err(format!(
+            "POST evidence must contain exactly {} cases {POST_EXPECTED_CASES:?}, found {}",
+            POST_EXPECTED_CASES.len(),
+            evidence.cases.len()
+        )
+        .into());
+    }
+    for expected in POST_EXPECTED_CASES {
+        let count = evidence.cases.iter().filter(|c| c.case == expected).count();
+        if count != 1 {
+            return Err(format!(
+                "POST evidence must contain case '{expected}' exactly once, found {count}"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_probe_case(case: &PostEvidenceCase) -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = "POST probe case";
+    if case.http_statuses != [405, 402] {
+        return Err(format!(
+            "{ctx}: expected HTTP statuses [405, 402] (GET probe then 402 POST), got {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    if field_u64(&case.details, "get_status", ctx)? != 405 {
+        return Err(format!("{ctx}: get_status != 405").into());
+    }
+    if field_u64(&case.details, "post_probe_status", ctx)? != 402 {
+        return Err(format!("{ctx}: post_probe_status != 402").into());
+    }
+    let extension = case
+        .details
+        .get("idempotency_extension")
+        .filter(|value| !value.is_null())
+        .ok_or("POST probe case missing idempotency_extension details")?;
+    if field_str(extension, "profile", ctx)? != "stellar-x402-idempotency-v1" {
+        return Err(format!("{ctx}: idempotency_extension.profile mismatch").into());
+    }
+    if field_str(extension, "executionMode", ctx)? != "settle_before_compute" {
+        return Err(format!("{ctx}: idempotency_extension.executionMode mismatch").into());
+    }
+    if extension
+        .get("settlementsSingleFlight")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(format!("{ctx}: settlementsSingleFlight != true").into());
+    }
+    if extension
+        .get("recoveryWithoutHash")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(format!("{ctx}: recoveryWithoutHash != true").into());
+    }
+    Ok(())
+}
+
+fn validate_paid_http_outcomes(case: &PostEvidenceCase) -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = "POST paid case";
+    if case.http_statuses != [200, 200] {
+        return Err(format!(
+            "{ctx}: expected HTTP statuses [200, 200] for the paid POST and its replay, got {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    if field_u64(&case.details, "first_status", ctx)? != 200 {
+        return Err(format!("{ctx}: first_status != 200").into());
+    }
+    if field_u64(&case.details, "replay_status", ctx)? != 200 {
+        return Err(format!("{ctx}: replay_status != 200").into());
+    }
+    if field_str(&case.details, "replay_header", ctx)? != "true" {
+        return Err(format!("{ctx}: replay_header != \"true\"").into());
+    }
+    Ok(())
+}
+
+fn validate_order_b_case(
+    case: &PostEvidenceCase,
+    ctx: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if field_u64(&case.details, "replay_status", ctx)? != 200 {
+        return Err(format!("{ctx}: Order A replay_status != 200").into());
+    }
+    if field_str(&case.details, "replay_header", ctx)? != "true" {
+        return Err(format!("{ctx}: Order A replay_header != \"true\"").into());
+    }
+    if field_u64(&case.details, "order_b_post_status", ctx)? != 202 {
+        return Err(format!("{ctx}: order_b_post_status != 202").into());
+    }
+    if field_u64(&case.details, "order_b_claim_status", ctx)? != 409 {
+        return Err(format!("{ctx}: order_b_claim_status != 409").into());
+    }
+    if case.http_statuses.last() != Some(&409) {
+        return Err(format!(
+            "{ctx}: final Order B claim must be HTTP 409, got {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    let order_b_ctx = format!("{ctx} Order B");
+    let order_b_receipt = case
+        .details
+        .get("order_b_receipt")
+        .filter(|value| !value.is_null())
+        .ok_or("POST recovery case missing order_b_receipt details")?;
+    let order_b_status = field_str(order_b_receipt, "status", &order_b_ctx)?;
+    if order_b_status.is_empty() || order_b_status == "paid" {
+        return Err(format!(
+            "{order_b_ctx}: receipt must remain unpaid, got status '{order_b_status}'"
+        )
+        .into());
+    }
+    if !matches!(
+        order_b_receipt.get("settled_tx_hash"),
+        None | Some(Value::Null)
+    ) {
+        return Err(format!("{order_b_ctx}: receipt must have no settled_tx_hash").into());
+    }
+    if field_u64(order_b_receipt, "compute_count", &order_b_ctx)? != 0 {
+        return Err(format!("{order_b_ctx}: receipt compute_count != 0").into());
+    }
+    if let Some(order_b_payment_id) = case
+        .details
+        .get("order_b_payment_id")
+        .and_then(Value::as_str)
+    {
+        if order_b_payment_id.is_empty() {
+            return Err(format!("{ctx}: order_b_payment_id is empty").into());
+        }
+        if field_str(order_b_receipt, "payment_id", &order_b_ctx)? != order_b_payment_id {
+            return Err(format!("{order_b_ctx}: receipt payment_id mismatch").into());
+        }
+    }
+    let order_b_history = status_history(order_b_receipt, &order_b_ctx)?;
+    if order_b_history.as_slice() != ["pending_settle", "unknown_do_not_repay"] {
+        return Err(format!(
+            "{order_b_ctx}: status_history must be pending_settle -> unknown_do_not_repay, got {order_b_history:?}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn validate_concurrent_duplicate_case(
+    case: &PostEvidenceCase,
+    paid_payment_id: &str,
+    recovery_payment_id: &str,
+    paid_tx: &str,
+    recovery_tx: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = "POST concurrent duplicate case";
+    if case.payment_id.is_empty()
+        || case.payment_id == paid_payment_id
+        || case.payment_id == recovery_payment_id
+    {
+        return Err(format!("{ctx}: payment_id must be a distinct non-empty id").into());
+    }
+    if case.http_statuses.len() != 2 {
+        return Err(format!(
+            "{ctx}: expected exactly 2 responses, got {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    let mut sorted = case.http_statuses.clone();
+    sorted.sort_unstable();
+    if sorted != [200, 202] && sorted != [200, 409] {
+        return Err(format!(
+            "{ctx}: expected one 200 and one 202/409 duplicate response (any order), got {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    let r0 = field_u64(&case.details, "r0_status", ctx)?;
+    let r1 = field_u64(&case.details, "r1_status", ctx)?;
+    if r0 != u64::from(case.http_statuses[0]) || r1 != u64::from(case.http_statuses[1]) {
+        return Err(format!(
+            "{ctx}: r0_status/r1_status ({r0}/{r1}) do not match http_statuses {:?}",
+            case.http_statuses
+        )
+        .into());
+    }
+    let duplicate_idx = if case.http_statuses[0] == 200 { 1 } else { 0 };
+    if case.http_statuses[duplicate_idx] == 409
+        && field_str(&case.details, &format!("r{duplicate_idx}_error"), ctx)?
+            != "reservation_in_flight"
+    {
+        return Err(format!(
+            "{ctx}: 409 duplicate response must carry error reservation_in_flight"
+        )
+        .into());
+    }
+    let receipt = case
+        .details
+        .get("final_receipt")
+        .filter(|value| !value.is_null())
+        .ok_or("POST concurrent duplicate case missing final_receipt details")?;
+    if field_str(receipt, "status", ctx)? != "paid" {
+        return Err(format!("{ctx}: final_receipt.status != paid").into());
+    }
+    if field_u64(receipt, "compute_count", ctx)? != 1 {
+        return Err(format!("{ctx}: final_receipt.compute_count != 1").into());
+    }
+    if field_str(receipt, "payment_id", ctx)? != case.payment_id {
+        return Err(format!("{ctx}: final_receipt.payment_id mismatch").into());
+    }
+    let history = status_history(receipt, ctx)?;
+    if history.as_slice() != ["pending_settle", "paid_pending_execution", "paid"] {
+        return Err(format!(
+            "{ctx}: status_history must be pending_settle -> paid_pending_execution -> paid, got {history:?}"
+        )
+        .into());
+    }
+    let tx = field_str(receipt, "settled_tx_hash", ctx)?;
+    if !is_sha256_hex(tx) {
+        return Err(format!("{ctx}: final_receipt.settled_tx_hash is not a valid sha256").into());
+    }
+    if tx == paid_tx || tx == recovery_tx {
+        return Err(
+            format!("{ctx}: settled tx must differ from the paid and recovery case txs").into(),
+        );
+    }
+    if field_mismatch(&case.details, "settled_tx_hash", tx) {
+        return Err(
+            format!("{ctx}: details.settled_tx_hash != final_receipt settled_tx_hash").into(),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMMITTED_POST_EVIDENCE: &str = include_str!("../../../../evidence/post_jobs.json");
+
+    fn committed_value() -> Value {
+        serde_json::from_str(COMMITTED_POST_EVIDENCE.trim_start_matches('\u{feff}'))
+            .expect("parse committed POST evidence")
+    }
+
+    fn evidence_with(mutate: impl FnOnce(&mut Value)) -> PostEvidenceFile {
+        let mut value = committed_value();
+        mutate(&mut value);
+        serde_json::from_value(value).expect("parse mutated POST evidence")
+    }
+
+    fn case_mut<'a>(value: &'a mut Value, name: &str) -> &'a mut Value {
+        value["cases"]
+            .as_array_mut()
+            .expect("cases array")
+            .iter_mut()
+            .find(|case| case["case"] == name)
+            .expect("case present")
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn cli_rejects_report_with_post_evidence_only() {
+        let err = parse_args(&args(&[
+            "encore_verify",
+            "--post-evidence",
+            "evidence/post_jobs.json",
+            "--report",
+            "/tmp/report.json",
+        ]))
+        .expect_err("--report without --manifest must be rejected");
+        assert!(err.contains("--report requires --manifest"), "{err}");
+
+        let defaulted = parse_args(&args(&["encore_verify", "--report", "/tmp/report.json"]))
+            .expect("--report alone falls back to the default manifest");
+        assert_eq!(
+            defaulted.manifest_path.as_deref(),
+            Some("evidence/manifest.json")
+        );
+        assert_eq!(defaulted.report_path.as_deref(), Some("/tmp/report.json"));
+
+        let combined = parse_args(&args(&[
+            "encore_verify",
+            "--manifest",
+            "evidence/manifest.json",
+            "--post-evidence",
+            "evidence/post_jobs.json",
+            "--report",
+            "/tmp/report.json",
+        ]))
+        .expect("manifest + post evidence + report is valid");
+        assert_eq!(
+            combined.manifest_path.as_deref(),
+            Some("evidence/manifest.json")
+        );
+        assert_eq!(
+            combined.post_evidence_path.as_deref(),
+            Some("evidence/post_jobs.json")
+        );
+    }
+
+    #[test]
+    fn committed_evidence_has_all_five_cases_once_and_passes_outcome_checks() {
+        let evidence = evidence_with(|_| {});
+        validate_case_set(&evidence).expect("five expected cases");
+        let value = committed_value();
+        for (name, check) in [
+            (POST_PROBE_CASE, 0),
+            (POST_PAID_CASE, 1),
+            (POST_RECOVERY_CASE, 2),
+            (POST_CONCURRENT_CASE, 3),
+        ] {
+            let case = find_case(&evidence, name).expect("case");
+            match check {
+                0 => validate_probe_case(case).expect("probe"),
+                1 => validate_paid_http_outcomes(case).expect("paid"),
+                2 => validate_order_b_case(case, "POST recovery case").expect("recovery"),
+                _ => {
+                    let paid = find_case(&evidence, POST_PAID_CASE).expect("paid case");
+                    let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
+                    let paid_tx = paid.details["settled_tx_hash"].as_str().expect("paid tx");
+                    let recovery_tx = recovery.details["settled_tx_hash"]
+                        .as_str()
+                        .expect("recovery tx");
+                    validate_concurrent_duplicate_case(
+                        case,
+                        &paid.payment_id,
+                        &recovery.payment_id,
+                        paid_tx,
+                        recovery_tx,
+                    )
+                    .expect("concurrent duplicate");
+                }
+            }
+        }
+        assert_eq!(value["cases"].as_array().map(Vec::len), Some(5));
+    }
+
+    #[test]
+    fn case_set_rejects_missing_probe_or_concurrent_and_duplicate_names() {
+        let missing = evidence_with(|value| {
+            value["cases"]
+                .as_array_mut()
+                .expect("cases")
+                .retain(|case| {
+                    case["case"] != POST_PROBE_CASE && case["case"] != POST_CONCURRENT_CASE
+                });
+            value["total_cases"] = Value::from(3);
+            value["passed_cases"] = Value::from(3);
+        });
+        let err = validate_case_set(&missing).expect_err("fewer than five cases must fail");
+        assert!(err.to_string().contains("exactly 5 cases"), "{err}");
+
+        let duplicate = evidence_with(|value| {
+            let paid_case = value["cases"]
+                .as_array()
+                .expect("cases")
+                .iter()
+                .find(|case| case["case"] == POST_PAID_CASE)
+                .cloned()
+                .expect("paid case");
+            *case_mut(value, POST_PROBE_CASE) = paid_case;
+        });
+        let err = validate_case_set(&duplicate).expect_err("missing probe must fail");
+        assert!(
+            err.to_string().contains("post_probe_405_and_402_extension"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn paid_outcomes_reject_bad_status_or_replay_fields() {
+        for mutate in [
+            |case: &mut Value| case["http_statuses"] = serde_json::json!([200, 500]),
+            |case: &mut Value| case["details"]["first_status"] = Value::from(500),
+            |case: &mut Value| case["details"]["replay_status"] = Value::from(500),
+            |case: &mut Value| case["details"]["replay_header"] = Value::from("false"),
+        ] {
+            let evidence = evidence_with(|value| mutate(case_mut(value, POST_PAID_CASE)));
+            let paid = find_case(&evidence, POST_PAID_CASE).expect("paid case");
+            assert!(validate_paid_http_outcomes(paid).is_err());
+        }
+    }
+
+    #[test]
+    fn order_b_rejects_bad_statuses_paid_receipt_or_settled_tx() {
+        for mutate in [
+            |case: &mut Value| case["details"]["order_b_post_status"] = Value::from(200),
+            |case: &mut Value| case["details"]["order_b_claim_status"] = Value::from(200),
+            |case: &mut Value| case["details"]["replay_status"] = Value::from(500),
+            |case: &mut Value| case["details"]["replay_header"] = Value::from("false"),
+            |case: &mut Value| case["details"]["order_b_receipt"]["status"] = Value::from("paid"),
+            |case: &mut Value| {
+                case["details"]["order_b_receipt"]["settled_tx_hash"] = Value::from("ab".repeat(32))
+            },
+            |case: &mut Value| {
+                case["http_statuses"] = serde_json::json!([202, 200, 200, 200, 202, 200])
+            },
+        ] {
+            let evidence = evidence_with(|value| mutate(case_mut(value, POST_RECOVERY_CASE)));
+            let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
+            assert!(validate_order_b_case(recovery, "POST recovery case").is_err());
+        }
+    }
+
+    #[test]
+    fn concurrent_duplicate_accepts_either_order_and_rejects_contradictions() {
+        let paid = evidence_with(|_| {});
+        let paid_case = find_case(&paid, POST_PAID_CASE).expect("paid case");
+        let recovery_case = find_case(&paid, POST_RECOVERY_CASE).expect("recovery case");
+        let paid_tx = paid_case.details["settled_tx_hash"].as_str().expect("tx");
+        let recovery_tx = recovery_case.details["settled_tx_hash"]
+            .as_str()
+            .expect("tx");
+
+        let reversed = evidence_with(|value| {
+            let case = case_mut(value, POST_CONCURRENT_CASE);
+            case["http_statuses"] = serde_json::json!([202, 200]);
+            case["details"]["r0_status"] = Value::from(202);
+            case["details"]["r1_status"] = Value::from(200);
+        });
+        let reversed_case = find_case(&reversed, POST_CONCURRENT_CASE).expect("case");
+        validate_concurrent_duplicate_case(
+            reversed_case,
+            &paid_case.payment_id,
+            &recovery_case.payment_id,
+            paid_tx,
+            recovery_tx,
+        )
+        .expect("202 then 200 is accepted");
+
+        let conflict = evidence_with(|value| {
+            let case = case_mut(value, POST_CONCURRENT_CASE);
+            case["http_statuses"] = serde_json::json!([409, 200]);
+            case["details"]["r0_status"] = Value::from(409);
+            case["details"]["r1_status"] = Value::from(200);
+            case["details"]["r0_error"] = Value::from("reservation_in_flight");
+            case["details"]["r1_error"] = Value::Null;
+        });
+        let conflict_case = find_case(&conflict, POST_CONCURRENT_CASE).expect("case");
+        validate_concurrent_duplicate_case(
+            conflict_case,
+            &paid_case.payment_id,
+            &recovery_case.payment_id,
+            paid_tx,
+            recovery_tx,
+        )
+        .expect("409 reservation_in_flight then 200 is accepted");
+
+        for mutate in [
+            |case: &mut Value| case["http_statuses"] = serde_json::json!([200, 200]),
+            |case: &mut Value| case["http_statuses"] = serde_json::json!([200, 500]),
+            |case: &mut Value| case["details"]["r0_status"] = Value::from(500),
+            |case: &mut Value| {
+                case["details"]["final_receipt"]["status"] = Value::from("paid_pending_execution")
+            },
+            |case: &mut Value| case["details"]["final_receipt"]["compute_count"] = Value::from(2),
+        ] {
+            let evidence = evidence_with(|value| mutate(case_mut(value, POST_CONCURRENT_CASE)));
+            let case = find_case(&evidence, POST_CONCURRENT_CASE).expect("case");
+            assert!(
+                validate_concurrent_duplicate_case(
+                    case,
+                    &paid_case.payment_id,
+                    &recovery_case.payment_id,
+                    paid_tx,
+                    recovery_tx,
+                )
+                .is_err()
+            );
+        }
+    }
 }

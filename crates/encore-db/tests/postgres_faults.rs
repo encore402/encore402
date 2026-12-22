@@ -714,3 +714,73 @@ async fn postgres_reservation_single_flight_and_settle_before_compute_lifecycle(
         Some(compute_sha256_hex(job_body).as_str())
     );
 }
+
+#[tokio::test]
+async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() {
+    use sqlx::migrate::{MigrateError, Migrator};
+    use std::borrow::Cow;
+
+    let Some(db_url) = test_database_url() else {
+        eprintln!("Skipping Postgres rollback compatibility test (DATABASE_URL not set)");
+        return;
+    };
+
+    let db = EncoreDb::connect(&db_url).await.expect("connect postgres");
+    db.migrate().await.expect("current image migrates to head");
+    let pool = db.pool().clone();
+
+    let embedded = sqlx::migrate!("../../db/migrations");
+    assert!(
+        embedded.migrations.iter().any(|m| m.version == 4),
+        "embedded migrations must include 0004"
+    );
+    let previous_image = Migrator {
+        migrations: Cow::Owned(
+            embedded
+                .migrations
+                .iter()
+                .filter(|m| m.version <= 3)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    let rollback_image = Migrator {
+        migrations: Cow::Owned(
+            embedded
+                .migrations
+                .iter()
+                .filter(|m| m.version <= 4)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+
+    let missing = previous_image
+        .run(&pool)
+        .await
+        .expect_err("previous image without 0004 must be rejected after 0004 is applied");
+    assert!(
+        matches!(missing, MigrateError::VersionMissing(4)),
+        "expected VersionMissing(4), got {missing:?}"
+    );
+
+    rollback_image
+        .run(&pool)
+        .await
+        .expect("rollback image embedding 0004 must start against a migrated schema");
+
+    let (data_type, is_nullable, column_default): (String, String, Option<String>) =
+        sqlx::query_as(
+            "SELECT data_type, is_nullable, column_default FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'receipts' \
+             AND column_name = 'status_history'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("status_history column exists");
+    assert_eq!(data_type, "jsonb");
+    assert_eq!(is_nullable, "NO");
+    assert_eq!(column_default.as_deref(), Some("'[]'::jsonb"));
+}

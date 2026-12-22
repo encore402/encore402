@@ -25,15 +25,21 @@ straight at the upstream silently disables the fault path.
 # back up the deploy copy (including its local compose.override.yaml) before syncing
 cp -a /root/encore402 "/root/encore402-backup-$(date -u +%Y%m%dT%H%M%SZ)"
 cd /root/encore402
-# keep the previous image for rollback before rebuilding
-docker tag encore402:local encore402:rollback || true
+# keep the pre-upgrade image for reference; it embeds only migrations 0001-0003
+# and cannot boot once migration 0004 is applied (see Rollback)
+docker tag encore402:local encore402:pre-0004 || true
 docker build -t encore402:local .
 docker compose up -d
 ```
 
 Migration 0004 adds `receipts.status_history JSONB NOT NULL DEFAULT '[]'`
-(append-only `{status, at}` transitions). It is applied by the seller on boot
-and is additive: the previous image's explicit column lists ignore it.
+(append-only `{status, at}` transitions). It is applied by the seller on boot.
+The column is additive for queries — the previous code's explicit column lists
+ignore it — but not for startup: an image built before 0004 embeds only
+migrations 0001-0003, and SQLx 0.8 rejects an applied migration missing from
+its embedded set with `VersionMissing(4)` in `EncoreDb::migrate` (propagated by
+both seller and worker at startup). A rollback image must therefore keep the
+previous application code but include migration 0004 in its embedded set.
 
 Configuration comes from `/root/encore402/.env` (never bake secrets into the
 image). Relevant knobs: `DATABASE_URL`, `ENCORE_ENCRYPTION_KEY`,
@@ -53,13 +59,25 @@ docker compose logs --tail=50 seller worker proxy
 
 ## Rollback
 
-1. Re-tag and restart: `docker tag encore402:rollback encore402:local && docker compose up -d seller worker proxy`.
-2. Migrations are additive (0003 adds idempotency columns/tables, 0004 adds
-   `receipts.status_history`); the previous image keeps working against the
-   migrated schema, so no DB downgrade is needed.
-3. Receipts parked in `unknown_do_not_repay` are reconciled by the worker once
+1. Build a migration-compatible rollback image: the previous application code
+   plus migration 0004 in its embedded migration set. The migration file must
+   be byte-identical so the SQLx checksum matches the already-applied row:
+
+   ```bash
+   git worktree add /tmp/encore402-rollback <previous-release-commit>
+   cp db/migrations/0004_receipt_status_history.sql /tmp/encore402-rollback/db/migrations/
+   docker build -t encore402:rollback /tmp/encore402-rollback
+   ```
+
+   Do not roll back to an image built before 0004 (such as `encore402:pre-0004`):
+   after migration 0004 is applied it fails at startup with `VersionMissing(4)`.
+2. Re-tag and restart: `docker tag encore402:rollback encore402:local && docker compose up -d seller worker proxy`.
+3. No DB downgrade is needed: migrations 0003 and 0004 are additive, the
+   rollback image embeds 0004 so its startup migration check passes, and the
+   previous code's explicit column lists ignore `receipts.status_history`.
+4. Receipts parked in `unknown_do_not_repay` are reconciled by the worker once
    the previous build is back; do not hand-edit receipts or reservations.
-4. Recovery is safe to retry: `POST /api/recovery/claim` is idempotent and never
+5. Recovery is safe to retry: `POST /api/recovery/claim` is idempotent and never
    returns plaintext for unpaid receipts (409).
 
 ## Worker reconciliation
