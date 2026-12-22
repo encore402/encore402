@@ -1777,7 +1777,7 @@
 
     async function verifyOrderBLocked() {
       const pidB = state.orderB?.payment_id;
-      if (!pidB) return true;
+      if (!pidB) return false;
       try {
         const res = await fetchJson("/api/demo/recover", {
           method: "POST",
@@ -1822,15 +1822,20 @@
                   "On-chain settlement verified via public Stellar RPC! Unlocking AES-256-GCM vault with Ed25519 ownership challenge and verifying twin Order B stays locked (409)...";
               }
 
-              const [okA] = await Promise.all([claimA(false), verifyOrderBLocked()]);
+              const [okA, okB] = await Promise.all([claimA(false), verifyOrderBLocked()]);
               if (state.runSeq !== mySeq) return;
 
-              if (okA) {
+              if (okA && okB) {
                 setWireStep(5, "done", "Delivered ($0.01)");
                 renderRecoveredStage();
               } else {
-                setWireStep(5, "error", "Claim failed");
-                showError("Vault unlock failed", "Order A settled on-chain, but Ed25519 recovery claim failed.");
+                setWireStep(5, "error", okA ? "Order B check failed" : "Claim failed");
+                showError(
+                  okA ? "Order B lock not verified" : "Vault unlock failed",
+                  okA
+                    ? "Order A recovered, but twin Order B lock could not be verified at HTTP 409."
+                    : "Order A settled on-chain, but Ed25519 recovery claim failed.",
+                );
               }
               setButtonsRunning(false);
               return;
@@ -2796,7 +2801,7 @@
             );
 
             const okA = await recoverA(false);
-            const okB = pidB ? await attackOrderB(false) : true;
+            const okB = pidB ? await attackOrderB(false) : false;
             if (state.runSeq !== mySeq) return;
 
             if (okA && okB) {
