@@ -244,7 +244,7 @@ Before any paid upstream compute, in either mode:
    envelope. Simulation errors reject with `402`-class failure and **zero
    compute**.
 2. **Expiry margin:** the authorization's expiration ledger must exceed
-   `latest_ledger + margin` (configurable, default 10 ledgers) so compute +
+   `latest_ledger + margin` (configurable, reference-implementation default 4 ledgers) so compute +
    settle fit inside validity; otherwise reject before compute.
 3. **Balance & trustline (defense in depth):** explicit payer USDC balance and
    recipient trustline/limit check via Horizon or RPC. Insufficient funding

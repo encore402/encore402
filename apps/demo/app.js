@@ -44,12 +44,24 @@
     return "0.01 USDC";
   }
 
+  // Stellar Lab has no /r/<network>/transaction/<hash> route. Its
+  // transaction dashboard reads network + hash from zustand-querystring
+  // state in the query string; the doubled slashes in the Horizon/RPC
+  // values are Lab's own escaping for "/" and must not be "fixed".
+  const STELLAR_LAB_TESTNET_STATE =
+    "network$id=testnet&label=Testnet" +
+    "&horizonUrl=https:////horizon-testnet.stellar.org" +
+    "&rpcUrl=https:////soroban-testnet.stellar.org" +
+    "&passphrase=Test%20SDF%20Network%20/;%20September%202015";
+
   function safeTxLinks(txHash) {
     if (typeof txHash !== "string" || !TX_HASH_RE.test(txHash.trim())) return null;
     const clean = txHash.trim();
     return {
       expert: `https://stellar.expert/explorer/testnet/tx/${clean}`,
-      lab: `https://lab.stellar.org/r/testnet/transaction/${clean}`,
+      lab:
+        "https://lab.stellar.org/transaction/dashboard?$=" +
+        `${STELLAR_LAB_TESTNET_STATE};&txDashboard$transactionHash=${clean};;`,
     };
   }
 

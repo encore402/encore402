@@ -33,7 +33,7 @@ Encore402 runs **two execution modes**: cheap GET routes compute and escrow the 
 
 ### Current Scope & Honest Status
 
-- **Empirically Verified on Stellar Testnet:** `20/20` live dropped-`/settle` recoveries (`median 3.67s`, all `< 30s`), `5/5` twin unpaid Order B `HTTP 409` locks, and Trial `#10` mid-flight restart survival — all committed under `evidence/` and independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json`.
+- **Empirically Verified on Stellar Testnet:** `20/20` live dropped-`/settle` recoveries (`median 3.67s`, all `< 30s`), `5/5` twin unpaid Order B `HTTP 409` locks, and Trial `#10` mid-flight restart survival — all committed under `evidence/` and independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json`.
 - **Paid `POST /api/jobs` Evidence on Stellar Testnet:** `5/5` live cases committed in [`evidence/post_jobs.json`](evidence/post_jobs.json) — dropped-`/settle` POST recovery `202 unknown_do_not_repay -> PAID_PENDING_EXECUTION -> PAID` on a single fee-bump x402 exact transfer (`compute_count: 1`, payer recovery claim digest verified), `422 idempotency_key_reuse` body-mismatch rejection with zero recompute (settled tx, ledger and payload sha256 unchanged), deterministic byte-identical paid replay, Order B `HTTP 409` lock, and concurrent duplicate single settlement. Independently verifiable against live public Stellar Testnet RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json`.
 - **Not Claimed Yet:** Stellar Testnet only · **zero mainnet users** · **unaudited prototype** — do not deploy with Mainnet USDC or real funds without an external security audit. See [`SECURITY.md`](SECURITY.md) for the full threat model, implemented controls, pinned cryptographic dependencies, and vulnerability reporting process.
 
@@ -45,7 +45,7 @@ Encore402 implements the **Stellar x402 Idempotency Profile v1** (`stellar-x402-
   - **`ComputeBeforeSettle`** for cheap routes (existing paid GETs `/api/fee-stats`, `/api/ledger-head`): facilitator `/verify` + strict RPC `simulateTransaction(authMode=enforce)` + balance/expiry checks + atomic per-payer reservation (Postgres, one active compute per payer by default) → compute → encrypt → lock receipt → `/settle`. Existing dropped-reply recovery is unchanged.
   - **`SettleBeforeCompute`** for expensive routes (paid `POST /api/jobs`): verify + simulate + reserve → encrypt & store request body → lock receipt → `/settle` first → `PAID_PENDING_EXECUTION` → single-flight execution → `PAID` (or `PAID_UPSTREAM_FAILED` with `502 paid_upstream_failed`, `paid: true`, `do_not_repay: true`, `retryable: true`). Placeholder payloads are never served; execution retries never require repayment and never double-settle.
 - **Idempotency headers & fingerprint v2:** `X-Payment-Id` and standard `Idempotency-Key` (alias; mismatch → `400`). Request fingerprint v2 is domain-separated `SHA-256(method, normalized path, sorted query, normalized content-type, SHA-256(exact body bytes))`; legacy v1 GET fingerprints remain replayable. Same key + byte-identical body replays the stored response (`compute_count: 1`); same key + different body/content-type/query returns `422 idempotency_key_reuse` with mismatch proof; concurrent in-flight duplicate returns `409`; over-limit body returns `413` before verify/compute.
-- **Preflight anti-griefing (fail-closed, zero compute on rejection):** facilitator `/verify`, strict simulation on the exact payment envelope, configurable authorization-expiry ledger margin (default 10), explicit payer USDC balance + recipient trustline check (defense in depth), atomic PostgreSQL reservation unique on `payment_id` / auth fingerprint / `(payer, nonce)` with per-payer active cap, and declared per-endpoint compute budget (`compute_units`, seller-wide `max_compute_units_per_payment` default 64).
+- **Preflight anti-griefing (fail-closed, zero compute on rejection):** facilitator `/verify`, strict simulation on the exact payment envelope, configurable authorization-expiry ledger margin (default 4), explicit payer USDC balance + recipient trustline check (defense in depth), atomic PostgreSQL reservation unique on `payment_id` / auth fingerprint / `(payer, nonce)` with per-payer active cap, and declared per-endpoint compute budget (`compute_units`, seller-wide `max_compute_units_per_payment` default 64).
 - **Residual risk (honest):** payer balance, nonce, or ledger state can still change between simulation and settlement; reservations + short expiry + expiry margin + per-payer and per-payment cost caps bound the loss but do **not** eliminate it. Expensive upstreams should use `SettleBeforeCompute`, price accordingly, or escrow.
 - **Facilitator compatibility:** standard x402 v2 `/supported` + `/verify` + `/settle` only. Native `idempotency-receipt` advertisement in `/supported` switches the reported mode to `native` (`X-Encore-Idempotency-Mode`) without ever becoming a dependency (`dependsOnNativeExtension: false`, local enforcement always on); if a future facilitator/spec absorbs receipts natively, Encore402 becomes the conformance/recovery layer. See the matrix in [`docs/FACILITATOR_COMPATIBILITY.md`](docs/FACILITATOR_COMPATIBILITY.md).
 
@@ -55,7 +55,7 @@ Encore402 implements the **Stellar x402 Idempotency Profile v1** (`stellar-x402-
 
 - **The Agent & Seller Problem (By the Data):** In documented live x402 telemetry (`x402#4367`), **1,080 of 25,011 paid calls (`4.3%`)** resulted in paid-but-undelivered responses when HTTP replies dropped between seller and facilitator, and **5 of 10** tested x402 sellers double-charged AI agents that retried after uncertain timeouts. Because Stellar USDC settlement is irreversible once included in a ledger, blind retries turn a `$0.01` API call into `$0.02` (`2×` buyer spend) and waste duplicate upstream/LLM compute on the seller.
 - **Why a Plain Payments Table Fails on Stellar:** When `/settle` drops in flight, neither seller nor buyer receives a `txHash`. A naive SQL ledger or amount-only RPC scan matching `(payer, recipient, amount)` falsely unlocks unpaid twin orders (`$0.01` from the same agent to the same seller). On the paid `POST /api/jobs` route Encore402 settles once, records `PAID_PENDING_EXECUTION`, executes the job single-flight (`compute_count: 1`), rejects a reused key with a different body via `422 idempotency_key_reuse` before any recompute — one settlement, one compute — unwraps `FeeBumpTransaction` envelopes directly from public Stellar Soroban RPC (`getEvents` + `getTransaction`), and requires an exact match on the 64-bit `SorobanAuthorizationEntry` `nonce` and canonical XDR SHA-256 fingerprint — with zero private facilitator APIs.
-- **Empirically Proven on Live Stellar Testnet:** Across committed Testnet evidence ([`evidence/manifest.json`](evidence/manifest.json) and [`evidence/regression_20x.json`](evidence/regression_20x.json)), Encore402 recovered **`20/20` (`100%`)** consecutive dropped `/settle` replies (`3.67s` median, `13.04s` max — all under the `30s` SLA), strictly locked **`5/5`** identical unpaid twin orders at `HTTP 409 Conflict` (`Soroban auth nonce mismatch`), and survived a mid-flight seller + worker restart on **Trial `#10`** (`3.32s` recovery). Anyone can independently re-verify the proof against live public Soroban RPC via `cargo run --bin encore_verify`.
+- **Empirically Proven on Live Stellar Testnet:** Across committed Testnet evidence ([`evidence/manifest.json`](evidence/manifest.json) and [`evidence/regression_20x.json`](evidence/regression_20x.json)), Encore402 recovered **`20/20` (`100%`)** consecutive dropped `/settle` replies (`3.67s` median, `13.04s` max — all under the `30s` SLA), strictly locked **`5/5`** identical unpaid twin orders at `HTTP 409 Conflict` (`Soroban auth nonce mismatch`), and survived a mid-flight seller + worker restart on **Trial `#10`** (`3.32s` recovery). Anyone can independently re-verify the proof against live public Soroban RPC via `cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json`.
 - **Native x402 Economics & Honest Boundaries:** Self-hosting the MIT Rust middleware stays **`$0`** forever, while hosted recovery pins a post-audit launch fee of **`$0.001 USDC` per successful recovery** settled natively via x402 (**no recovery, no fee** — `$4.30` total across `4,300` dropped calls out of `100,000` calls at `4.3%`, preventing `$43.00` in double-charge risk). Today, Encore402 is an **unaudited Stellar Testnet reference implementation** with zero mainnet users or revenue.
 
 ---
@@ -110,24 +110,25 @@ Every claim in this repository is live at **[https://encore402.sieralabs.com](ht
 
 ## Verified On-Chain Evidence (Stellar Testnet Protocol 30)
 
-Committed machine-readable proof lives in [`evidence/manifest.json`](evidence/manifest.json) and [`evidence/regression_20x.json`](evidence/regression_20x.json), and can be independently verified against live public Stellar Testnet RPC at any time using `encore_verify`.
+Committed machine-readable proof lives in [`evidence/manifest.json`](evidence/manifest.json), [`evidence/regression_20x.json`](evidence/regression_20x.json), and the separate [`evidence/post_jobs.json`](evidence/post_jobs.json) POST run. All of it can be independently verified against live public Stellar Testnet RPC at any time using `encore_verify`.
 
 | Evidence Item | Status | On-Chain Tx / Result | Ledger | Details |
 | :--- | :--- | :--- | :---: | :--- |
-| **Order A — Paid, `/settle` reply dropped** | `MATCHED` & Verified | [`4c585674613b...9a00366f`](https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f) | `6303643` | `FeeBumpTransaction`, `0.01 USDC` (`100000` stroops) on USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` via `Rail402 Testnet`. Exact `SorobanAuthorizationEntry` XDR SHA-256 match (`41942ea1...2ee97ac8`, nonce `7670650822481345963`). Recovered in `10,934 ms` with **zero `txHash` hints**. |
+| **Order A — Paid, `/settle` reply dropped** | `MATCHED` & Verified | [`4c585674613b...9a00366f`](https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f) ([Lab](https://lab.stellar.org/transaction/dashboard?$=network$id=testnet&label=Testnet&horizonUrl=https:////horizon-testnet.stellar.org&rpcUrl=https:////soroban-testnet.stellar.org&passphrase=Test%20SDF%20Network%20/;%20September%202015;&txDashboard$transactionHash=4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f;;)) | `6303643` | `FeeBumpTransaction`, `0.01 USDC` (`100000` stroops) on USDC SAC `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` via `Rail402 Testnet`. Exact `SorobanAuthorizationEntry` XDR SHA-256 match (`41942ea1...2ee97ac8`, nonce `7670650822481345963`). Recovered in `10,934 ms` with **zero `txHash` hints**. |
 | **Order B — Unpaid Negative Control** | `NOT_FOUND` (Zero False Unlock) | Rejected Order A tx (`4c585674...`) | `6303641–6303644` | Identical contract, payer (`GCRWBOHY...PNWER`), recipient (`GBOB7J5R...YJUNK`), and amount (`100000` stroops), but distinct Soroban auth nonce (`4884164706681414206`). Correctly rejected with `Soroban auth nonce mismatch`. |
 | **20× Live Dropped-Reply Regression + Mid-Flight Restart** | **20/20 PASS** (`100%`) | Trial #1: [`fa0bac92834c...5a43dd7`](https://stellar.expert/explorer/testnet/tx/fa0bac92834c94461d24e4d450ac252658a0ad07d7a1bd6faf20167df5a43dd7)<br>Trial #10 (Restart): [`7184c9ec38be...1d5208`](https://stellar.expert/explorer/testnet/tx/7184c9ec38beec8673e18dc10eb4c4472df69c8f29b333de8349f2fcf91d5208) | `6304929–6304970` | Full log in [`evidence/regression_20x.json`](evidence/regression_20x.json): Normal `/api/fee-stats` & `/api/ledger-head` both `200 OK`; **20/20** dropped-reply recoveries (`median 3,666 ms`, `p95 13,039 ms`, `max 13,041 ms`, all `< 30s`); `compute_count=1` & `recovery_count=2` with zero second transfer; **5/5** Negative Control B locked (`409 Conflict`); Trial #10 survived live `encore-seller` + `encore-worker` restart right after `202 Accepted` (`3,319 ms`). |
+| **Paid `POST /api/jobs` — settle-before-compute + 422 + dropped-reply recovery** | **5/5 PASS** (separate run) | Paid/replay + 422: [`912e1cb970a2...5656274`](https://stellar.expert/explorer/testnet/tx/912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274) ([Lab](https://lab.stellar.org/transaction/dashboard?$=network$id=testnet&label=Testnet&horizonUrl=https:////horizon-testnet.stellar.org&rpcUrl=https:////soroban-testnet.stellar.org&passphrase=Test%20SDF%20Network%20/;%20September%202015;&txDashboard$transactionHash=912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274;;))<br>Dropped-`/settle` recovery: [`2faaff220142...d8e654`](https://stellar.expert/explorer/testnet/tx/2faaff220142ff831feff05c2bb9f0c9003c4c18d14371e2c2b36b11f6d8e654) ([Lab](https://lab.stellar.org/transaction/dashboard?$=network$id=testnet&label=Testnet&horizonUrl=https:////horizon-testnet.stellar.org&rpcUrl=https:////soroban-testnet.stellar.org&passphrase=Test%20SDF%20Network%20/;%20September%202015;&txDashboard$transactionHash=2faaff220142ff831feff05c2bb9f0c9003c4c18d14371e2c2b36b11f6d8e654;;))<br>Concurrent duplicate: [`b58aaf5c0a85...95d86`](https://stellar.expert/explorer/testnet/tx/b58aaf5c0a856b7ea832a668d26e4267fa35ac63ffb4de7df976fb47e1a95d86) ([Lab](https://lab.stellar.org/transaction/dashboard?$=network$id=testnet&label=Testnet&horizonUrl=https:////horizon-testnet.stellar.org&rpcUrl=https:////soroban-testnet.stellar.org&passphrase=Test%20SDF%20Network%20/;%20September%202015;&txDashboard$transactionHash=b58aaf5c0a856b7ea832a668d26e4267fa35ac63ffb4de7df976fb47e1a95d86;;)) | `6377686–6377691` | Full log in [`evidence/post_jobs.json`](evidence/post_jobs.json): 402 extension probe; paid `200` with byte-identical replay; same key + different body rejected `422 idempotency_key_reuse` with zero recompute and unchanged settled tx/ledger/payload SHA-256; dropped reply `202 unknown_do_not_repay -> PAID_PENDING_EXECUTION -> PAID`, `compute_count=1`, payer claim digest verified, twin Order B locked `409`; concurrent duplicates settled once. |
 
 ### Independently Verify the Evidence Yourself
 
-Anyone can re-verify [`evidence/manifest.json`](evidence/manifest.json) against live public Stellar Testnet RPC (`https://soroban-testnet.stellar.org`):
+Anyone can re-verify [`evidence/manifest.json`](evidence/manifest.json) and [`evidence/post_jobs.json`](evidence/post_jobs.json) against live public Stellar Testnet RPC (`https://soroban-testnet.stellar.org`):
 
 ```bash
 # With local Rust toolchain
-cargo run --release --bin encore_verify -- --manifest evidence/manifest.json
+cargo run --release --locked --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json
 
 # Or inside the built Docker image (no local Rust needed)
-docker compose run --rm --entrypoint encore_verify seller --manifest /home/encore/evidence/manifest.json
+docker compose run --rm --entrypoint encore_verify seller --manifest /home/encore/evidence/manifest.json --post-evidence /home/encore/evidence/post_jobs.json
 ```
 
 ### How to Distinguish a New Live Test from Historical Proof
@@ -140,7 +141,25 @@ The Demo UI intentionally separates historical committed evidence from live runs
 
 ---
 
-## Local One-Command Quick Start
+## How to run
+
+### Prerequisites
+
+- Git, plus `openssl` or `python3` (used once by `scripts/up.sh` to generate
+  the local AES-256 key).
+- Docker with the Compose v2 plugin (`docker compose version` must work). The
+  demo stack builds the Rust services inside Docker, so a local Rust toolchain
+  is **not** required for the one-command demo.
+- Free local ports `4020` (seller/UI) and `4021` (facilitator proxy). The demo
+  buyer on `4022` and PostgreSQL stay inside the Compose network.
+- Outbound HTTPS access to Stellar Testnet RPC/Horizon, Friendbot, and the
+  Rail402 Testnet facilitator. The isolated demo buyer auto-generates and
+  auto-funds an ephemeral **Testnet-only** wallet on first start; never put a
+  mainnet secret in `.env`.
+- Optional, only for running the verifier/tests outside Docker: a stable Rust
+  toolchain. Optional, only for the JS SDK tests: Node.js.
+
+### One command
 
 ```bash
 git clone https://github.com/encore402/encore402.git
@@ -148,14 +167,75 @@ cd encore402
 ./scripts/up.sh
 ```
 
-`./scripts/up.sh` copies `.env.example` to `.env`, generates a fresh 64-hex-char AES-256-GCM key locally (never printed to stdout or logs), builds all five Rust service binaries inside Docker, runs PostgreSQL 16 migrations, and starts `postgres`, `proxy`, `seller`, `worker`, and the isolated `buyer` service. Once healthy, open:
+`./scripts/up.sh` copies [`.env.example`](.env.example) to `.env` on first run,
+generates a fresh 64-hex-char AES-256-GCM key locally (mode `600`, never printed
+to stdout or logs), builds the Rust service binaries inside Docker, runs
+PostgreSQL 16 migrations, and starts `postgres`, `proxy`, `seller`, `worker`,
+and the isolated `buyer` service in the foreground.
+
+### Expected output
+
+The first build can take several minutes. A healthy start prints lines like:
+
+```text
+[encore402] Created .env with a fresh random AES-256 encryption key.
+[encore402] Starting Encore402 stack (postgres, proxy, seller, worker, buyer)...
+[encore402] Demo UI will be live at: http://localhost:4020
+```
+
+followed by Compose build/container logs and `encore-seller listening`,
+`encore-proxy listening`, `encore-buyer listening`, and `encore-worker started`
+log lines. Then, in a second terminal:
+
+```bash
+curl -fsS http://localhost:4020/healthz
+# {"service":"encore-seller","status":"ok"}
+
+curl -i -X POST http://localhost:4020/api/jobs \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: judge-probe-1' \
+  -d '{"task":"summarize","input":"hello"}'
+# HTTP/1.1 402 Payment Required, with extensions.idempotency
+# executionMode=settle_before_compute in the x402 offer.
+```
+
+Open the demo surfaces:
 
 - **Overview & Magic Stage:** `http://localhost:4020/`
 - **Operator Dashboard:** `http://localhost:4020/dashboard`
 - **Developer Docs:** `http://localhost:4020/docs`
 - **Pitch Deck:** `http://localhost:4020/pitch`
 
-You can also run `docker compose up --build` directly after configuring `ENCORE_ENCRYPTION_KEY` in `.env`.
+Live hosted demo: <https://encore402.sieralabs.com/>.
+
+### Configuration
+
+[`.env.example`](.env.example) documents every runtime variable with safe
+Testnet defaults and no real secrets. The only required secret is
+`ENCORE_ENCRYPTION_KEY`, which `scripts/up.sh` generates for you; optional
+variables cover bind addresses, Stellar RPC/Horizon and facilitator URLs,
+price/retention, reservation and compute caps, paid-POST body limit, worker
+reconciliation pacing, logging, and the isolated demo buyer. Test/evidence
+runner variables are listed separately at the bottom of `.env.example` and are
+not needed for the demo. If you change PostgreSQL credentials in `.env`, keep
+`DATABASE_URL` consistent with them.
+
+### Stop / reset
+
+Press `Ctrl+C` in the terminal running `./scripts/up.sh`, then stop and remove
+the containers while keeping the local database volume:
+
+```bash
+docker compose down
+```
+
+For a completely clean reset, including deleting the local PostgreSQL volume
+and all local receipts/tenants:
+
+```bash
+docker compose down -v
+rm .env
+```
 
 ---
 
@@ -234,7 +314,8 @@ encore402/
 │   └── migrations/                  # PostgreSQL 16 schema migrations (0001_init.sql, 0002_tenants.sql)
 ├── evidence/
 │   ├── manifest.json                # Committed Stellar Testnet Order A vs Twin Order B proof (Ledger 6303643)
-│   └── regression_20x.json          # Committed 20/20 dropped-reply regression log including Trial #10 restart
+│   ├── regression_20x.json          # Committed 20/20 GET dropped-reply regression log including Trial #10 restart
+│   └── post_jobs.json               # Separate 5/5 paid POST /api/jobs evidence (422, recovery, single settlement)
 ├── docs/
 │   └── screenshots/                 # Verified UI & cover banner captures embedded in README
 ├── scripts/
@@ -246,7 +327,8 @@ encore402/
 ├── Cargo.toml / Cargo.lock          # Rust workspace manifest and locked dependencies
 ├── Dockerfile / compose.yaml        # Multi-stage Rust build & 5-service stack (postgres, proxy, seller, worker, buyer)
 ├── SECURITY.md                      # Threat model, implemented controls, pinned crypto deps & disclosure process
-└── README.md                        # Project overview, Why Encore402, evidence, API, SDK & roadmap
+├── AGENTS.md                        # Judge/contributor run, verify, test, and safety instructions
+└── README.md                        # Project overview, How to run, evidence, API, SDK & roadmap
 ```
 
 ---
@@ -409,7 +491,7 @@ Encore402 is currently an **unaudited Stellar Testnet reference implementation w
 
 ### Enforced Security Invariants
 - **Paid GET (`compute_before_settle`) + paid POST (`settle_before_compute`):** Cheap GET endpoints (`/api/fee-stats`, `/api/ledger-head`) compute before settlement with single-flight reservations. The settle-first guaranteed payload route is `POST /api/jobs` (bounded JSON ≤ 128 KiB, deterministic result, body-bound idempotency). Arbitrary side-effecting upstream `POST`/`PUT`/`DELETE` mutations are not proxied.
-- **Fail-closed preflight (zero compute on rejection):** facilitator `/verify`, strict RPC `simulateTransaction(authMode=enforce)` on the exact envelope, authorization expiry margin vs latest ledger (default 10), explicit payer balance + recipient trustline check, atomic PostgreSQL reservation (unique `payment_id`, `auth_entry_fingerprint`, `(payer, nonce)`; per-payer active cap default 1), and per-endpoint/per-payment compute budget (default 64 units). Residual risk remains: chain state can change between simulation and settle — see [`docs/IDEMPOTENCY_PROFILE.md`](docs/IDEMPOTENCY_PROFILE.md).
+- **Fail-closed preflight (zero compute on rejection):** facilitator `/verify`, strict RPC `simulateTransaction(authMode=enforce)` on the exact envelope, authorization expiry margin vs latest ledger (default 4), explicit payer balance + recipient trustline check, atomic PostgreSQL reservation (unique `payment_id`, `auth_entry_fingerprint`, `(payer, nonce)`; per-payer active cap default 1), and per-endpoint/per-payment compute budget (default 64 units). Residual risk remains: chain state can change between simulation and settle — see [`docs/IDEMPOTENCY_PROFILE.md`](docs/IDEMPOTENCY_PROFILE.md).
 - **Idempotency profile v1:** `X-Payment-Id` / `Idempotency-Key` alias, domain-separated v2 fingerprint (method, path, sorted query, normalized content-type, SHA-256 of exact body bytes), legacy v1 GET replay preserved, `422 idempotency_key_reuse` with mismatch proof, `409` in-flight, `413` body limit, `202 unknown_do_not_repay` / `502 paid_upstream_failed` no-repay semantics.
 - **Zero-trust reconciliation:** `encore-worker` never trusts client-supplied `txHash` values and never polls private facilitator status endpoints; every unlock requires a verified on-chain `FeeBumpTransaction` / `InvokeHostFunction` `transfer` matching the exact `SorobanAuthorizationEntry` XDR SHA-256 fingerprint and nonce.
 - **Atomic 1-to-1 settlement binding:** PostgreSQL enforces a unique constraint on `(network, tx_hash)` so a single on-chain transaction can never unlock two receipts.

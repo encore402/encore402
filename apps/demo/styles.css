@@ -4859,3 +4859,55 @@ code {
 .post-evidence-list { margin: 12px 0; padding-left: 18px; overflow-wrap: anywhere; font-size: 0.82rem; }
 .post-evidence-list li { margin: 4px 0; }
 .evidence-cli-cmd-wrap code { overflow-wrap: anywhere; }
+
+/* Visual QA minors: dark scrollbars and wrap instead of truncating text */
+:root { color-scheme: dark; }
+html, body, .wallet-modal, .pitch-stage, .table-scroll,
+.post-parity-pre, .dash-sidebar, .xdr-scroll, .trace-scroll {
+  scrollbar-color: #71717a #0d0d11;
+  scrollbar-width: thin;
+}
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: #0d0d11; }
+::-webkit-scrollbar-thumb {
+  background: #71717a;
+  border: 2px solid #0d0d11;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
+.btn-white, .btn-ghost, .btn-danger, .pill-badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.3;
+}
+.pill-badge { justify-content: center; }
+.evidence-card-badges, .bench-telemetry-bar, .bench-tel-left, .bench-tel-right {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+#bt-trial-badge { flex: 0 1 auto; }
+.footer-col-list li { min-width: 0; }
+.footer-col-list a {
+  max-width: 100%;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.footer-brand-desc, .footer-mono-tag, .site-footer-bottom > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pitch-controls .btn-white, .pitch-controls .btn-ghost,
+.pitch-slide .btn-white, .pitch-slide .btn-ghost {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: auto;
+}
+@media (max-width: 720px) {
+  .pitch-controls { justify-content: center; }
+  .pitch-counter { order: -1; flex: 1 1 100%; text-align: center; }
+  .pitch-controls .btn-white, .pitch-controls .btn-ghost { flex: 1 1 140px; }
+  .footer-col-list a { display: inline-flex; }
+}
