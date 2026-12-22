@@ -1,4 +1,4 @@
-name: Veriforge Code Review
+name: MergeVet Code Review
 
 on:
   pull_request:
@@ -6,15 +6,15 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: veriforge-review-${{ github.ref }}
+  group: mergevet-review-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  veriforge-review:
-    name: Veriforge AI Code Review
+  mergevet-review:
+    name: MergeVet AI Code Review
     if: ${{ github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
@@ -28,39 +28,39 @@ jobs:
         with:
           node-version: 24
 
-      - name: Run Veriforge Review
+      - name: Run MergeVet Review
         env:
-          VERIFORGE_BASE_URL: https://veriforge.sieralabs.com
+          MERGEVET_BASE_URL: https://mergevet.com
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
             if [ -z "$PR_BASE_REF" ]; then
-              echo "::error::Missing PR base ref for Veriforge review."
+              echo "::error::Missing PR base ref for MergeVet review."
               exit 1
             fi
             ARGS=(--base "origin/${PR_BASE_REF}" --fail-on high --json)
           else
             if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-              echo "Skipping Veriforge dispatch review on single-commit repository." >> "$GITHUB_STEP_SUMMARY"
+              echo "Skipping MergeVet dispatch review on single-commit repository." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             ARGS=(--committed HEAD~1 --fail-on high --json)
           fi
 
           set +e
-          npx -y @sieralabsveriforge/cli@0.1.0 review "${ARGS[@]}" > /tmp/veriforge-report.json
+          npx -y @mergevet/cli@0.2.1 review "${ARGS[@]}" > /tmp/mergevet-report.json
           STATUS=$?
           set -e
 
-          echo "## Veriforge Code Review Summary" >> "$GITHUB_STEP_SUMMARY"
-          if [ -s /tmp/veriforge-report.json ]; then
+          echo "## MergeVet Code Review Summary" >> "$GITHUB_STEP_SUMMARY"
+          if [ -s /tmp/mergevet-report.json ]; then
             node -e '
               const fs = require("fs");
               const clean = (v) => String(v ?? "").replace(/[`\r\n<>]/g, " ").trim().slice(0, 240);
               try {
-                const raw = fs.readFileSync("/tmp/veriforge-report.json", "utf8").replace(/^\uFEFF/, "");
+                const raw = fs.readFileSync("/tmp/mergevet-report.json", "utf8").replace(/^\uFEFF/, "");
                 const r = JSON.parse(raw);
                 const findings = Array.isArray(r.findings) ? r.findings : [];
                 const cov = r.coverage || {};
@@ -79,11 +79,11 @@ jobs:
 
           exit "$STATUS"
 
-      - name: Upload Veriforge report artifact
+      - name: Upload MergeVet report artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: veriforge-review-report
-          path: /tmp/veriforge-report.json
+          name: mergevet-review-report
+          path: /tmp/mergevet-report.json
           if-no-files-found: ignore
           retention-days: 14
