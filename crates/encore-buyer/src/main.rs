@@ -1,4 +1,5 @@
-use encore_buyer::{BuyerConfig, BuyerState, build_router};
+use encore_buyer::{BuyerConfig, BuyerState, build_router, refresh_funded_status};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -19,6 +20,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buyer_address = config.buyer_address();
 
     let state = BuyerState::from_config(config)?;
+
+    // Keep the public funded label truthful from boot: probe the real
+    // Horizon balance immediately, then periodically, instead of waiting
+    // for the first demo run to flip the flag.
+    let probe_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let funded = refresh_funded_status(&probe_state).await;
+            tokio::time::sleep(if funded {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_secs(5)
+            })
+            .await;
+        }
+    });
+
     let app = build_router(state);
 
     let listener = TcpListener::bind(&bind_addr).await?;

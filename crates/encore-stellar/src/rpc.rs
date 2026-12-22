@@ -5,6 +5,27 @@ use std::time::Duration;
 
 use crate::error::StellarError;
 
+/// Total attempts for one JSON-RPC call, including the first try. Every
+/// method on this client is a read or a simulation, so replaying the exact
+/// same request after a transient gateway/transport failure is safe and
+/// cannot double-charge or double-settle anything.
+const RPC_MAX_ATTEMPTS: u32 = 4;
+
+fn rpc_retry_backoff(attempt: u32) -> Duration {
+    match attempt {
+        1 => Duration::from_millis(300),
+        2 => Duration::from_millis(800),
+        _ => Duration::from_millis(2_000),
+    }
+}
+
+/// Gateway/rate-limit statuses worth replaying: the public Testnet RPC
+/// intermittently answers 502/503/504 under load, and one such reply must
+/// not fail a whole demo run or reconciliation scan.
+fn is_retryable_rpc_status(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
+}
+
 #[derive(Debug, Clone)]
 pub struct StellarRpcClient {
     http: Client,
@@ -158,15 +179,41 @@ impl StellarRpcClient {
             "params": params
         });
 
-        let resp: JsonRpcResponse<T> = self
-            .http
-            .post(&self.rpc_url)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let mut attempt = 1;
+        let resp: JsonRpcResponse<T> = loop {
+            match self.http.post(&self.rpc_url).json(&body).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    break resp.json().await?;
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    if is_retryable_rpc_status(status) && attempt < RPC_MAX_ATTEMPTS {
+                        tokio::time::sleep(rpc_retry_backoff(attempt)).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    // Preserve the reqwest status error for the caller.
+                    // Redirects are disabled on this client, so a 3xx lands
+                    // here too and error_for_status() would return Ok for
+                    // it: surface it as an explicit error, never panic.
+                    return Err(match resp.error_for_status() {
+                        Err(err) => err.into(),
+                        Ok(_) => StellarError::MalformedRpcResponse(format!(
+                            "RPC endpoint returned HTTP {status} for method {method}; redirects are not followed"
+                        )),
+                    });
+                }
+                Err(err) => {
+                    let transient = err.is_connect() || err.is_timeout() || err.is_request();
+                    if transient && attempt < RPC_MAX_ATTEMPTS {
+                        tokio::time::sleep(rpc_retry_backoff(attempt)).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(err.into());
+                }
+            }
+        };
 
         if let Some(err) = resp.error {
             return Err(StellarError::RpcError {
@@ -255,5 +302,90 @@ impl StellarRpcClient {
     ) -> Result<GetTransactionResponse, StellarError> {
         self.call("getTransaction", json!({ "hash": tx_hash }))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn retryable_statuses_are_gateway_and_rate_limit_only() {
+        for status in [429, 502, 503, 504] {
+            assert!(is_retryable_rpc_status(status), "{status} must retry");
+        }
+        for status in [200, 400, 401, 403, 404, 409, 422, 500] {
+            assert!(!is_retryable_rpc_status(status), "{status} must not retry");
+        }
+    }
+
+    /// Serves `failures` HTTP 502 replies, then one JSON-RPC success.
+    /// Returns the base URL and the request counter.
+    async fn flaky_rpc_server(failures: usize) -> (String, Arc<AtomicUsize>) {
+        flaky_rpc_server_with_status(failures, 502).await
+    }
+
+    async fn flaky_rpc_server_with_status(
+        failures: usize,
+        fail_status: u16,
+    ) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = count.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let response = if n <= failures {
+                    format!(
+                        "HTTP/1.1 {fail_status} Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    )
+                } else {
+                    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"id":"abc","protocolVersion":30,"sequence":4242}}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), count)
+    }
+
+    #[tokio::test]
+    async fn rpc_call_retries_transient_502_then_succeeds() {
+        let (url, count) = flaky_rpc_server(2).await;
+        let client = StellarRpcClient::new(url).unwrap();
+        let ledger = client.get_latest_ledger().await.unwrap();
+        assert_eq!(ledger.sequence, 4242);
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn rpc_call_redirect_is_error_not_panic() {
+        let (url, count) = flaky_rpc_server_with_status(usize::MAX, 302).await;
+        let client = StellarRpcClient::new(url).unwrap();
+        let err = client.get_latest_ledger().await.unwrap_err();
+        assert!(err.to_string().contains("302"), "unexpected error: {err}");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn rpc_call_gives_up_after_max_attempts() {
+        let (url, count) = flaky_rpc_server(usize::MAX).await;
+        let client = StellarRpcClient::new(url).unwrap();
+        assert!(client.get_latest_ledger().await.is_err());
+        assert_eq!(count.load(Ordering::SeqCst), RPC_MAX_ATTEMPTS as usize);
     }
 }

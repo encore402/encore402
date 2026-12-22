@@ -590,11 +590,32 @@ async fn fetch_horizon_account(
     g_addr: &str,
 ) -> Result<Option<HorizonAccountInfo>, String> {
     let url = format!("{DEFAULT_TESTNET_HORIZON_URL}/accounts/{g_addr}");
-    let mut resp = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| format!("Horizon account lookup failed: {err}"))?;
+    // Read-only lookup: replay transient gateway/transport failures instead
+    // of reporting the buyer unfunded (or falling back to Friendbot) because
+    // Horizon answered one 502.
+    let mut attempt = 1;
+    let mut resp = loop {
+        match http.get(&url).timeout(Duration::from_secs(15)).send().await {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if matches!(status, 429 | 502 | 503 | 504) && attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(300 * attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+                break resp;
+            }
+            Err(err) => {
+                let transient = err.is_connect() || err.is_timeout() || err.is_request();
+                if transient && attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(300 * attempt)).await;
+                    attempt += 1;
+                    continue;
+                }
+                return Err(format!("Horizon account lookup failed: {err}"));
+            }
+        }
+    };
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -608,6 +629,45 @@ async fn fetch_horizon_account(
     let info: HorizonAccountInfo = serde_json::from_slice(&bytes)
         .map_err(|err| format!("failed to parse Horizon account JSON: {err}"))?;
     Ok(Some(info))
+}
+
+/// One paid demo run costs 0.01 USDC; at or above this the buyer can run.
+const ONE_RUN_USDC_STROOPS: i64 = 100_000;
+
+/// Refreshes the public `funded` label from the buyer's real Horizon
+/// balance. The flag used to flip only after the first demo run, so a
+/// freshly restarted buyer with plenty of USDC reported `funded: false`
+/// until someone ran the simulator. A lookup failure keeps the previous
+/// value rather than flapping the label on one transient error.
+pub async fn refresh_funded_status(state: &BuyerState) -> bool {
+    let g_addr = state.config.buyer_address();
+    match fetch_horizon_account(&state.http, &g_addr).await {
+        Ok(Some(acct)) => {
+            let (has_trustline, usdc_stroops) = find_usdc_balance(&acct);
+            let funded = has_trustline && usdc_stroops >= ONE_RUN_USDC_STROOPS;
+            state.funded_flag.store(funded, Ordering::Relaxed);
+            // Keep the internal cache in sync with the observed balance:
+            // at/above the top-up buffer ensure_funded may skip its lookup,
+            // below it the cache must clear so the next run re-checks and
+            // tops up instead of trusting a stale funded=true.
+            state.wallet_state.lock().await.funded =
+                has_trustline && usdc_stroops >= MIN_USDC_BALANCE_STROOPS;
+            funded
+        }
+        Ok(None) => {
+            state.funded_flag.store(false, Ordering::Relaxed);
+            state.wallet_state.lock().await.funded = false;
+            false
+        }
+        Err(err) => {
+            warn!(
+                buyer_address = %g_addr,
+                error = %err,
+                "funded-status Horizon lookup failed; keeping previous label"
+            );
+            state.funded_flag.load(Ordering::Relaxed)
+        }
+    }
 }
 
 fn find_usdc_balance(info: &HorizonAccountInfo) -> (bool, i64) {
