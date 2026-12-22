@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use encore_stellar::reconcile::evaluate_candidate_match;
-use encore_stellar::xdr_auth::{decode_transaction_envelope, extract_exact_transfer};
+use encore_stellar::xdr_auth::{
+    VerifiedTransferAuth, decode_transaction_envelope, extract_exact_transfer,
+};
 use encore_stellar::{
     DEFAULT_TESTNET_RPC_URL, PendingAuthExpectation, ReconcileOutcome, ReconcileReport,
     STELLAR_TESTNET_NETWORK, STELLAR_TESTNET_USDC_SAC, StellarRpcClient,
@@ -481,13 +483,16 @@ fn validate_receipt_against_expectation(
     Ok(())
 }
 
-async fn verify_post_settlement_on_chain(
+struct OnChainSettlement {
+    ledger: u32,
+    observed: VerifiedTransferAuth,
+}
+
+async fn fetch_onchain_settlement(
     rpc: &StellarRpcClient,
     label: &str,
     tx_hash: &str,
-    expectation: &PendingAuthExpectation,
-    expected_ledger: u64,
-) -> Result<u32, Box<dyn std::error::Error>> {
+) -> Result<OnChainSettlement, Box<dyn std::error::Error>> {
     if !is_sha256_hex(tx_hash) {
         return Err(format!("{label}: invalid settled_tx_hash '{tx_hash}'").into());
     }
@@ -513,21 +518,184 @@ async fn verify_post_settlement_on_chain(
             format!("{label}: settled tx {tx_hash} is not a fee-bump x402 exact transfer").into(),
         );
     }
-    evaluate_candidate_match(expectation, &observed).map_err(|reason| {
+    Ok(OnChainSettlement { ledger, observed })
+}
+
+async fn verify_post_settlement_on_chain(
+    rpc: &StellarRpcClient,
+    label: &str,
+    tx_hash: &str,
+    expectation: &PendingAuthExpectation,
+    expected_ledger: u64,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let settlement = fetch_onchain_settlement(rpc, label, tx_hash).await?;
+    evaluate_candidate_match(expectation, &settlement.observed).map_err(|reason| {
         format!("{label}: on-chain x402 exact transfer does not match evidence: {reason}")
     })?;
-    if observed.auth_intent_fingerprint != expectation.auth_intent_fingerprint {
+    if settlement.observed.auth_intent_fingerprint != expectation.auth_intent_fingerprint {
         return Err(
             format!("{label}: on-chain auth_intent_fingerprint does not match evidence").into(),
         );
     }
-    if u64::from(ledger) != expected_ledger {
+    if u64::from(settlement.ledger) != expected_ledger {
         return Err(format!(
-            "{label}: on-chain ledger {ledger} does not match evidence settled_ledger {expected_ledger}"
+            "{label}: on-chain ledger {} does not match evidence settled_ledger {expected_ledger}",
+            settlement.ledger
         )
         .into());
     }
-    Ok(ledger)
+    Ok(settlement.ledger)
+}
+
+async fn verify_concurrent_settlement_on_chain(
+    rpc: &StellarRpcClient,
+    case: &PostEvidenceCase,
+    receipt: &Value,
+    tx_hash: &str,
+    manifest: Option<&EvidenceManifest>,
+) -> Result<u32, Box<dyn std::error::Error>> {
+    let ctx = "POST concurrent duplicate case";
+    if case
+        .details
+        .get("settlement_expectation")
+        .is_some_and(|value| !value.is_null())
+    {
+        let expectation = settlement_expectation(case)?;
+        if field_str(&case.details, "auth_entry_fingerprint", ctx)?
+            != expectation.auth_entry_fingerprint
+        {
+            return Err(
+                format!("{ctx}: details.auth_entry_fingerprint != settlement_expectation").into(),
+            );
+        }
+        if field_i64(&case.details, "auth_nonce", ctx)? != expectation.nonce {
+            return Err(format!("{ctx}: details.auth_nonce != settlement_expectation").into());
+        }
+        validate_receipt_against_expectation(ctx, receipt, &expectation, manifest)?;
+        let ledger = field_u64(receipt, "settled_ledger", ctx)?;
+        if let Some(details_ledger) = case
+            .details
+            .get("settled_ledger")
+            .filter(|value| !value.is_null())
+            && details_ledger.as_u64() != Some(ledger)
+        {
+            return Err(format!("{ctx}: details.settled_ledger != receipt settled_ledger").into());
+        }
+        return verify_post_settlement_on_chain(rpc, ctx, tx_hash, &expectation, ledger).await;
+    }
+
+    // Auth fingerprints were not recorded for this case: verify the exact transfer
+    // decoded from the settled tx against the receipt's own fields.
+    let payer = field_str(receipt, "payer", ctx)?;
+    let recipient = field_str(receipt, "recipient", ctx)?;
+    let contract = field_str(receipt, "asset_contract", ctx)?;
+    let amount = i128::from(field_i64(receipt, "amount_stroops", ctx)?);
+    let nonce = field_i64(receipt, "auth_nonce", ctx)?;
+    let expiry = field_u64(receipt, "signature_expiration_ledger", ctx)?;
+    let ledger = field_u64(receipt, "settled_ledger", ctx)?;
+    if contract != STELLAR_TESTNET_USDC_SAC {
+        return Err(format!(
+            "{ctx}: receipt asset_contract '{contract}' does not match official Testnet USDC SAC '{STELLAR_TESTNET_USDC_SAC}'"
+        )
+        .into());
+    }
+    if expiry > u64::from(u32::MAX) {
+        return Err(format!("{ctx}: receipt signature_expiration_ledger out of range").into());
+    }
+    if let Some(manifest) = manifest {
+        if contract != manifest.usdc_sac_contract {
+            return Err(format!(
+                "{ctx}: receipt asset_contract '{contract}' does not match manifest contract '{}'",
+                manifest.usdc_sac_contract
+            )
+            .into());
+        }
+        if recipient != manifest.recipient {
+            return Err(format!(
+                "{ctx}: receipt recipient '{recipient}' does not match manifest recipient '{}'",
+                manifest.recipient
+            )
+            .into());
+        }
+        let manifest_amount: i128 = manifest.amount_stroops.parse()?;
+        if amount != manifest_amount {
+            return Err(format!(
+                "{ctx}: receipt amount {amount} does not match manifest amount {}",
+                manifest.amount_stroops
+            )
+            .into());
+        }
+    }
+    if let Some(details_ledger) = case
+        .details
+        .get("settled_ledger")
+        .filter(|value| !value.is_null())
+        && details_ledger.as_u64() != Some(ledger)
+    {
+        return Err(format!("{ctx}: details.settled_ledger != receipt settled_ledger").into());
+    }
+    if let Some(details_nonce) = case
+        .details
+        .get("auth_nonce")
+        .filter(|value| !value.is_null())
+        && details_nonce.as_i64() != Some(nonce)
+    {
+        return Err(format!("{ctx}: details.auth_nonce != receipt auth_nonce").into());
+    }
+    let settlement = fetch_onchain_settlement(rpc, ctx, tx_hash).await?;
+    let observed = &settlement.observed;
+    if observed.contract_id != contract {
+        return Err(
+            format!("{ctx}: on-chain contract does not match receipt asset_contract").into(),
+        );
+    }
+    if observed.from != payer {
+        return Err(format!("{ctx}: on-chain payer does not match receipt payer").into());
+    }
+    if observed.to != recipient {
+        return Err(format!("{ctx}: on-chain recipient does not match receipt recipient").into());
+    }
+    if observed.amount != amount {
+        return Err(format!("{ctx}: on-chain amount does not match receipt amount_stroops").into());
+    }
+    if observed.nonce != nonce {
+        return Err(format!("{ctx}: on-chain auth nonce does not match receipt auth_nonce").into());
+    }
+    if u64::from(observed.signature_expiration_ledger) != expiry {
+        return Err(
+            format!("{ctx}: on-chain signature_expiration_ledger does not match receipt").into(),
+        );
+    }
+    if u64::from(settlement.ledger) != ledger {
+        return Err(format!(
+            "{ctx}: on-chain ledger {} does not match receipt settled_ledger {ledger}",
+            settlement.ledger
+        )
+        .into());
+    }
+    if let Some(recorded) = case
+        .details
+        .get("auth_entry_fingerprint")
+        .and_then(Value::as_str)
+        && recorded != observed.auth_entry_fingerprint
+    {
+        return Err(format!(
+            "{ctx}: on-chain auth_entry_fingerprint does not match recorded evidence"
+        )
+        .into());
+    }
+    if let Some(recorded) = case
+        .details
+        .get("auth_intent_fingerprint")
+        .and_then(Value::as_str)
+        && recorded != observed.auth_intent_fingerprint
+    {
+        return Err(format!(
+            "{ctx}: on-chain auth_intent_fingerprint does not match recorded evidence"
+        )
+        .into());
+    }
+    Ok(settlement.ledger)
 }
 
 async fn verify_post_evidence(
@@ -741,18 +909,12 @@ async fn verify_post_evidence(
     if field_u64(&recovery.details, "claim2_status", recovery_ctx)? != 200 {
         return Err(format!("{recovery_ctx}: claim #2 status != 200").into());
     }
-    if recovery
-        .details
-        .get("claim1_digest_verified")
-        .and_then(Value::as_bool)
-        != Some(true)
-    {
-        return Err(format!("{recovery_ctx}: claim #1 digest_verified != true").into());
-    }
     let recovery_receipt = recovery
         .details
         .get("final_receipt")
+        .filter(|value| !value.is_null())
         .ok_or("POST recovery case missing final_receipt details")?;
+    validate_recovery_payload_digest(&recovery.details, recovery_receipt, recovery_ctx)?;
     let recovery_history = status_history(recovery_receipt, recovery_ctx)?;
     let expected_history = [
         "pending_settle",
@@ -794,13 +956,6 @@ async fn verify_post_evidence(
     if !is_sha256_hex(recovery_payload_sha) {
         return Err(format!("{recovery_ctx}: receipt payload_sha256 is not a valid sha256").into());
     }
-    if field_str(&recovery.details, "expected_payload_sha256", recovery_ctx)?
-        != recovery_payload_sha
-    {
-        return Err(
-            format!("{recovery_ctx}: receipt payload_sha256 != expected_payload_sha256").into(),
-        );
-    }
     let recovery_expectation = settlement_expectation(recovery)?;
     if field_str(&recovery.details, "auth_entry_fingerprint", recovery_ctx)?
         != recovery_expectation.auth_entry_fingerprint
@@ -836,6 +991,25 @@ async fn verify_post_evidence(
         &paid_tx,
         &recovery_tx,
     )?;
+    let concurrent_receipt = concurrent
+        .details
+        .get("final_receipt")
+        .filter(|value| !value.is_null())
+        .ok_or("POST concurrent duplicate case missing final_receipt details")?;
+    let concurrent_tx = field_str(
+        concurrent_receipt,
+        "settled_tx_hash",
+        "POST concurrent duplicate case",
+    )?
+    .to_string();
+    let concurrent_chain_ledger = verify_concurrent_settlement_on_chain(
+        rpc,
+        concurrent,
+        concurrent_receipt,
+        &concurrent_tx,
+        manifest,
+    )
+    .await?;
 
     println!("Encore402 Independent POST /api/jobs Evidence Verifier");
     println!("  Status        : PASSED");
@@ -859,6 +1033,13 @@ async fn verify_post_evidence(
     );
     println!("    transitions : {}", recovery_history.join(" -> "));
     println!("    recovery    : compute_count=1, claim #1 digest verified, settled once");
+    println!("  Duplicate tx  : {concurrent_tx}");
+    println!(
+        "    on-chain    : SUCCESS ledger {concurrent_chain_ledger} (fee_bump=true, x402 exact transfer; single settlement, receipt validated)"
+    );
+    println!(
+        "    transitions : pending_settle -> paid_pending_execution -> paid (compute_count=1)"
+    );
 
     Ok(())
 }
@@ -997,17 +1178,19 @@ fn validate_order_b_case(
     if field_u64(order_b_receipt, "compute_count", &order_b_ctx)? != 0 {
         return Err(format!("{order_b_ctx}: receipt compute_count != 0").into());
     }
-    if let Some(order_b_payment_id) = case
+    let order_b_payment_id = case
         .details
         .get("order_b_payment_id")
         .and_then(Value::as_str)
-    {
-        if order_b_payment_id.is_empty() {
-            return Err(format!("{ctx}: order_b_payment_id is empty").into());
-        }
-        if field_str(order_b_receipt, "payment_id", &order_b_ctx)? != order_b_payment_id {
-            return Err(format!("{order_b_ctx}: receipt payment_id mismatch").into());
-        }
+        .filter(|value| !value.is_empty())
+        .ok_or("POST recovery case missing order_b_payment_id")?;
+    if order_b_payment_id == case.payment_id {
+        return Err(
+            format!("{ctx}: order_b_payment_id must differ from the recovery payment_id").into(),
+        );
+    }
+    if field_str(order_b_receipt, "payment_id", &order_b_ctx)? != order_b_payment_id {
+        return Err(format!("{order_b_ctx}: receipt payment_id mismatch").into());
     }
     let order_b_history = status_history(order_b_receipt, &order_b_ctx)?;
     if order_b_history.as_slice() != ["pending_settle", "unknown_do_not_repay"] {
@@ -1015,6 +1198,60 @@ fn validate_order_b_case(
             "{order_b_ctx}: status_history must be pending_settle -> unknown_do_not_repay, got {order_b_history:?}"
         )
         .into());
+    }
+    Ok(())
+}
+
+fn validate_recovery_payload_digest(
+    details: &Value,
+    receipt: &Value,
+    ctx: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if details
+        .get("claim1_digest_verified")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err(format!("{ctx}: claim #1 digest_verified != true").into());
+    }
+    let expected = field_str(details, "expected_payload_sha256", ctx)?;
+    if !is_sha256_hex(expected) {
+        return Err(format!("{ctx}: expected_payload_sha256 is not a valid sha256").into());
+    }
+    let receipt_sha = field_str(receipt, "payload_sha256", ctx)?;
+    if !is_sha256_hex(receipt_sha) {
+        return Err(format!("{ctx}: final_receipt payload_sha256 is not a valid sha256").into());
+    }
+    if receipt_sha != expected {
+        return Err(
+            format!("{ctx}: final_receipt payload_sha256 != expected_payload_sha256").into(),
+        );
+    }
+    if let Some(value) = details
+        .get("payload_sha256")
+        .filter(|value| !value.is_null())
+    {
+        let details_sha = value
+            .as_str()
+            .ok_or_else(|| format!("{ctx}: details.payload_sha256 must be a string"))?;
+        if !is_sha256_hex(details_sha) || details_sha != expected {
+            return Err(format!("{ctx}: details.payload_sha256 != expected_payload_sha256").into());
+        }
+    }
+    for field in [
+        "claim1_digest",
+        "claim1_payload_sha256",
+        "claim2_digest",
+        "claim2_payload_sha256",
+    ] {
+        if let Some(value) = details.get(field).filter(|value| !value.is_null()) {
+            let digest = value
+                .as_str()
+                .ok_or_else(|| format!("{ctx}: {field} must be a string"))?;
+            if !is_sha256_hex(digest) || digest != expected {
+                return Err(format!("{ctx}: {field} != expected_payload_sha256").into());
+            }
+        }
     }
     Ok(())
 }
@@ -1103,6 +1340,14 @@ fn validate_concurrent_duplicate_case(
             format!("{ctx}: details.settled_tx_hash != final_receipt settled_tx_hash").into(),
         );
     }
+    let payload_sha = field_str(receipt, "payload_sha256", ctx)?;
+    if !is_sha256_hex(payload_sha) {
+        return Err(format!("{ctx}: final_receipt.payload_sha256 is not a valid sha256").into());
+    }
+    if field_str(&case.details, "body_sha256", ctx)? != payload_sha {
+        return Err(format!("{ctx}: body_sha256 != final_receipt.payload_sha256").into());
+    }
+    field_u64(receipt, "settled_ledger", ctx)?;
     Ok(())
 }
 
@@ -1273,10 +1518,75 @@ mod tests {
             |case: &mut Value| {
                 case["http_statuses"] = serde_json::json!([202, 200, 200, 200, 202, 200])
             },
+            |case: &mut Value| {
+                case["details"]
+                    .as_object_mut()
+                    .expect("details")
+                    .remove("order_b_payment_id");
+            },
+            |case: &mut Value| case["details"]["order_b_payment_id"] = Value::from(""),
+            |case: &mut Value| {
+                let recovery_id = case["payment_id"].clone();
+                case["details"]["order_b_payment_id"] = recovery_id;
+            },
+            |case: &mut Value| {
+                case["details"]["order_b_receipt"]["payment_id"] = Value::from("reg-post-b-other")
+            },
         ] {
             let evidence = evidence_with(|value| mutate(case_mut(value, POST_RECOVERY_CASE)));
             let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
             assert!(validate_order_b_case(recovery, "POST recovery case").is_err());
+        }
+    }
+
+    #[test]
+    fn recovery_payload_digest_must_match_receipt_and_recorded_claim_digests() {
+        let committed = evidence_with(|_| {});
+        let recovery = find_case(&committed, POST_RECOVERY_CASE).expect("recovery case");
+        let receipt = &recovery.details["final_receipt"];
+        validate_recovery_payload_digest(&recovery.details, receipt, "POST recovery case")
+            .expect("committed recovery digest cross-check passes");
+
+        let matching = evidence_with(|value| {
+            let expected =
+                case_mut(value, POST_RECOVERY_CASE)["details"]["expected_payload_sha256"].clone();
+            case_mut(value, POST_RECOVERY_CASE)["details"]["claim1_digest"] = expected;
+        });
+        let recovery = find_case(&matching, POST_RECOVERY_CASE).expect("recovery case");
+        validate_recovery_payload_digest(
+            &recovery.details,
+            &recovery.details["final_receipt"],
+            "POST recovery case",
+        )
+        .expect("recorded claim digest equal to expected_payload_sha256 is accepted");
+
+        for mutate in [
+            |case: &mut Value| case["details"]["claim1_digest_verified"] = Value::from(false),
+            |case: &mut Value| {
+                case["details"]["expected_payload_sha256"] = Value::from("ab".repeat(32))
+            },
+            |case: &mut Value| {
+                case["details"]["expected_payload_sha256"] = Value::from("not-a-sha256")
+            },
+            |case: &mut Value| case["details"]["payload_sha256"] = Value::from("cd".repeat(32)),
+            |case: &mut Value| case["details"]["claim1_digest"] = Value::from("ef".repeat(32)),
+            |case: &mut Value| {
+                case["details"]["claim1_payload_sha256"] = Value::from("not-a-sha256")
+            },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]["payload_sha256"] = Value::from("ab".repeat(32))
+            },
+        ] {
+            let evidence = evidence_with(|value| mutate(case_mut(value, POST_RECOVERY_CASE)));
+            let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
+            assert!(
+                validate_recovery_payload_digest(
+                    &recovery.details,
+                    &recovery.details["final_receipt"],
+                    "POST recovery case",
+                )
+                .is_err()
+            );
         }
     }
 
@@ -1332,6 +1642,32 @@ mod tests {
                 case["details"]["final_receipt"]["status"] = Value::from("paid_pending_execution")
             },
             |case: &mut Value| case["details"]["final_receipt"]["compute_count"] = Value::from(2),
+            |case: &mut Value| {
+                case["details"]
+                    .as_object_mut()
+                    .expect("details")
+                    .remove("settled_tx_hash");
+            },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]
+                    .as_object_mut()
+                    .expect("receipt")
+                    .remove("settled_tx_hash");
+            },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]
+                    .as_object_mut()
+                    .expect("receipt")
+                    .remove("settled_ledger");
+            },
+            |case: &mut Value| case["details"]["body_sha256"] = Value::from("ab".repeat(32)),
+            |case: &mut Value| {
+                case["details"]["body_sha256"] = Value::from("not-a-sha256");
+                case["details"]["final_receipt"]["payload_sha256"] = Value::from("not-a-sha256");
+            },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]["settled_tx_hash"] = Value::from("ab".repeat(32))
+            },
         ] {
             let evidence = evidence_with(|value| mutate(case_mut(value, POST_CONCURRENT_CASE)));
             let case = find_case(&evidence, POST_CONCURRENT_CASE).expect("case");
@@ -1346,5 +1682,32 @@ mod tests {
                 .is_err()
             );
         }
+
+        let swapped = evidence_with(|value| {
+            let paid_tx = value["cases"]
+                .as_array()
+                .expect("cases")
+                .iter()
+                .find(|case| case["case"] == POST_PAID_CASE)
+                .expect("paid case")["details"]["settled_tx_hash"]
+                .clone();
+            let case = case_mut(value, POST_CONCURRENT_CASE);
+            case["details"]["settled_tx_hash"] = paid_tx.clone();
+            case["details"]["final_receipt"]["settled_tx_hash"] = paid_tx;
+        });
+        let swapped_case = find_case(&swapped, POST_CONCURRENT_CASE).expect("case");
+        let err = validate_concurrent_duplicate_case(
+            swapped_case,
+            &paid_case.payment_id,
+            &recovery_case.payment_id,
+            paid_tx,
+            recovery_tx,
+        )
+        .expect_err("concurrent tx swapped with the paid tx must fail");
+        assert!(
+            err.to_string()
+                .contains("must differ from the paid and recovery"),
+            "{err}"
+        );
     }
 }
