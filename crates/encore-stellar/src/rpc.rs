@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+use stellar_xdr::{Limits, ScSymbol, ScVal, StringM, WriteXdr};
+
 use crate::error::StellarError;
+use crate::xdr_auth::{strkey_account_to_sc_address, strkey_contract_to_sc_address};
 
 /// Total attempts for one JSON-RPC call, including the first try. Every
 /// method on this client is a read or a simulation, so replaying the exact
@@ -296,6 +299,48 @@ impl StellarRpcClient {
         self.call("getEvents", params).await
     }
 
+    /// Fetches SAC `transfer` events for one exact payer -> recipient pair.
+    ///
+    /// The unfiltered contract scan returns every USDC event on Testnet
+    /// (~5-6 per ledger), so a pending receipt needed up to 10 pages of
+    /// 100 events plus a sequential `getTransaction` per candidate tx.
+    /// That made one never-settling twin receipt block the whole worker
+    /// batch for seconds per cycle and pushed real recovery polling to
+    /// 30s+. Filtering server-side on the event topics
+    /// (`transfer`, from, to, asset) leaves only this pair's transfers;
+    /// exact auth-XDR verification still happens per candidate afterwards.
+    pub async fn get_transfer_events(
+        &self,
+        start_ledger: u32,
+        contract_id: &str,
+        payer: &str,
+        recipient: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<GetEventsResponse, StellarError> {
+        let topics = transfer_event_topics(payer, recipient)?;
+        let mut params = json!({
+            "filters": [
+                {
+                    "type": "contract",
+                    "contractIds": [contract_id],
+                    "topics": [topics]
+                }
+            ],
+            "pagination": {
+                "limit": limit
+            }
+        });
+
+        if let Some(cur) = cursor {
+            params["pagination"]["cursor"] = json!(cur);
+        } else {
+            params["startLedger"] = json!(start_ledger);
+        }
+
+        self.call("getEvents", params).await
+    }
+
     pub async fn get_transaction(
         &self,
         tx_hash: &str,
@@ -305,6 +350,32 @@ impl StellarRpcClient {
     }
 }
 
+fn scval_topic_base64(val: &ScVal) -> Result<String, StellarError> {
+    val.to_xdr_base64(Limits::none())
+        .map_err(|e| StellarError::MalformedRpcResponse(format!("encode event topic: {e}")))
+}
+
+fn address_topic_base64(address: &str) -> Result<String, StellarError> {
+    let sc_address = strkey_account_to_sc_address(address)
+        .or_else(|_| strkey_contract_to_sc_address(address))?;
+    scval_topic_base64(&ScVal::Address(sc_address))
+}
+
+/// SAC transfer event topics: `[symbol "transfer", from, to, asset]`.
+/// The asset topic is wildcarded; contract id already pins the asset.
+pub fn transfer_event_topics(payer: &str, recipient: &str) -> Result<Vec<String>, StellarError> {
+    let symbol = ScSymbol(
+        StringM::try_from("transfer")
+            .map_err(|e| StellarError::MalformedRpcResponse(format!("transfer symbol: {e}")))?,
+    );
+    Ok(vec![
+        scval_topic_base64(&ScVal::Symbol(symbol))?,
+        address_topic_base64(payer)?,
+        address_topic_base64(recipient)?,
+        "*".to_string(),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +383,22 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn transfer_topics_encode_symbol_and_addresses() {
+        // Buyer/seller demo pair shape: G-account payer and recipient.
+        let topics = transfer_event_topics(
+            "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
+            "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
+        )
+        .unwrap();
+        assert_eq!(topics.len(), 4);
+        // ScVal::Symbol("transfer") XDR, as observed on live Testnet SAC events.
+        assert_eq!(topics[0], "AAAADwAAAAh0cmFuc2Zlcg==");
+        assert_ne!(topics[1], topics[2]);
+        assert_eq!(topics[3], "*");
+        assert!(transfer_event_topics("not-an-address", "also-not").is_err());
+    }
 
     #[test]
     fn retryable_statuses_are_gateway_and_rate_limit_only() {

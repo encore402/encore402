@@ -130,10 +130,15 @@ pub async fn reconcile_without_hash(
     let mut hit_page_budget = false;
 
     while pages_fetched < max_pages {
+        // Topic-filtered to this exact payer -> recipient transfer pair.
+        // The unfiltered contract scan buried the worker in every USDC
+        // event on Testnet and made recovery polling take 30s+.
         let page = rpc
-            .get_events_for_contract(
+            .get_transfer_events(
                 expected.start_ledger,
                 &expected.contract_id,
+                &expected.payer,
+                &expected.recipient,
                 cursor.as_deref(),
                 100,
             )
@@ -141,9 +146,16 @@ pub async fn reconcile_without_hash(
 
         pages_fetched += 1;
         latest_ledger = page.latest_ledger;
+        let page_last_ledger = page.events.last().map(|ev| ev.ledger);
 
         for ev in &page.events {
             if !seen_event_ids.insert(ev.id.clone()) {
+                continue;
+            }
+            // Settlement cannot land after the authorization expiry
+            // (plus a small grace for ledger-close races); do not spend
+            // a getTransaction lookup on later transfers from this pair.
+            if ev.ledger > expected.signature_expiration_ledger.saturating_add(2) {
                 continue;
             }
             if let Some(tx_hash) = &ev.tx_hash
@@ -162,6 +174,14 @@ pub async fn reconcile_without_hash(
             break;
         }
         cursor = Some(next);
+
+        // A settlement can only land at or before the authorization
+        // expiry ledger. Once the scan has paged past it, later pages
+        // cannot contain the match, so stop instead of burning the
+        // whole page budget on every cycle for a never-settling twin.
+        if page_last_ledger.is_some_and(|ledger| ledger > expected.signature_expiration_ledger) {
+            break;
+        }
 
         if pages_fetched == max_pages {
             hit_page_budget = true;
