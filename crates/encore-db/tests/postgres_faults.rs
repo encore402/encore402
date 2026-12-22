@@ -716,7 +716,7 @@ async fn postgres_reservation_single_flight_and_settle_before_compute_lifecycle(
 }
 
 #[tokio::test]
-async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() {
+async fn postgres_rollback_image_with_migrations_0004_and_0005_keeps_boot_compatibility() {
     use sqlx::Connection;
     use sqlx::migrate::{MigrateError, Migrator};
     use std::borrow::Cow;
@@ -735,6 +735,10 @@ async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() 
         embedded.migrations.iter().any(|m| m.version == 4),
         "embedded migrations must include 0004"
     );
+    assert!(
+        embedded.migrations.iter().any(|m| m.version == 5),
+        "embedded migrations must include 0005"
+    );
     let previous_image = Migrator {
         migrations: Cow::Owned(
             embedded
@@ -746,12 +750,23 @@ async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() 
         ),
         ..Migrator::DEFAULT
     };
-    let rollback_image = Migrator {
+    let pre_0005_image = Migrator {
         migrations: Cow::Owned(
             embedded
                 .migrations
                 .iter()
                 .filter(|m| m.version <= 4)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    let rollback_image = Migrator {
+        migrations: Cow::Owned(
+            embedded
+                .migrations
+                .iter()
+                .filter(|m| m.version <= 5)
                 .cloned()
                 .collect(),
         ),
@@ -777,13 +792,29 @@ async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() 
         "expected VersionMissing(4), got {missing:?}"
     );
 
+    let mut pre_0005_conn = sqlx::PgConnection::connect(&db_url)
+        .await
+        .expect("connect pre-0005 connection");
+    let missing_0005 = pre_0005_image
+        .run_direct(&mut pre_0005_conn)
+        .await
+        .expect_err("image embedding only through 0004 must be rejected after 0005 is applied");
+    pre_0005_conn
+        .close()
+        .await
+        .expect("close pre-0005 connection");
+    assert!(
+        matches!(missing_0005, MigrateError::VersionMissing(5)),
+        "expected VersionMissing(5), got {missing_0005:?}"
+    );
+
     let mut rollback_conn = sqlx::PgConnection::connect(&db_url)
         .await
         .expect("connect rollback-image connection");
     rollback_image
         .run_direct(&mut rollback_conn)
         .await
-        .expect("rollback image embedding 0004 must start against a migrated schema");
+        .expect("rollback image embedding 0004 and 0005 must start against a migrated schema");
     rollback_conn
         .close()
         .await
@@ -801,4 +832,144 @@ async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() 
     assert_eq!(data_type, "jsonb");
     assert_eq!(is_nullable, "NO");
     assert_eq!(column_default.as_deref(), Some("'[]'::jsonb"));
+}
+
+#[tokio::test]
+async fn postgres_migration_0005_backfills_legacy_status_history() {
+    let Some(db_url) = test_database_url() else {
+        eprintln!("Skipping Postgres backfill test (DATABASE_URL not set)");
+        return;
+    };
+
+    let db = EncoreDb::connect(&db_url).await.expect("connect postgres");
+    db.migrate().await.expect("migrate postgres");
+    let pool = db.pool().clone();
+    let mut tx = pool.begin().await.expect("begin backfill transaction");
+
+    let prefix = format!("backfill-test-{}", Uuid::new_v4());
+    let cases: [(&str, &[&str]); 7] = [
+        ("pending_settle", &["pending_settle"]),
+        (
+            "unknown_do_not_repay",
+            &["pending_settle", "unknown_do_not_repay"],
+        ),
+        (
+            "paid_pending_execution",
+            &["pending_settle", "paid_pending_execution"],
+        ),
+        (
+            "paid_upstream_failed",
+            &[
+                "pending_settle",
+                "paid_pending_execution",
+                "paid_upstream_failed",
+            ],
+        ),
+        (
+            "paid",
+            &["pending_settle", "paid_pending_execution", "paid"],
+        ),
+        ("escalated", &["pending_settle", "escalated"]),
+        ("expired", &["pending_settle", "expired"]),
+    ];
+    for (idx, (status, _)) in cases.iter().enumerate() {
+        let payment_id = format!("{prefix}-{status}");
+        let fingerprint = format!("{prefix}-fp-{idx}");
+        let auth_fp = format!("{prefix}-auth-{idx}");
+        sqlx::query(
+            "INSERT INTO receipts (\
+                payment_id, payer_address, recipient_address, network, asset_contract, \
+                amount_stroops, request_fingerprint, auth_nonce, signature_expiration_ledger, \
+                auth_entry_fingerprint, auth_intent_fingerprint, start_ledger, status, \
+                payload_sha256, payload_expires_at, created_at, updated_at, status_history\
+             ) VALUES (\
+                $1, 'GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER', \
+                'GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK', 'stellar:testnet', \
+                'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA', \
+                100000, $2, $3, 6400000, $4, $2, 6300000, $5, \
+                'sha256:backfill', TIMESTAMPTZ '2026-01-01 01:00:00+00', \
+                TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:05:00+00', \
+                '[]'::jsonb\
+             )",
+        )
+        .bind(&payment_id)
+        .bind(&fingerprint)
+        .bind(700_000_000_i64 + idx as i64)
+        .bind(&auth_fp)
+        .bind(*status)
+        .execute(&mut *tx)
+        .await
+        .expect("insert legacy receipt");
+    }
+
+    // A receipt that already recorded transitions must be left untouched.
+    let recorded_id = format!("{prefix}-recorded");
+    let recorded_history = r#"[{"status":"pending_settle","at":"2026-01-01T00:00:00+00:00"}]"#;
+    sqlx::query(
+        "INSERT INTO receipts (\
+            payment_id, payer_address, recipient_address, network, asset_contract, \
+            amount_stroops, request_fingerprint, auth_nonce, signature_expiration_ledger, \
+            auth_entry_fingerprint, auth_intent_fingerprint, start_ledger, status, \
+            payload_sha256, payload_expires_at, status_history\
+         ) VALUES (\
+            $1, 'GCRWBOHYPV4GHBFLQNCUULQC3HPPEBDONWER3DJOPGXEPEVCKFNPNWER', \
+            'GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK', 'stellar:testnet', \
+            'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA', \
+            100000, $2, 799999999, 6400000, $3, $2, 6300000, 'unknown_do_not_repay', \
+            'sha256:backfill', TIMESTAMPTZ '2026-01-01 01:00:00+00', $4::jsonb\
+         )",
+    )
+    .bind(&recorded_id)
+    .bind(format!("{prefix}-fp-recorded"))
+    .bind(format!("{prefix}-auth-recorded"))
+    .bind(recorded_history)
+    .execute(&mut *tx)
+    .await
+    .expect("insert receipt with recorded history");
+
+    sqlx::query(include_str!(
+        "../../../db/migrations/0005_backfill_receipt_status_history.sql"
+    ))
+    .execute(&mut *tx)
+    .await
+    .expect("run 0005 backfill");
+
+    for (status, expected) in cases {
+        let payment_id = format!("{prefix}-{status}");
+        let history: serde_json::Value =
+            sqlx::query_scalar("SELECT status_history FROM receipts WHERE payment_id = $1")
+                .bind(&payment_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("fetch backfilled status_history");
+        let entries = history.as_array().expect("status_history array");
+        let statuses: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["status"].as_str().expect("entry status"))
+            .collect();
+        assert_eq!(statuses, expected, "backfill sequence for {status}");
+        for entry in entries {
+            let at = entry["at"].as_str().expect("entry at timestamp");
+            assert!(!at.is_empty(), "empty at timestamp for {status}: {entry}");
+        }
+        assert_eq!(
+            entries.first().expect("first entry")["at"].as_str(),
+            Some("2026-01-01T00:00:00+00:00"),
+            "first transition must use created_at for {status}"
+        );
+    }
+
+    let unchanged: serde_json::Value =
+        sqlx::query_scalar("SELECT status_history FROM receipts WHERE payment_id = $1")
+            .bind(&recorded_id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("fetch recorded status_history");
+    assert_eq!(
+        unchanged,
+        serde_json::from_str::<serde_json::Value>(recorded_history)
+            .expect("parse recorded history")
+    );
+
+    tx.rollback().await.expect("rollback backfill transaction");
 }

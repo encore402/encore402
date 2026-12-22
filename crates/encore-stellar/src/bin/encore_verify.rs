@@ -177,13 +177,31 @@ fn validate_report_path(path: &str) -> Result<PathBuf, String> {
     Ok(relative)
 }
 
+fn validate_rpc_endpoint(actual: &str, expected: &str) -> Result<(), String> {
+    if actual.trim_end_matches('/') != expected.trim_end_matches('/') {
+        return Err(format!(
+            "configured RPC endpoint '{actual}' does not match the public Stellar Testnet RPC '{expected}'"
+        ));
+    }
+    Ok(())
+}
+
 fn check_report_path_safe(base: &Path, relative: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let target = base.join(relative);
     let mut current = base.to_path_buf();
+    let mut missing_ancestor = false;
     for component in relative.components() {
         current.push(component);
         match fs::symlink_metadata(&current) {
             Ok(meta) => {
+                if missing_ancestor {
+                    return Err(format!(
+                        "--report path '{}' has existing component '{}' below a missing parent",
+                        relative.display(),
+                        current.display()
+                    )
+                    .into());
+                }
                 if meta.file_type().is_symlink() {
                     return Err(format!(
                         "--report path '{}' must not traverse or target a symlink ('{}')",
@@ -200,7 +218,9 @@ fn check_report_path_safe(base: &Path, relative: &Path) -> Result<(), Box<dyn st
                     .into());
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                missing_ancestor = true;
+            }
             Err(err) => {
                 return Err(format!(
                     "--report path '{}' cannot be inspected: {err}",
@@ -227,6 +247,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let rpc_url =
         std::env::var("STELLAR_RPC_URL").unwrap_or_else(|_| DEFAULT_TESTNET_RPC_URL.to_string());
+    validate_rpc_endpoint(&rpc_url, DEFAULT_TESTNET_RPC_URL)?;
     let rpc = StellarRpcClient::new(rpc_url.clone())?;
 
     let manifest = match &manifest_path {
@@ -237,7 +258,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         verify_manifest(&rpc, &rpc_url, manifest, report_path.as_deref()).await?;
     }
     if let Some(path) = &post_evidence_path {
-        verify_post_evidence(&rpc, path, manifest.as_ref()).await?;
+        verify_post_evidence(&rpc, &rpc_url, path, manifest.as_ref()).await?;
     }
 
     Ok(())
@@ -308,6 +329,7 @@ async fn verify_manifest(
     manifest: &EvidenceManifest,
     report_path: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    validate_rpc_endpoint(rpc_url, DEFAULT_TESTNET_RPC_URL)?;
     let exp_a = &manifest.order_a_expectation;
     let exp_b = &manifest.order_b_negative_control_expectation;
 
@@ -619,12 +641,75 @@ async fn verify_post_settlement_on_chain(
     Ok(settlement.ledger)
 }
 
+fn validate_concurrent_fallback_anchor(
+    receipt: &Value,
+    ctx: &str,
+    paid_expectation: &PendingAuthExpectation,
+    recovery_expectation: &PendingAuthExpectation,
+    buyer_address: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let payer = field_str(receipt, "payer", ctx)?;
+    let recipient = field_str(receipt, "recipient", ctx)?;
+    let contract = field_str(receipt, "asset_contract", ctx)?;
+    let amount = i128::from(field_i64(receipt, "amount_stroops", ctx)?);
+    let nonce = field_i64(receipt, "auth_nonce", ctx)?;
+    let expiry = field_u64(receipt, "signature_expiration_ledger", ctx)?;
+    if contract != STELLAR_TESTNET_USDC_SAC {
+        return Err(format!(
+            "{ctx}: receipt asset_contract '{contract}' does not match official Testnet USDC SAC '{STELLAR_TESTNET_USDC_SAC}'"
+        )
+        .into());
+    }
+    if payer.is_empty()
+        || payer != buyer_address
+        || payer != paid_expectation.payer
+        || payer != recovery_expectation.payer
+    {
+        return Err(format!(
+            "{ctx}: receipt payer '{payer}' does not match the verified buyer address and paid/recovery expectations"
+        )
+        .into());
+    }
+    if contract != paid_expectation.contract_id || contract != recovery_expectation.contract_id {
+        return Err(format!(
+            "{ctx}: receipt asset_contract '{contract}' does not match the paid/recovery settlement contract"
+        )
+        .into());
+    }
+    if recipient != paid_expectation.recipient || recipient != recovery_expectation.recipient {
+        return Err(format!(
+            "{ctx}: receipt recipient '{recipient}' does not match the paid/recovery expectations"
+        )
+        .into());
+    }
+    if amount != paid_expectation.amount || amount != recovery_expectation.amount {
+        return Err(format!(
+            "{ctx}: receipt amount {amount} does not match the paid/recovery expectations"
+        )
+        .into());
+    }
+    if nonce == paid_expectation.nonce || nonce == recovery_expectation.nonce {
+        return Err(format!(
+            "{ctx}: concurrent duplicate auth nonce {nonce} must differ from the paid and recovery order nonces"
+        )
+        .into());
+    }
+    if expiry > u64::from(u32::MAX) {
+        return Err(format!("{ctx}: receipt signature_expiration_ledger out of range").into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn verify_concurrent_settlement_on_chain(
     rpc: &StellarRpcClient,
     case: &PostEvidenceCase,
     receipt: &Value,
     tx_hash: &str,
     manifest: Option<&EvidenceManifest>,
+    paid_expectation: &PendingAuthExpectation,
+    recovery_expectation: &PendingAuthExpectation,
+    buyer_address: &str,
 ) -> Result<u32, Box<dyn std::error::Error>> {
     let ctx = "POST concurrent duplicate case";
     if case
@@ -657,7 +742,16 @@ async fn verify_concurrent_settlement_on_chain(
     }
 
     // Auth fingerprints were not recorded for this case: verify the exact transfer
-    // decoded from the settled tx against the receipt's own fields.
+    // decoded from the settled tx, anchoring payer/recipient/contract/amount to
+    // the independently validated buyer address and paid/recovery expectations
+    // instead of trusting the receipt's own fields.
+    validate_concurrent_fallback_anchor(
+        receipt,
+        ctx,
+        paid_expectation,
+        recovery_expectation,
+        buyer_address,
+    )?;
     let payer = field_str(receipt, "payer", ctx)?;
     let recipient = field_str(receipt, "recipient", ctx)?;
     let contract = field_str(receipt, "asset_contract", ctx)?;
@@ -665,15 +759,6 @@ async fn verify_concurrent_settlement_on_chain(
     let nonce = field_i64(receipt, "auth_nonce", ctx)?;
     let expiry = field_u64(receipt, "signature_expiration_ledger", ctx)?;
     let ledger = field_u64(receipt, "settled_ledger", ctx)?;
-    if contract != STELLAR_TESTNET_USDC_SAC {
-        return Err(format!(
-            "{ctx}: receipt asset_contract '{contract}' does not match official Testnet USDC SAC '{STELLAR_TESTNET_USDC_SAC}'"
-        )
-        .into());
-    }
-    if expiry > u64::from(u32::MAX) {
-        return Err(format!("{ctx}: receipt signature_expiration_ledger out of range").into());
-    }
     if let Some(manifest) = manifest {
         if contract != manifest.usdc_sac_contract {
             return Err(format!(
@@ -772,9 +857,11 @@ async fn verify_concurrent_settlement_on_chain(
 
 async fn verify_post_evidence(
     rpc: &StellarRpcClient,
+    rpc_url: &str,
     path: &str,
     manifest: Option<&EvidenceManifest>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    validate_rpc_endpoint(rpc_url, DEFAULT_TESTNET_RPC_URL)?;
     let raw = fs::read_to_string(path)?;
     let evidence: PostEvidenceFile = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
 
@@ -799,9 +886,9 @@ async fn verify_post_evidence(
         )
         .into());
     }
-    if evidence.rpc_url != DEFAULT_TESTNET_RPC_URL {
+    if evidence.rpc_url != DEFAULT_TESTNET_RPC_URL || evidence.rpc_url != rpc_url {
         return Err(format!(
-            "POST evidence rpc_url '{}' does not match the public Stellar Testnet RPC '{DEFAULT_TESTNET_RPC_URL}'",
+            "POST evidence rpc_url '{}' does not match the public Stellar Testnet RPC '{DEFAULT_TESTNET_RPC_URL}' used for verification ('{rpc_url}')",
             evidence.rpc_url
         )
         .into());
@@ -1093,6 +1180,9 @@ async fn verify_post_evidence(
         concurrent_receipt,
         &concurrent_tx,
         manifest,
+        &paid_expectation,
+        &recovery_expectation,
+        &evidence.buyer_address,
     )
     .await?;
 
@@ -1940,5 +2030,89 @@ mod tests {
                 .contains("must differ from the paid and recovery"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rpc_endpoint_must_be_public_stellar_testnet_rpc() {
+        assert!(validate_rpc_endpoint(DEFAULT_TESTNET_RPC_URL, DEFAULT_TESTNET_RPC_URL).is_ok());
+        assert!(
+            validate_rpc_endpoint(
+                &format!("{DEFAULT_TESTNET_RPC_URL}/"),
+                DEFAULT_TESTNET_RPC_URL
+            )
+            .is_ok()
+        );
+        for bad in [
+            "",
+            "http://127.0.0.1:8000",
+            "https://evil.example/rpc",
+            "https://soroban-testnet.stellar.org.evil.example",
+        ] {
+            assert!(
+                validate_rpc_endpoint(bad, DEFAULT_TESTNET_RPC_URL).is_err(),
+                "non-canonical RPC endpoint '{bad}' must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_fallback_is_anchored_to_paid_and_recovery_expectations() {
+        let evidence = evidence_with(|_| {});
+        let paid = find_case(&evidence, POST_PAID_CASE).expect("paid case");
+        let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
+        let concurrent = find_case(&evidence, POST_CONCURRENT_CASE).expect("concurrent case");
+        let paid_expectation = settlement_expectation(paid).expect("paid expectation");
+        let recovery_expectation = settlement_expectation(recovery).expect("recovery expectation");
+        let receipt = concurrent
+            .details
+            .get("final_receipt")
+            .expect("concurrent final receipt");
+        let ctx = "POST concurrent duplicate case";
+        validate_concurrent_fallback_anchor(
+            receipt,
+            ctx,
+            &paid_expectation,
+            &recovery_expectation,
+            &evidence.buyer_address,
+        )
+        .expect("committed concurrent receipt is anchored to paid/recovery expectations");
+
+        for (field, replacement) in [
+            (
+                "payer",
+                Value::from("GDIFFERENTPAYERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            ),
+            (
+                "recipient",
+                Value::from("GDIFFERENTRECIPIENTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            ),
+            (
+                "asset_contract",
+                Value::from("CDIFFERENTCONTRACTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            ),
+            ("amount_stroops", Value::from(100001)),
+            ("auth_nonce", Value::from(paid_expectation.nonce)),
+        ] {
+            let mut tampered = receipt.clone();
+            tampered[field] = replacement;
+            let err = validate_concurrent_fallback_anchor(
+                &tampered,
+                ctx,
+                &paid_expectation,
+                &recovery_expectation,
+                &evidence.buyer_address,
+            )
+            .expect_err("tampered concurrent receipt must be rejected");
+            assert!(!err.to_string().is_empty());
+        }
+        let err = validate_concurrent_fallback_anchor(
+            receipt,
+            ctx,
+            &paid_expectation,
+            &recovery_expectation,
+            "GDIFFERENTBUYERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        )
+        .expect_err("mismatched buyer address must be rejected");
+        assert!(err.to_string().contains("buyer address"), "{err}");
     }
 }
