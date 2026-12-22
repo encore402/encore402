@@ -189,30 +189,40 @@
                   <td class="mono">01</td>
                   <td><strong>402 Offer</strong></td>
                   <td>
-                    An unauthenticated <span class="mono">GET</span> to a paid endpoint returns
+                    An unauthenticated <span class="mono">GET</span> (or a
+                    <span class="mono">POST /api/jobs</span> with a bounded JSON body) to a paid
+                    endpoint returns
                     <span class="mono">402 Payment Required</span> with a base64-encoded
                     <span class="mono">PAYMENT-REQUIRED</span> header specifying x402 v2
                     <span class="mono">exact</span>, <span class="mono">0.01 USDC</span>
-                    (<span class="mono">100,000</span> stroops), USDC SAC contract, and
-                    <span class="mono">areFeesSponsored: true</span>.
+                    (<span class="mono">100,000</span> stroops), USDC SAC contract,
+                    <span class="mono">areFeesSponsored: true</span>, and
+                    <span class="mono">extra.extensions.idempotency</span> (profile
+                    <span class="mono">stellar-x402-idempotency-v1</span> from
+                    <span class="mono">SPEC.md</span>, execution mode, body limit, fingerprint
+                    rules).
                   </td>
                 </tr>
                 <tr>
                   <td class="mono">02</td>
                   <td>
-                    <strong>Verify + Compute 1× + Lock BEFORE <span class="mono">/settle</span></strong>
+                    <strong>Two modes: GET compute-first, POST settle-first</strong>
                   </td>
                   <td>
                     The seller parses <span class="mono">PAYMENT-SIGNATURE</span> using
                     <span class="mono">stellar-xdr 30.0.0</span>, verifies authorization via
-                    <span class="mono">/verify</span>, computes the upstream response
+                    <span class="mono">/verify</span>, and runs fail-closed preflight (enforced
+                    simulation, expiry margin, balance/trustline) plus a single-flight reservation.
+                    <strong>GET (<span class="mono">compute_before_settle</span>):</strong> computes
                     <strong>exactly once</strong> (<span class="mono">compute_count = 1</span>),
-                    encrypts the payload with <strong>AES-256-GCM</strong>, computes its
-                    <strong>SHA-256</strong> digest, and commits the receipt
-                    (<span class="mono">auth_nonce</span>,
-                    <span class="mono">auth_entry_fingerprint</span>,
-                    <span class="mono">start_ledger</span>) to PostgreSQL
-                    <em>before</em> forwarding <span class="mono">/settle</span>.
+                    encrypts with <strong>AES-256-GCM</strong>, and locks the receipt in PostgreSQL
+                    <em>before</em> <span class="mono">/settle</span>.
+                    <strong>POST /api/jobs (<span class="mono">settle_before_compute</span>):</strong>
+                    encrypts the request body, settles first, marks
+                    <span class="mono">PAID_PENDING_EXECUTION</span>, then computes exactly once —
+                    unpaid authorizations never trigger compute. Reusing the same
+                    <span class="mono">Idempotency-Key</span> with a different body returns
+                    <span class="mono">422 idempotency_key_reuse</span> with zero recompute.
                   </td>
                 </tr>
                 <tr>
@@ -484,8 +494,10 @@ const offer = await client.mcpCall("encore_x402_offer", { endpoint: "/api/fee-st
                   <td class="mono">encore_get_verified_evidence</td>
                   <td>Public</td>
                   <td>
-                    Loads committed Testnet <span class="mono">evidence/manifest.json</span> and
-                    20/20 dropped-settle regression summary.
+                    Loads committed Testnet <span class="mono">evidence/manifest.json</span>, the
+                    20/20 GET dropped-settle regression summary, and the separate 5/5 POST
+                    <span class="mono">evidence/post_jobs.json</span> summary (incl. 422
+                    body-mismatch).
                   </td>
                 </tr>
                 <tr>
@@ -493,9 +505,14 @@ const offer = await client.mcpCall("encore_x402_offer", { endpoint: "/api/fee-st
                   <td><span class="mono">Bearer enc_live_...</span></td>
                   <td>
                     Executes a live <span class="mono">0.01 USDC</span> Stellar Testnet x402
-                    payment with dropped <span class="mono">/settle</span> reply, recovers Order A
-                    via public Stellar RPC, verifies unpaid Twin Order B stays blocked at
-                    <span class="mono">HTTP 409</span>, and attaches receipts to the tenant ledger.
+                    payment with dropped <span class="mono">/settle</span> reply on GET
+                    (compute-before-settle) or <span class="mono">POST /api/jobs</span>
+                    (settle-before-compute), recovers Order A via public Stellar RPC, verifies
+                    unpaid Twin Order B stays blocked at <span class="mono">HTTP 409</span>, and
+                    attaches receipts to the tenant ledger. Mode
+                    <span class="mono">body_mismatch</span> (POST only) replays the same
+                    Idempotency-Key with a different body and must return
+                    <span class="mono">422 idempotency_key_reuse</span> with zero recompute.
                   </td>
                 </tr>
                 <tr>
@@ -820,9 +837,11 @@ curl -i http://localhost:4020/api/fee-stats \
           </div>
           <p style="margin-top: 12px;">
             Returns the committed Testnet evidence bundle (<span class="mono">manifest</span>),
-            20× live dropped-reply regression statistics
-            (<span class="mono">regression_summary</span>), and all individual trial records
-            (<span class="mono">regression_trials</span>).
+            20× GET live dropped-reply regression statistics
+            (<span class="mono">regression_summary</span>), all individual trial records
+            (<span class="mono">regression_trials</span>), and the separate 5/5 POST evidence
+            summary (<span class="mono">post_evidence</span>, from
+            <span class="mono">evidence/post_jobs.json</span>).
           </p>
           <div class="code-block" style="margin-bottom: 24px;">
             <div class="code-block-header">
@@ -831,7 +850,7 @@ curl -i http://localhost:4020/api/fee-stats \
                 Copy
               </button>
             </div>
-            <pre><code id="code-curl-manifest">curl -s http://localhost:4020/api/evidence/manifest | jq '.regression_summary'</code></pre>
+            <pre><code id="code-curl-manifest">curl -s http://localhost:4020/api/evidence/manifest | jq '{regression_summary, post_evidence}'</code></pre>
           </div>
 
           <!-- Endpoint 6: Tenant API Key Authentication -->
@@ -898,11 +917,11 @@ curl -s -X PATCH https://encore402.sieralabs.com/api/tenant/settings \
                 Copy
               </button>
             </div>
-            <pre><code id="code-verifier"># Local Rust toolchain
-cargo run --release --bin encore_verify -- --manifest evidence/manifest.json
+            <pre><code id="code-verifier"># Local Rust toolchain (GET manifest + separate POST evidence)
+cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json
 
 # Or via Docker (no local Rust toolchain required)
-docker compose run --rm --entrypoint encore_verify seller --manifest /home/encore/evidence/manifest.json</code></pre>
+docker compose run --rm --entrypoint encore_verify seller --manifest /home/encore/evidence/manifest.json --post-evidence /home/encore/evidence/post_jobs.json</code></pre>
           </div>
 
           <p>
@@ -913,7 +932,13 @@ docker compose run --rm --entrypoint encore_verify seller --manifest /home/encor
             at ledger <span class="mono">6303643</span>), asserts exact
             <span class="mono">SorobanAuthorizationEntry</span> XDR SHA-256 match for paid Order A,
             and proves unpaid twin Order B returns <span class="mono">NOT_FOUND</span> due to
-            Soroban auth nonce mismatch.
+            Soroban auth nonce mismatch. With <span class="mono">--post-evidence</span> it also
+            re-verifies the separate 5/5 POST run in
+            <a href="https://github.com/encore402/encore402/blob/main/evidence/post_jobs.json" target="_blank" rel="noopener noreferrer"><span class="mono">evidence/post_jobs.json</span> ↗</a>
+            (402 extension, deterministic replay, 422 body-mismatch zero recompute, dropped-settle
+            <span class="mono">PAID_PENDING_EXECUTION → PAID</span> recovery, concurrent-duplicate
+            single settlement) against public RPC. Wire spec:
+            <a href="https://github.com/encore402/encore402/blob/main/SPEC.md" target="_blank" rel="noopener noreferrer"><span class="mono">SPEC.md</span> — Stellar x402 Idempotency Profile v1 ↗</a>.
           </p>
           <p>
             <strong>Automated CI Proof:</strong> GitHub Actions runs

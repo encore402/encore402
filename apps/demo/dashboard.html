@@ -6,7 +6,7 @@
     <title>Tenant Dashboard — Encore402</title>
     <meta
       name="description"
-      content="Isolated Stellar tenant workspace for Encore402: live Testnet A/B drop-recovery simulator, private receipt ledger, API keys, settings, wire trace, and 20x regression evidence."
+      content="Isolated Stellar tenant workspace for Encore402: live Testnet A/B drop-recovery simulator (GET compute-before-settle and POST /api/jobs settle-before-compute with 422 body-mismatch), private receipt ledger, API keys, settings, wire trace, and 20x GET + 5/5 POST evidence."
     />
     <link rel="icon" type="image/svg+xml" href="/encore402-icon.svg" />
     <link rel="stylesheet" href="/styles.css" />
@@ -205,7 +205,7 @@
                   role="tab"
                   aria-selected="false"
                 >
-                  <span>20× Evidence &amp; CLI</span>
+                  <span>Evidence 20× GET + 5× POST</span>
                   <span id="sidebar-trials-count" class="sidebar-count">20</span>
                 </button>
               </div>
@@ -254,6 +254,15 @@
                     >
                       /api/ledger-head
                     </button>
+                    <button
+                      type="button"
+                      class="segmented-btn"
+                      data-dash-endpoint="/api/jobs"
+                      role="radio"
+                      aria-checked="false"
+                    >
+                      POST /api/jobs
+                    </button>
                   </div>
 
                   <div class="segmented-control" role="radiogroup" aria-label="Fault injection mode">
@@ -288,6 +297,9 @@
                   <button id="dash-attack-b-btn" type="button" class="btn-danger btn-sm" disabled>
                     🛡 Attack Order B (409)
                   </button>
+                  <button id="dash-mismatch-btn" type="button" class="btn-ghost btn-sm" title="Same Idempotency-Key, different JSON body: expect 422 idempotency_key_reuse with zero recompute. Reuses your last paid POST when available; otherwise runs one paid POST (0.01 USDC) first.">
+                    ⚠ 422 Body-Mismatch
+                  </button>
                   <button id="dash-copy-proof-btn" type="button" class="btn-ghost btn-sm" disabled>
                     ⧉ Copy Proof JSON
                   </button>
@@ -310,8 +322,8 @@
                 <li class="wire-step" data-dash-step="2" data-state="idle">
                   <span class="wire-num">2</span>
                   <div class="wire-text">
-                    <span class="wire-title">AES-256 Vault</span>
-                    <span class="wire-sub" data-dash-sub>Lock A &amp; B</span>
+                    <span class="wire-title">Escrow / Reserve</span>
+                    <span class="wire-sub" data-dash-sub>GET lock · POST settle-first</span>
                   </div>
                 </li>
                 <li class="wire-step" data-dash-step="3" data-state="idle">
@@ -332,7 +344,7 @@
                   <span class="wire-num">5</span>
                   <div class="wire-text">
                     <span class="wire-title">Claim A · Lock B</span>
-                    <span class="wire-sub" data-dash-sub>200 / 409</span>
+                    <span class="wire-sub" data-dash-sub>200 / 409 / 422</span>
                   </div>
                 </li>
               </ol>
@@ -340,8 +352,10 @@
               <!-- LIVE STATUS STRIP -->
               <div id="dash-status-strip" class="dash-status-strip">
                 <span id="dash-status-text">
-                  Ready for live Stellar Testnet execution. Run Order A vs Twin Order B immediately
-                  — sign in anytime to attach receipts to your isolated tenant ledger.
+                  Ready for live Stellar Testnet execution. GET endpoints run compute-before-settle;
+                  POST /api/jobs runs settle-before-compute (PAID_PENDING_EXECUTION). Run Order A vs
+                  Twin Order B, or the 422 body-mismatch scenario — sign in anytime to attach
+                  receipts to your isolated tenant ledger.
                 </span>
                 <span id="dash-elapsed-pill" class="mono" style="color: var(--text)">0.0s</span>
               </div>
@@ -522,6 +536,31 @@
                   </details>
                 </article>
               </div>
+
+              <article id="dash-post-panel" class="inspector-card post-parity-panel" hidden>
+                <div class="inspector-card-head">
+                  <div>
+                    <h2 class="inspector-card-title">POST /api/jobs — settle_before_compute</h2>
+                    <p class="inspector-card-sub">
+                      Settlement confirms before compute; receipt moves
+                      PAID_PENDING_EXECUTION → PAID. Same Idempotency-Key + different body = 422
+                      idempotency_key_reuse, zero recompute.
+                    </p>
+                  </div>
+                  <span id="dash-post-badge" class="pill-badge">READY</span>
+                </div>
+                <div class="post-parity-grid">
+                  <div>
+                    <h3 class="post-parity-h">Request body (exact bytes bound to the key)</h3>
+                    <pre id="dash-post-request" class="post-parity-pre">// Run POST /api/jobs to see the JSON body.</pre>
+                  </div>
+                  <div>
+                    <h3 class="post-parity-h">Job result / 422 response</h3>
+                    <pre id="dash-post-result" class="post-parity-pre">// Job result or 422 body-mismatch response appears here.</pre>
+                  </div>
+                </div>
+                <p id="dash-post-verdict" class="mono post-parity-verdict"></p>
+              </article>
             </section>
 
             <!-- VIEW 1B: DEDICATED FULL SOROBAN XDR INSPECTOR (/dashboard?view=inspector) -->
@@ -1068,7 +1107,7 @@
                 <div>
                   <span class="eyebrow-tag">COMMITTED REGRESSION ARTIFACTS &amp; INDEPENDENT CLI</span>
                   <h2 style="margin: 6px 0 0; font-size: 1.25rem; letter-spacing: -0.025em">
-                    20× Live Stellar Testnet Evidence &amp; Verifier CLI
+                    Live Stellar Testnet Evidence — 20× GET + 5/5 POST &amp; Verifier CLI
                   </h2>
                 </div>
                 <span id="dash-ev-badge" class="pill-badge is-emerald">LOADING...</span>
@@ -1109,6 +1148,33 @@
                 </table>
               </div>
 
+              <article class="inspector-card post-parity-panel">
+                <div class="inspector-card-head">
+                  <div>
+                    <h3 class="inspector-card-title">POST /api/jobs evidence — separate 5/5 run</h3>
+                    <p class="inspector-card-sub">
+                      evidence/post_jobs.json: dropped settle → PAID_PENDING_EXECUTION → PAID, 422
+                      body-mismatch zero recompute, concurrent duplicate single settlement. The
+                      20× table above is the GET regression only.
+                    </p>
+                  </div>
+                  <span id="dash-post-ev-badge" class="pill-badge">LOADING...</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="clean-table" aria-label="POST jobs evidence cases">
+                    <thead><tr><th>Case</th><th>Status</th><th>HTTP</th><th>payment_id</th></tr></thead>
+                    <tbody id="dash-post-ev-tbody">
+                      <tr><td colspan="4" class="mono">Loading post_evidence from /api/evidence/manifest...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="post-parity-links">
+                  <a href="https://github.com/encore402/encore402/blob/main/evidence/post_jobs.json" target="_blank" rel="noopener noreferrer">evidence/post_jobs.json ↗</a>
+                  <span aria-hidden="true">·</span>
+                  <a href="https://github.com/encore402/encore402/blob/main/SPEC.md" target="_blank" rel="noopener noreferrer">SPEC.md ↗</a>
+                </p>
+              </article>
+
               <div class="code-block">
                 <div class="code-block-header">
                   <span>1. Re-verify committed Testnet proof independently (no secrets required)</span>
@@ -1116,7 +1182,7 @@
                     Copy
                   </button>
                 </div>
-                <pre id="cli-verify-code">cargo run --release --bin encore_verify -- --manifest evidence/manifest.json</pre>
+                <pre id="cli-verify-code">cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json</pre>
               </div>
 
               <div class="code-block">
@@ -1154,8 +1220,8 @@
               <span class="brand-name">Encore402</span>
             </a>
             <p class="footer-brand-desc">
-              Recovery-first x402 middleware for Stellar Protocol 30. Escrow encrypted responses
-              before settlement and recover via public RPC — never charge twice.
+              Recovery-first x402 middleware for Stellar Protocol 30. GET escrows before
+              settlement; paid POST settles before compute. Recover via public RPC — never charge twice.
             </p>
           </div>
 

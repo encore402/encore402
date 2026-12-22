@@ -49,7 +49,7 @@
           <div class="hero-copy">
             <div class="hero-pill" data-motion-hero>
               <span class="hero-pill-dot" aria-hidden="true"></span>
-              <span>STELLAR X402 · <span id="hero-pill-verified">20/20</span> TESTNET VERIFIED</span>
+              <span>STELLAR X402 · <span id="hero-pill-verified">20/20 GET + 5/5 POST</span> TESTNET VERIFIED</span>
             </div>
 
             <h1 data-motion-hero>
@@ -62,7 +62,9 @@
             <p class="hero-lead" data-motion-hero>
               <strong>Idempotency-key recovery for Stellar x402 APIs.</strong> When an AI agent
               pays $0.01 USDC and the facilitator reply drops, Encore402 recovers the exact response
-              on-chain — zero double charges.
+              on-chain — zero double charges. Two execution modes: GET
+              <span class="mono">compute_before_settle</span> and paid POST
+              <span class="mono">settle_before_compute</span> (<span class="mono">PAID_PENDING_EXECUTION</span>).
             </p>
 
             <div class="hero-actions" data-motion-hero>
@@ -194,7 +196,7 @@
                   <div class="wt-scene-head">
                     <div>
                       <span class="eyebrow-tag">STEP 2 · AGENT SDK · @ENCORE402/SDK</span>
-                      <h2 class="wt-scene-title">Pay once with idempotency &amp; AES-256 escrow</h2>
+                      <h2 class="wt-scene-title">Pay once — GET escrow-first, POST settle-first</h2>
                     </div>
                     <span class="pill-badge">0.01 USDC · Soroban SAC</span>
                   </div>
@@ -226,6 +228,7 @@
                       <span class="wt-trace-chip">0.01 USDC Exact</span>
                       <span class="wt-trace-arrow" aria-hidden="true">→</span>
                       <span class="pill-badge is-emerald">🔒 AES-256-GCM Vault Locked</span>
+                      <span class="wt-trace-chip"><strong class="wt-emerald">POST</strong> /api/jobs · settle_before_compute · 422 on body mismatch</span>
                     </div>
                   </div>
                 </div>
@@ -943,7 +946,8 @@
             </h2>
             <p id="landing-bench-subtitle">
               Median recovery 3.67s (&lt;30s SLA) · 5/5 twin unpaid orders strictly locked (409) ·
-              Trial #10 survived a mid-flight seller &amp; worker restart.
+              Trial #10 survived a mid-flight seller &amp; worker restart. This 20/20 is the GET
+              regression; POST /api/jobs has its own separate 5/5 evidence run below.
             </p>
           </div>
 
@@ -1076,7 +1080,8 @@
             <div class="evidence-card-top">
               <span class="evidence-card-title">✓ COMMITTED ON-CHAIN EVIDENCE MANIFEST</span>
               <div class="evidence-card-badges">
-                <span class="pill-badge is-emerald">20/20 PASSED (100%)</span>
+                <span class="pill-badge is-emerald">GET 20/20 PASSED (100%)</span>
+                <span class="pill-badge is-emerald">POST 5/5 SEPARATE RUN</span>
                 <span class="pill-badge is-emerald">5/5 ORDER B LOCKED (409)</span>
                 <span class="pill-badge is-amber">TRIAL #10 RESTART SURVIVED</span>
               </div>
@@ -1134,7 +1139,7 @@
                 >Verify independently against public Soroban RPC:</span
               >
               <div class="evidence-cli-cmd-wrap">
-                <code id="landing-verify-cmd">cargo run --bin encore_verify</code>
+                <code id="landing-verify-cmd">cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json</code>
                 <button
                   type="button"
                   class="code-copy-btn"
@@ -1144,6 +1149,90 @@
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+
+      <!-- POST /api/jobs: SETTLE-BEFORE-COMPUTE, 422, SPEC PROFILE, 5/5 EVIDENCE -->
+      <section id="post-jobs" class="editorial-section" aria-labelledby="sec-post-title">
+        <div class="container">
+          <div class="editorial-header">
+            <span class="eyebrow-tag">02B / PAID POST · SETTLE-BEFORE-COMPUTE</span>
+            <h2 id="sec-post-title">Paid POST jobs settle first. Compute runs exactly once.</h2>
+            <p>
+              Cheap <span class="mono">GET</span> routes use
+              <span class="mono">compute_before_settle</span> (compute 1×, encrypt, lock, then
+              settle). Paid <span class="mono">POST /api/jobs</span> flips the order —
+              <span class="mono">settle_before_compute</span>: preflight, reserve, settle, mark
+              <span class="mono">PAID_PENDING_EXECUTION</span>, then compute exactly once. A dropped
+              settle reply recovers through
+              <span class="mono">unknown_do_not_repay → PAID_PENDING_EXECUTION → PAID</span> with no
+              second payment and no recompute.
+            </p>
+          </div>
+          <div class="post-parity-grid">
+            <article class="post-parity-card">
+              <h3>Try the POST demo live</h3>
+              <p>
+                Run <span class="mono">POST /api/jobs</span> in the dashboard simulator with the
+                real Testnet demo buyer (0.01 USDC): JSON body
+                <span class="mono">{"input":"hello encore","limit":3}</span>, dropped or normal
+                settle reply, job result and receipt shown in the UI — not only a curl example.
+              </p>
+              <a class="btn-white btn-sm" href="/dashboard?view=simulator&amp;endpoint=jobs">Run POST /api/jobs in Simulator →</a>
+            </article>
+            <article class="post-parity-card">
+              <h3>422 body-mismatch, zero recompute</h3>
+              <p>
+                Reusing the same <span class="mono">Idempotency-Key</span> with a different JSON
+                body returns <span class="mono">422 idempotency_key_reuse</span>
+                (<span class="mono">body_mismatch: true</span>) before verify/settle — the stored
+                request fingerprint binds the key to the exact body bytes, so nothing recomputes
+                and nothing settles twice.
+              </p>
+              <a class="btn-ghost btn-sm" href="/dashboard?view=simulator&amp;endpoint=jobs">Run the 422 scenario →</a>
+            </article>
+            <article class="post-parity-card">
+              <h3>Stellar x402 Idempotency Profile v1</h3>
+              <p>
+                The 402 offer advertises
+                <span class="mono">extra.extensions.idempotency</span> (profile
+                <span class="mono">stellar-x402-idempotency-v1</span>, execution mode, body limit,
+                fingerprint rules). The wire spec is <span class="mono">SPEC.md</span> in the repo.
+              </p>
+              <a class="btn-ghost btn-sm" href="https://github.com/encore402/encore402/blob/main/SPEC.md" target="_blank" rel="noopener noreferrer">Read SPEC.md ↗</a>
+            </article>
+          </div>
+          <div class="evidence-proof-card" aria-label="Committed POST evidence">
+            <div class="evidence-card-top">
+              <span class="evidence-card-title">✓ POST EVIDENCE — SEPARATE 5/5 RUN (evidence/post_jobs.json)</span>
+              <div class="evidence-card-badges">
+                <span class="pill-badge is-emerald">POST 5/5 PASSED</span>
+                <span class="pill-badge">GET 20/20 IS A SEPARATE RUN</span>
+              </div>
+            </div>
+            <ul class="post-evidence-list mono">
+              <li>post_probe_405_and_402_extension — 405 → 402 with extensions.idempotency</li>
+              <li>post_paid_200_deterministic_replay_identical — 200 → 200 byte-identical replay</li>
+              <li>post_body_mismatch_422_zero_recompute — 422 idempotency_key_reuse</li>
+              <li>post_order_a_b_recover_then_locked — dropped settle → PAID_PENDING_EXECUTION → PAID; twin B 409</li>
+              <li>post_concurrent_duplicate_single_settlement — one settlement for concurrent duplicates</li>
+            </ul>
+            <div class="evidence-cli-bar">
+              <span class="evidence-cli-label">Verify both evidences against public Soroban RPC:</span>
+              <div class="evidence-cli-cmd-wrap">
+                <code id="landing-post-verify-cmd">cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json</code>
+                <button type="button" class="code-copy-btn" data-copy-target="landing-post-verify-cmd">Copy</button>
+              </div>
+            </div>
+            <p class="post-parity-links">
+              <a href="https://github.com/encore402/encore402/blob/main/evidence/post_jobs.json" target="_blank" rel="noopener noreferrer">evidence/post_jobs.json ↗</a>
+              <span aria-hidden="true">·</span>
+              <a href="/dashboard?view=evidence">Dashboard evidence tab →</a>
+              <span aria-hidden="true">·</span>
+              <a href="/docs#verifier">Verifier docs →</a>
+            </p>
           </div>
         </div>
       </section>
@@ -1330,8 +1419,13 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
               <p>
                 On-chain USDC transfers are irreversible once settled on Stellar; live fee market
                 snapshots, oracle quotes, or LLM inference outputs change on recomputation and
-                double seller compute costs. Encrypting the exact computed bytes before calling
-                <code>/settle</code> guarantees byte-identical delivery.
+                double seller compute costs. GET routes encrypt the exact computed bytes before
+                calling <code>/settle</code> (<code>compute_before_settle</code>), guaranteeing
+                byte-identical delivery. Paid POST routes do the opposite on purpose
+                (<code>settle_before_compute</code>): settlement confirms first, the receipt moves
+                through <code>PAID_PENDING_EXECUTION</code>, and compute runs exactly once — so
+                unpaid authorizations can never grief expensive compute, and a dropped reply still
+                recovers without repaying or recomputing.
               </p>
             </details>
 
@@ -1401,8 +1495,9 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
               <span class="brand-name">Encore402</span>
             </a>
             <p class="footer-brand-desc">
-              Recovery-first x402 middleware for Stellar Protocol 30. Escrow encrypted responses
-              before settlement and recover via public RPC — never charge twice.
+              Recovery-first x402 middleware for Stellar Protocol 30. GET escrows encrypted
+              responses before settlement; paid POST settles before compute
+              (PAID_PENDING_EXECUTION). Recover via public RPC — never charge twice.
             </p>
           </div>
 
@@ -1419,7 +1514,9 @@ curl -s -H "Authorization: Bearer enc_live_..." https://encore402.sieralabs.com/
           <div class="footer-col">
             <h3 class="footer-col-title">Protocol &amp; Proof</h3>
             <ul class="footer-col-list">
-              <li><a href="/#benchmark">20× Testnet Benchmark</a></li>
+              <li><a href="/#benchmark">20× GET Testnet Benchmark</a></li>
+              <li><a href="/#post-jobs">POST /api/jobs · 5/5 Evidence · 422</a></li>
+              <li><a href="https://github.com/encore402/encore402/blob/main/SPEC.md" target="_blank" rel="noopener noreferrer">SPEC.md — Idempotency Profile v1 ↗</a></li>
               <li>
                 <a
                   href="https://stellar.expert/explorer/testnet/tx/4c585674613b4768a485b47eced087f6e0640380c2bd8f9b5bb0293a9a00366f"

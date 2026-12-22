@@ -4829,3 +4829,33 @@ code {
     gap: 28px;
   }
 }
+
+/* POST /api/jobs parity panels (landing + dashboard) */
+.post-parity-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 16px;
+  margin: 20px 0;
+}
+.post-parity-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 12px);
+  padding: 18px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.post-parity-card h3 { margin: 0 0 8px; font-size: 1.02rem; }
+.post-parity-panel { margin-top: 18px; min-width: 0; }
+.post-parity-h { margin: 0 0 8px; font-size: 0.9rem; }
+.post-parity-pre {
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+}
+.post-parity-verdict { overflow-wrap: anywhere; }
+.post-parity-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.post-evidence-list { margin: 12px 0; padding-left: 18px; overflow-wrap: anywhere; font-size: 0.82rem; }
+.post-evidence-list li { margin: 4px 0; }
+.evidence-cli-cmd-wrap code { overflow-wrap: anywhere; }
