@@ -1,5 +1,7 @@
 https://github.com/user-attachments/assets/94fee968-87f8-48cd-ae8d-d835f6416a45
 
+<p align="center"><a href="https://youtu.be/TPvZkIMwffQ"><strong>Watch the demo on YouTube (2:31)</strong></a></p>
+
 <h1 align="center">Encore402</h1>
 
 <p align="center">
