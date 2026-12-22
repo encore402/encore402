@@ -365,6 +365,21 @@
       };
     }
 
+    if (payload && (payload.job_id || payload.execution_mode === "settle_before_compute")) {
+      return {
+        title: "Paid POST Job Result (settle_before_compute)",
+        metrics: [
+          { label: "Job Status", value: String(payload.status || "completed"), pct: 100 },
+          { label: "Compute Count", value: String(payload.compute_count ?? 1), pct: 60 },
+          { label: "Compute Units", value: String(payload.compute_units ?? "—"), pct: 40 },
+        ],
+        submeta: [
+          payload.job_id ? `Job: ${shortStr(String(payload.job_id), 14, 8)}` : null,
+          "Settled before compute · PAID_PENDING_EXECUTION → PAID",
+        ].filter(Boolean),
+      };
+    }
+
     if (payload && payload.ledgerHead) {
       const lh = payload.ledgerHead;
       return {
@@ -2114,6 +2129,8 @@
       pollCount: 0,
       loadedTenantId: null,
       lastPlaintextKey: "",
+      lastPostPaymentId: null,
+      lastRunJson: null,
     };
 
     const VALID_VIEWS = new Set([
@@ -2609,6 +2626,21 @@
           }
 
           renderOrderACard();
+          if (state.endpoint === "/api/jobs") {
+            state.lastPostPaymentId = pid;
+            renderPostPanel(
+              {
+                ...(state.lastRunJson || {}),
+                order_a: {
+                  ...(state.lastRunJson?.order_a || {}),
+                  payment_id: pid,
+                  http_status: 200,
+                  body: norm.payload,
+                },
+              },
+              "Recovered: unknown_do_not_repay → PAID_PENDING_EXECUTION → PAID, compute exactly once. Now try ⚠ 422 Body-Mismatch with the same key (no second payment).",
+            );
+          }
           const rCount = norm.recovery_count ?? state.receiptA?.recovery_count ?? 1;
           const cCount = norm.compute_count ?? state.receiptA?.compute_count ?? 1;
           appendTrace(
@@ -2696,6 +2728,8 @@
       document.querySelectorAll("[data-dash-endpoint], [data-dash-mode]").forEach((b) => {
         b.disabled = false;
       });
+      const mmBtn = el("dash-mismatch-btn");
+      if (mmBtn) mmBtn.disabled = false;
       if (shouldRefreshTenant && authState.authenticated) {
         void loadTenantReceipts();
         void refreshAuthMe();
@@ -2794,6 +2828,113 @@
       await step();
     }
 
+    function renderPostPanel(runJson, verdictText) {
+      const panel = el("dash-post-panel");
+      if (!panel) return;
+      panel.hidden = false;
+      const req = runJson?.request_body || { input: "hello encore", limit: 3, source: "dashboard-simulator" };
+      el("dash-post-request").textContent =
+        `POST /api/jobs\nIdempotency-Key: ${runJson?.order_a?.payment_id || state.orderA?.payment_id || "—"}\nContent-Type: application/json\n\n` +
+        JSON.stringify(req, null, 2);
+      const mismatch = runJson?.body_mismatch || null;
+      if (mismatch) {
+        el("dash-post-result").textContent = JSON.stringify(
+          {
+            http_status: mismatch.http_status,
+            error: mismatch.error,
+            reused_paid_post: mismatch.reused_paid_post,
+            original_body: mismatch.original_body,
+            mismatched_body: mismatch.mismatched_body,
+            compute_count_before: mismatch.compute_count_before,
+            compute_count_after: mismatch.compute_count_after,
+            zero_recompute: mismatch.zero_recompute,
+            response: mismatch.response,
+          },
+          null,
+          2,
+        );
+        setBadge(
+          "dash-post-badge",
+          mismatch.http_status === 422 && mismatch.zero_recompute ? "emerald" : "amber",
+          `422 idempotency_key_reuse · compute ${mismatch.compute_count_before} → ${mismatch.compute_count_after}`,
+        );
+      } else if (runJson?.order_a) {
+        el("dash-post-result").textContent = JSON.stringify(runJson.order_a.body ?? runJson.order_a, null, 2);
+        setBadge(
+          "dash-post-badge",
+          runJson.order_a.http_status === 200 ? "emerald" : "amber",
+          `HTTP ${runJson.order_a.http_status} · settle_before_compute`,
+        );
+      }
+      if (verdictText) el("dash-post-verdict").textContent = verdictText;
+    }
+
+    async function runBodyMismatch() {
+      if (state.running) return;
+      state.running = true;
+      const btn = el("dash-mismatch-btn");
+      if (btn) { btn.disabled = true; btn.textContent = "◌ Running 422 scenario..."; }
+      el("dash-run-btn").disabled = true;
+      appendTrace("422 START", `POST /api/demo/run endpoint=/api/jobs mode=body_mismatch payment_id=${state.lastPostPaymentId || "(fresh paid POST first)"}`);
+      setDashStatus("amber", "Running 422 body-mismatch: same Idempotency-Key, different JSON body — expecting 422 idempotency_key_reuse with zero recompute...");
+      try {
+        const res = await fetchJson("/api/demo/run", {
+          method: "POST",
+          body: JSON.stringify({
+            endpoint: "/api/jobs",
+            mode: "body_mismatch",
+            payment_id: state.lastPostPaymentId || undefined,
+          }),
+        });
+        if (!res.ok || !res.json) {
+          if (res.json?.error === "payment_id_not_held" || res.json?.error === "post_job_not_paid_yet") {
+            if (res.json?.error === "payment_id_not_held") state.lastPostPaymentId = null;
+            setDashStatus("amber", `${res.json.message} Click ⚠ 422 Body-Mismatch again to run a fresh paid POST first.`);
+            appendTrace(`HTTP ${res.status}`, `body_mismatch reuse refused (${res.json.error}); no new payment made`, "amber");
+            return;
+          }
+          setDashStatus("rose", `422 scenario failed (HTTP ${res.status}): ${res.json?.message || "check demo buyer"}`);
+          appendTrace(`HTTP ${res.status}`, "POST /api/demo/run body_mismatch failed", "rose");
+          return;
+        }
+        state.lastRunJson = res.json;
+        state.orderA = normalizeOrder(res.json.order_a, res.json);
+        state.orderB = null;
+        state.receiptB = null;
+        state.recoveryA = null;
+        state.claimB = null;
+        state.clientSha256A = null;
+        if (state.orderA?.payment_id) state.lastPostPaymentId = state.orderA.payment_id;
+        const mm = res.json.body_mismatch || {};
+        renderPostPanel(
+          res.json,
+          mm.http_status === 422 && mm.zero_recompute
+            ? `✓ 422 idempotency_key_reuse — compute_count ${mm.compute_count_before} → ${mm.compute_count_after} (zero recompute${mm.reused_paid_post ? ", reused paid POST, no second payment" : ", one paid POST first"}).`
+            : mm.http_status === 422
+              ? `422 idempotency_key_reuse returned, but compute_count could not be verified (${mm.compute_count_before} → ${mm.compute_count_after}); zero recompute not proven.`
+              : `Unexpected mismatch status HTTP ${mm.http_status}.`,
+        );
+        try {
+          const recA = await fetchJson(`/api/receipts/${encodeURIComponent(state.orderA.payment_id)}`);
+          if (recA.ok && recA.json) state.receiptA = recA.json;
+        } catch { /* ignore */ }
+        renderOrderACard();
+        appendTrace("HTTP 422", `idempotency_key_reuse · compute ${mm.compute_count_before} → ${mm.compute_count_after} · zero_recompute=${mm.zero_recompute}`, mm.zero_recompute ? "emerald" : "amber");
+        setDashStatus(
+          mm.http_status === 422 && mm.zero_recompute ? "emerald" : "amber",
+          `422 body-mismatch complete: same key + different body rejected, compute_count ${mm.compute_count_before} → ${mm.compute_count_after}.`,
+        );
+        switchView("simulator", false);
+        el("dash-post-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (err) {
+        setDashStatus("rose", `Network error: ${err?.message || "unable to reach server"}`);
+      } finally {
+        state.running = false;
+        if (btn) { btn.disabled = false; btn.textContent = "⚠ 422 Body-Mismatch"; }
+        el("dash-run-btn").disabled = false;
+      }
+    }
+
     async function runDashDemo() {
       if (state.running) return;
       stopTimers();
@@ -2824,6 +2965,8 @@
       el("dash-reclaim-btn").disabled = true;
       el("dash-attack-b-btn").disabled = true;
       el("dash-copy-proof-btn").disabled = true;
+      const mmBtn = el("dash-mismatch-btn");
+      if (mmBtn) mmBtn.disabled = true;
       document.querySelectorAll("[data-dash-endpoint], [data-dash-mode]").forEach((b) => {
         b.disabled = true;
       });
@@ -2865,8 +3008,20 @@
           return;
         }
 
+        state.lastRunJson = res.json;
         state.orderA = normalizeOrder(res.json.order_a, res.json);
         state.orderB = normalizeOrder(res.json.order_b, res.json);
+        if (state.endpoint === "/api/jobs") {
+          if (state.orderA?.http_status === 200 && state.orderA?.payment_id) {
+            state.lastPostPaymentId = state.orderA.payment_id;
+          }
+          renderPostPanel(
+            res.json,
+            state.mode === "drop_reply"
+              ? "Dropped settle reply: receipt recovers unknown_do_not_repay → PAID_PENDING_EXECUTION → PAID, compute exactly once."
+              : "Settle confirmed before compute (PAID_PENDING_EXECUTION → PAID). Now try ⚠ 422 Body-Mismatch with the same key.",
+          );
+        }
 
         if (!state.orderA || !state.orderA.payment_id) {
           stopTimers();
@@ -3001,6 +3156,47 @@
       }
     }
 
+    function renderPostEvidence(postEv) {
+      const tbody = el("dash-post-ev-tbody");
+      const badge = el("dash-post-ev-badge");
+      if (!tbody) return;
+      tbody.replaceChildren();
+      const cases = Array.isArray(postEv?.cases) ? postEv.cases : [];
+      if (badge) {
+        badge.textContent = postEv
+          ? `${postEv.passed_cases}/${postEv.total_cases} POST PASSED`
+          : "UNAVAILABLE";
+        badge.className = `pill-badge${postEv?.all_passed ? " is-emerald" : ""}`;
+      }
+      if (cases.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "mono";
+        td.textContent = "No post_evidence in /api/evidence/manifest on this server instance.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+      cases.forEach((c) => {
+        const tr = document.createElement("tr");
+        const tdCase = document.createElement("td");
+        tdCase.className = "mono";
+        tdCase.textContent = String(c.case || "—");
+        const tdStatus = document.createElement("td");
+        tdStatus.className = c.passed ? "cell-yes mono" : "cell-no mono";
+        tdStatus.textContent = c.passed ? "✓ PASS" : "✕ FAIL";
+        const tdHttp = document.createElement("td");
+        tdHttp.className = "mono";
+        tdHttp.textContent = Array.isArray(c.http_statuses) ? c.http_statuses.join(" → ") : "—";
+        const tdPid = document.createElement("td");
+        tdPid.className = "mono";
+        tdPid.textContent = shortStr(String(c.payment_id || "—"), 18, 6);
+        tr.append(tdCase, tdStatus, tdHttp, tdPid);
+        tbody.appendChild(tr);
+      });
+    }
+
     async function loadDashboardEvidence() {
       const tbody = el("dash-trials-tbody");
       const summaryStrip = el("dash-manifest-summary");
@@ -3016,7 +3212,8 @@
           return;
         }
 
-        const { manifest, regression_summary: summary, regression_trials: trials } = res.json;
+        const { manifest, regression_summary: summary, regression_trials: trials, post_evidence: postEv } = res.json;
+        renderPostEvidence(postEv);
         const list = Array.isArray(trials) ? trials : [];
 
         renderDedicatedXdrInspector(manifest);
@@ -3704,9 +3901,25 @@
     });
 
     // Honor deep-link ?view=inspector (or ?view=settings, ?view=evidence, etc.) immediately on load
-    const initialViewParam = new URLSearchParams(window.location.search).get("view");
+    const initialParams = new URLSearchParams(window.location.search);
+    const initialViewParam = initialParams.get("view");
     if (initialViewParam && VALID_VIEWS.has(initialViewParam)) {
       switchView(initialViewParam, false);
+    }
+    const initialEndpoint = initialParams.get("endpoint");
+    if (initialEndpoint === "jobs" || initialEndpoint === "/api/jobs") {
+      state.endpoint = "/api/jobs";
+      document.querySelectorAll("[data-dash-endpoint]").forEach((other) => {
+        const active = other.getAttribute("data-dash-endpoint") === "/api/jobs";
+        other.classList.toggle("is-active", active);
+        other.setAttribute("aria-checked", String(active));
+      });
+      const panel = el("dash-post-panel");
+      if (panel) panel.hidden = false;
+      setDashStatus(
+        "amber",
+        "POST /api/jobs selected (settle_before_compute). Run Live A/B Test for the paid POST demo, or ⚠ 422 Body-Mismatch for the idempotency_key_reuse scenario.",
+      );
     }
 
     // Endpoint & mode toggles
@@ -3721,6 +3934,8 @@
           other.classList.toggle("is-active", active);
           other.setAttribute("aria-checked", String(active));
         });
+        const panel = el("dash-post-panel");
+        if (panel && val === "/api/jobs") panel.hidden = false;
       });
     });
 
@@ -3739,6 +3954,7 @@
     });
 
     el("dash-run-btn")?.addEventListener("click", () => void runDashDemo());
+    el("dash-mismatch-btn")?.addEventListener("click", () => void runBodyMismatch());
     el("dash-reclaim-btn")?.addEventListener("click", async () => {
       const ok = await recoverA(true);
       if (ok && authState.authenticated) {

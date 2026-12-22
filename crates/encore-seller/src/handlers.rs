@@ -168,6 +168,10 @@ pub struct DemoRunRequest {
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Only for mode="body_mismatch" on POST /api/jobs: reuse this paid POST
+    /// idempotency key for the 422 attempt when the demo buyer still holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -332,6 +336,41 @@ pub(crate) struct EvidenceBundle {
     pub(crate) manifest: Value,
     pub(crate) regression_summary: Option<Value>,
     pub(crate) regression_trials: Option<Value>,
+    pub(crate) post_evidence: Option<Value>,
+}
+
+/// Strip committed POST evidence (evidence/post_jobs.json) to the public
+/// summary the UI/MCP render: counts plus per-case name/statuses/passed.
+/// Full case details stay in the committed file for encore_verify.
+pub(crate) fn summarize_post_evidence(raw: &Value) -> Value {
+    let cases = raw
+        .get("cases")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|case| {
+                    json!({
+                        "case": case.get("case").cloned().unwrap_or(Value::Null),
+                        "payment_id": case.get("payment_id").cloned().unwrap_or(Value::Null),
+                        "passed": case.get("passed").cloned().unwrap_or(Value::Null),
+                        "http_statuses": case.get("http_statuses").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "endpoint": raw.get("endpoint").cloned().unwrap_or(Value::Null),
+        "network": raw.get("network").cloned().unwrap_or(Value::Null),
+        "started_at": raw.get("started_at").cloned().unwrap_or(Value::Null),
+        "finished_at": raw.get("finished_at").cloned().unwrap_or(Value::Null),
+        "total_cases": raw.get("total_cases").cloned().unwrap_or(Value::Null),
+        "passed_cases": raw.get("passed_cases").cloned().unwrap_or(Value::Null),
+        "all_passed": raw.get("all_passed").cloned().unwrap_or(Value::Null),
+        "cases": cases,
+        "source_file": "evidence/post_jobs.json",
+        "verify_command": "cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json",
+    })
 }
 
 pub(crate) enum EvidenceLoadError {
@@ -375,10 +414,22 @@ pub(crate) async fn load_evidence_bundle(
         .as_ref()
         .and_then(|val| val.get("trials").cloned());
 
+    let post_path = dir.join("post_jobs.json");
+    let post_evidence = match tokio::fs::read(&post_path).await {
+        Ok(bytes) => {
+            let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            serde_json::from_slice::<Value>(slice)
+                .ok()
+                .map(|raw| summarize_post_evidence(&raw))
+        }
+        Err(_) => None,
+    };
+
     Ok(EvidenceBundle {
         manifest,
         regression_summary,
         regression_trials,
+        post_evidence,
     })
 }
 
@@ -414,7 +465,8 @@ async fn load_evidence_manifest_response(evidence_dir: &str) -> Response<Body> {
         Json(json!({
             "manifest": bundle.manifest,
             "regression_summary": bundle.regression_summary,
-            "regression_trials": bundle.regression_trials
+            "regression_trials": bundle.regression_trials,
+            "post_evidence": bundle.post_evidence
         })),
     )
         .into_response()
@@ -438,6 +490,56 @@ pub async fn demo_status(State(state): State<SellerState>) -> Response<Body> {
         Err(err) => {
             warn!(error = %err, "demo buyer GET /healthz failed");
             demo_buyer_bad_gateway("Failed to reach demo buyer service")
+        }
+    }
+}
+
+/// Tenant-ownership gate for body_mismatch reuse: a cached paid POST result
+/// must never be disclosed to a different tenant (or anonymously) just
+/// because the caller knows its payment_id. Anonymous demo receipts
+/// (tenant_id = None) stay reusable; tenant-owned ones require the owner.
+pub(crate) async fn check_body_mismatch_reuse_ownership(
+    state: &SellerState,
+    req: &DemoRunRequest,
+    caller_tenant_id: Option<&str>,
+) -> Result<(), (StatusCode, Value)> {
+    if req.mode.as_deref() != Some("body_mismatch") {
+        return Ok(());
+    }
+    let Some(payment_id) = req
+        .payment_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    match state.db.get_receipt(payment_id).await {
+        Ok(Some(rec)) => {
+            if let Some(owner) = rec.tenant_id.as_deref()
+                && Some(owner) != caller_tenant_id
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "forbidden_receipt",
+                        "payment_id": payment_id,
+                        "message": "Receipt belongs to a different tenant workspace"
+                    }),
+                ));
+            }
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(err) => {
+            error!(payment_id, error = %err, "body-mismatch ownership DB check failed");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "database_error",
+                    "message": "Failed to verify receipt ownership"
+                }),
+            ))
         }
     }
 }
@@ -468,6 +570,12 @@ pub async fn demo_run(
             None
         }
     };
+
+    if let Err((status, body)) =
+        check_body_mismatch_reuse_ownership(&state, &req, session_tenant_id.as_deref()).await
+    {
+        return (status, Json(body)).into_response();
+    }
 
     let url = format!("{base_url}/run");
     let mut resp = match state
@@ -596,6 +704,8 @@ pub(crate) async fn execute_demo_run_for_tenant(
             }),
         ));
     }
+
+    check_body_mismatch_reuse_ownership(state, &req, tenant_id).await?;
 
     let base_url = match state.config.demo_buyer_url.as_deref() {
         Some(url) if !url.is_empty() => url,

@@ -124,12 +124,18 @@
           <div class="pitch-grid-3">
             <div class="pitch-stat">
               <h3 style="margin: 0 0 8px; font-size: 1.05rem;">
-                Escrow Before <span class="mono">/settle</span>
+                Two Modes: GET Escrow-First, POST Settle-First
               </h3>
               <p style="font-size: 0.9rem;">
-                Computes the paid response <strong>1×</strong>, encrypts with
-                <strong>AES-256-GCM</strong>, and locks <span class="mono">payload_sha256</span> +
-                Soroban auth fingerprint in PostgreSQL <em>before</em> calling the facilitator.
+                GET (<span class="mono">compute_before_settle</span>) computes <strong>1×</strong>,
+                encrypts with <strong>AES-256-GCM</strong>, and locks
+                <span class="mono">payload_sha256</span> before <span class="mono">/settle</span>.
+                Paid POST /api/jobs (<span class="mono">settle_before_compute</span>) settles first,
+                marks <span class="mono">PAID_PENDING_EXECUTION</span>, then computes exactly once —
+                unpaid authorizations never grief compute. Same Idempotency-Key + different body =
+                <span class="mono">422 idempotency_key_reuse</span>, zero recompute. Wire spec:
+                <span class="mono">SPEC.md</span> (Stellar x402 Idempotency Profile v1,
+                <span class="mono">extensions.idempotency</span> in the 402 offer).
               </p>
             </div>
             <div class="pitch-stat">
@@ -261,15 +267,16 @@
         <!-- SLIDE 6: EMPIRICAL PROOF -->
         <section class="pitch-slide" data-slide="5" aria-label="Slide 6: Empirical Proof">
           <span class="eyebrow-tag">06 · Empirical Proof (Live Stellar Testnet Protocol 30)</span>
-          <h1>20 / 20 Consecutive Live Testnet Recoveries — Zero False Unlocks</h1>
+          <h1>20 / 20 GET Recoveries + Separate 5 / 5 POST Run — Zero False Unlocks</h1>
           <div class="pitch-grid-3">
             <div class="pitch-stat">
               <div class="mono" style="font-size: 2rem; font-weight: 700;">20 / 20</div>
               <p style="font-size: 0.9rem; margin-top: 8px;">
-                <strong>100% pass rate</strong> on consecutive dropped-reply live Testnet runs
-                across <strong>3 paid endpoints</strong> (<span class="mono">GET /api/fee-stats</span>,
-                <span class="mono">GET /api/ledger-head</span> with <span class="mono">compute_before_settle</span>,
-                and <span class="mono">POST /api/jobs</span> with <span class="mono">settle_before_compute</span>).
+                <strong>100% pass rate</strong> on consecutive dropped-reply live Testnet
+                <strong>GET</strong> runs (<span class="mono">GET /api/fee-stats</span> and
+                <span class="mono">GET /api/ledger-head</span>, both
+                <span class="mono">compute_before_settle</span>). POST evidence is a separate run —
+                not folded into this 20/20.
               </p>
             </div>
             <div class="pitch-stat">
@@ -283,8 +290,11 @@
             <div class="pitch-stat">
               <div class="mono" style="font-size: 2rem; font-weight: 700;">5 / 5</div>
               <p style="font-size: 0.9rem; margin-top: 8px;">
-                Twin unpaid <strong>Negative Control B</strong> orders strictly locked with
-                <strong><span class="mono">HTTP 409</span></strong> and zero plaintext leaked.
+                <strong>Separate POST /api/jobs run</strong>
+                (<span class="mono">evidence/post_jobs.json</span>): 402 extension, deterministic
+                replay, <span class="mono">422</span> body-mismatch zero recompute, dropped-settle
+                <span class="mono">PAID_PENDING_EXECUTION → PAID</span> recovery with twin B locked
+                at <span class="mono">409</span>, concurrent-duplicate single settlement.
               </p>
             </div>
           </div>
@@ -347,9 +357,11 @@
           <h1>Don't Take Our Word For It — Break It Live on Testnet</h1>
           <p>
             Trigger a real Stellar Testnet <span class="mono">0.01 USDC</span> payment with a
-            dropped <span class="mono">/settle</span> reply, watch pure public-RPC recovery unlock
-            Order A while keeping unpaid twin Order B strictly locked (<span class="mono">409</span>),
-            or verify our committed manifest independently.
+            dropped <span class="mono">/settle</span> reply — GET compute-before-settle or POST
+            /api/jobs settle-before-compute in the dashboard simulator, plus the 422 body-mismatch
+            scenario — watch pure public-RPC recovery unlock Order A while keeping unpaid twin
+            Order B strictly locked (<span class="mono">409</span>), or verify both committed
+            evidences independently.
           </p>
 
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
@@ -379,7 +391,7 @@
                 Copy
               </button>
             </div>
-            <pre><code id="code-pitch-verify">cargo run --release --bin encore_verify -- --manifest evidence/manifest.json</code></pre>
+            <pre><code id="code-pitch-verify">cargo run --bin encore_verify -- --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json</code></pre>
           </div>
         </section>
       </div>

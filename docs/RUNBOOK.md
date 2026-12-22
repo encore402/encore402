@@ -185,3 +185,9 @@ receipt kept the original settled tx, ledger and payload SHA-256.
 - 2026-12-22 10:50 WIB — [code] — migration 0004 `receipts.status_history`, regression 50ms status polling + on-chain fee-bump observation + evidence writer, `encore_verify --post-evidence` — code done, workspace fmt/clippy/test pass.
 - 2026-12-22 11:02 WIB — [tests+e2e] — fresh live Testnet POST evidence 5/5 (`evidence/post_jobs.json`) and `encore_verify --manifest evidence/manifest.json --post-evidence evidence/post_jobs.json` PASSED against live public Stellar Testnet RPC — pass.
 - 2026-12-22 — [code] — migration 0005 backfills legacy `receipts.status_history`; `encore_verify` pins the public Testnet RPC endpoint and anchors the concurrent-duplicate fallback to the paid/recovery expectations; regression rejects unsafe evidence output paths, malformed `status_history` entries and non-SAC settlement contracts — code done, fmt/clippy/test pass.
+
+- 2026-12-22 13:01 WIB — [start] — UI POST parity (15 QA findings) started on feat/ui-post-parity from origin/main ae112c7 — in progress.
+- 2026-12-22 13:20 WIB — [code] — UI POST parity: buyer POST /api/jobs + body_mismatch 422 scenario, seller post_evidence in manifest/MCP, landing/dashboard/docs/pitch two-mode + POST 5/5 + SPEC — code done.
+- 2026-12-22 13:28 WIB — [tests+e2e] — fmt/clippy clean, workspace tests 85 passed, encore_verify manifest+post-evidence PASSED (5/5) — pass.
+- 2026-12-22 13:32 WIB — [pr] — PR #20 opened ready (feat/ui-post-parity 9552921), CodeRabbit review triggered — waiting CI/review.
+- 2026-12-22 13:40 WIB — [code] — review fixes: reuse ownership gate (tenant IDOR), payment_id_not_held 409 no silent recharge, retain 202 POST authorization, identity in 502s, dashboard evidence renderer scope — code done.

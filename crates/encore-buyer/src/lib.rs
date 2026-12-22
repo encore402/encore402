@@ -56,6 +56,8 @@ pub const TOPUP_CHECK_INTERVAL_SPENDS: u32 = 15;
 const PAYMENT_SIGNATURE_HEADER: &str = "payment-signature";
 const PAYMENT_ID_HEADER: &str = "x-payment-id";
 const DROP_SETTLE_REPLY_HEADER: &str = "x-encore-drop-settle-reply";
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+pub const POST_JOBS_ENDPOINT: &str = "/api/jobs";
 
 #[derive(Debug)]
 pub enum BuyerError {
@@ -166,6 +168,24 @@ pub struct BuyerState {
     pub wallet_state: Arc<Mutex<BuyerWalletState>>,
     pub funded_flag: Arc<AtomicBool>,
     pub run_lock: Arc<Mutex<()>>,
+    /// Last paid POST /api/jobs demo (in-memory only, never serialized) so the
+    /// 422 body-mismatch scenario can reuse its idempotency key + authorization
+    /// with a different body and prove zero recompute without a second payment.
+    pub last_post: Arc<Mutex<Option<LastPostDemo>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LastPostDemo {
+    payment_id: String,
+    signature_b64: String,
+    request_body: Value,
+    seller_pay_to: String,
+    auth_nonce: i64,
+    auth_entry_fingerprint: String,
+    auth_intent_fingerprint: String,
+    signature_expiration_ledger: u32,
+    http_status: u16,
+    body: Value,
 }
 
 impl fmt::Debug for BuyerState {
@@ -192,6 +212,7 @@ impl BuyerState {
             wallet_state: Arc::new(Mutex::new(BuyerWalletState::default())),
             funded_flag: Arc::new(AtomicBool::new(false)),
             run_lock: Arc::new(Mutex::new(())),
+            last_post: Arc::new(Mutex::new(None)),
         })
     }
 }
@@ -219,6 +240,10 @@ pub struct PaymentRequiredBody {
 pub struct RunRequest {
     pub endpoint: Option<String>,
     pub mode: Option<String>,
+    /// For mode="body_mismatch": reuse this paid POST payment_id when it matches
+    /// the in-memory last paid POST demo; otherwise a fresh paid POST runs first.
+    #[serde(default)]
+    pub payment_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,7 +260,7 @@ pub struct RecoveryChallengeResponse {
     pub expires_at_unix: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct OrderRunSummary {
     payment_id: String,
     auth_nonce: i64,
@@ -256,6 +281,19 @@ struct RunResponse {
     amount_usdc: &'static str,
     order_a: OrderRunSummary,
     order_b: OrderRunSummary,
+    execution_mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_body: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_mismatch: Option<Value>,
+}
+
+pub fn demo_post_body() -> Value {
+    json!({"input": "hello encore", "limit": 3, "source": "dashboard-simulator"})
+}
+
+pub fn demo_post_mismatch_body() -> Value {
+    json!({"input": "hello encore - changed body", "limit": 4, "source": "dashboard-simulator"})
 }
 
 pub fn validate_seller_url(raw: &str) -> Result<String, String> {
@@ -307,7 +345,8 @@ pub fn validate_allowed_endpoint(raw: &str) -> Result<&'static str, &'static str
     match raw {
         "/api/fee-stats" => Ok("/api/fee-stats"),
         "/api/ledger-head" => Ok("/api/ledger-head"),
-        _ => Err("endpoint must be '/api/fee-stats' or '/api/ledger-head'"),
+        "/api/jobs" => Ok("/api/jobs"),
+        _ => Err("endpoint must be '/api/fee-stats', '/api/ledger-head', or '/api/jobs'"),
     }
 }
 
@@ -315,8 +354,16 @@ pub fn validate_allowed_mode(raw: &str) -> Result<&'static str, &'static str> {
     match raw {
         "drop_reply" => Ok("drop_reply"),
         "normal" => Ok("normal"),
-        _ => Err("mode must be 'drop_reply' or 'normal'"),
+        "body_mismatch" => Ok("body_mismatch"),
+        _ => Err("mode must be 'drop_reply', 'normal', or 'body_mismatch'"),
     }
+}
+
+pub fn validate_demo_combination(endpoint: &str, mode: &str) -> Result<(), &'static str> {
+    if mode == "body_mismatch" && endpoint != POST_JOBS_ENDPOINT {
+        return Err("mode 'body_mismatch' requires endpoint '/api/jobs'");
+    }
+    Ok(())
 }
 
 pub fn validate_payment_id(raw: &str) -> Result<&str, &'static str> {
@@ -905,9 +952,69 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         }
     };
 
+    if let Err(reason) = validate_demo_combination(endpoint, mode) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_mode_for_endpoint",
+                "message": reason
+            })),
+        )
+            .into_response();
+    }
+    let requested_payment_id = match req.payment_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) => match validate_payment_id(raw) {
+            Ok(id) => Some(id.to_string()),
+            Err(reason) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "invalid_payment_id",
+                        "message": reason
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
+
     // Serialize /run calls so the single Testnet demo wallet never collides on sequence/state.
     let _run_guard = state.run_lock.lock().await;
     let started_at = Utc::now().to_rfc3339();
+
+    // 422 reuse path: same Idempotency-Key + authorization, different body.
+    // No funding, no second settlement, no recompute (seller checks the stored
+    // request fingerprint before /verify).
+    if mode == "body_mismatch"
+        && let Some(want) = requested_payment_id.as_deref()
+    {
+        let stored = state.last_post.lock().await.clone();
+        if let Some(stored) = stored.filter(|last| last.payment_id == want) {
+            return run_body_mismatch_reuse(&state, stored, started_at).await;
+        }
+        // Caller explicitly asked to reuse a paid POST we no longer hold
+        // (e.g. buyer restarted). Never silently charge a fresh payment.
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "payment_id_not_held",
+                "payment_id": want,
+                "do_not_repay": true,
+                "message": "Demo buyer no longer holds that paid POST authorization; no new payment was made. Run POST /api/jobs again, then retry the 422 scenario."
+            })),
+        )
+            .into_response();
+    }
+    let is_post = endpoint == POST_JOBS_ENDPOINT;
+    let request_body = if is_post {
+        Some(demo_post_body())
+    } else {
+        None
+    };
+    let request_body_bytes = request_body
+        .as_ref()
+        .map(|body| serde_json::to_vec(body).unwrap_or_default());
 
     // Step 1: Ensure Testnet demo wallet is funded with XLM + USDC.
     if let Err(err) = ensure_funded(&state.config.buyer_key, &state.wallet_state).await {
@@ -925,7 +1032,16 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
 
     // Step 2: Request unpaid resource to obtain live x402 PaymentRequirements (402).
     let target_url = format!("{}{}", state.config.seller_url, endpoint);
-    let mut unpaid_resp = match state.http.get(&target_url).send().await {
+    let unpaid_builder = if is_post {
+        state
+            .http
+            .post(&target_url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(request_body_bytes.clone().unwrap_or_default())
+    } else {
+        state.http.get(&target_url)
+    };
+    let mut unpaid_resp = match unpaid_builder.send().await {
         Ok(resp) => resp,
         Err(err) => {
             warn!(error = %err, endpoint, "failed requesting 402 requirements from seller");
@@ -1039,19 +1155,34 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
 
     // Step 5: Send Order B first with x-encore-drop-settle-reply: skip-upstream
     // so Order B is verified, encrypted, and locked as unknown_do_not_repay WITHOUT ever settling.
-    let (status_b, body_b) = match send_signed_order(
-        &state.http,
-        &target_url,
-        &order_b_id,
-        &b64_b,
-        Some("skip-upstream"),
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            warn!(payment_id = %order_b_id, error = %err, "failed submitting Order B");
-            return bad_gateway_json("order_b_request_failed", &err);
+    // body_mismatch mode has no twin: order_b in the response is the 422 attempt.
+    let (mut status_b, mut body_b) = if mode == "body_mismatch" {
+        (0u16, Value::Null)
+    } else {
+        match send_signed_order(
+            &state.http,
+            &target_url,
+            &order_b_id,
+            &b64_b,
+            Some("skip-upstream"),
+            request_body_bytes.as_deref(),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                warn!(payment_id = %order_b_id, error = %err, "failed submitting Order B");
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "order_b_request_failed",
+                        "payment_id": order_b_id,
+                        "do_not_repay": true,
+                        "message": err
+                    })),
+                )
+                    .into_response();
+            }
         }
     };
 
@@ -1067,6 +1198,7 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         &order_a_id,
         &b64_a,
         drop_flag_a,
+        request_body_bytes.as_deref(),
     )
     .await
     {
@@ -1094,6 +1226,81 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         wallet.successful_spends = wallet.successful_spends.saturating_add(1);
     }
 
+    if is_post && (status_a == 200 || status_a == 202) {
+        *state.last_post.lock().await = Some(LastPostDemo {
+            payment_id: order_a_id.clone(),
+            signature_b64: b64_a.clone(),
+            request_body: request_body.clone().unwrap_or(Value::Null),
+            seller_pay_to: requirements.pay_to.clone(),
+            auth_nonce: meta_a.auth_nonce,
+            auth_entry_fingerprint: meta_a.auth_entry_fingerprint.clone(),
+            auth_intent_fingerprint: meta_a.auth_intent_fingerprint.clone(),
+            signature_expiration_ledger: meta_a.signature_expiration_ledger,
+            http_status: status_a,
+            body: body_a.clone(),
+        });
+    }
+
+    let mut body_mismatch: Option<Value> = None;
+    if mode == "body_mismatch" {
+        if status_a != 200 {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "post_job_not_paid",
+                    "payment_id": order_a_id,
+                    "http_status": status_a,
+                    "do_not_repay": true,
+                    "message": format!(
+                        "paid POST /api/jobs must return 200 before the body-mismatch attempt, got HTTP {status_a}; authorization retained for retry after recovery"
+                    )
+                })),
+            )
+                .into_response();
+        }
+        let compute_before = fetch_receipt_compute_count(&state, &order_a_id).await;
+        let mismatch_bytes = serde_json::to_vec(&demo_post_mismatch_body()).unwrap_or_default();
+        let (mismatch_status, mismatch_body) = match send_signed_order(
+            &state.http,
+            &target_url,
+            &order_a_id,
+            &b64_a,
+            None,
+            Some(&mismatch_bytes),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "body_mismatch_request_failed",
+                        "payment_id": order_a_id,
+                        "do_not_repay": true,
+                        "message": err
+                    })),
+                )
+                    .into_response();
+            }
+        };
+        let compute_after = fetch_receipt_compute_count(&state, &order_a_id).await;
+        status_b = mismatch_status;
+        body_b = mismatch_body.clone();
+        body_mismatch = Some(json!({
+            "http_status": mismatch_status,
+            "error": mismatch_body.get("error").cloned().unwrap_or(Value::Null),
+            "payment_id": order_a_id,
+            "reused_paid_post": false,
+            "original_body": request_body.clone().unwrap_or(Value::Null),
+            "mismatched_body": demo_post_mismatch_body(),
+            "compute_count_before": compute_before,
+            "compute_count_after": compute_after,
+            "zero_recompute": compute_before.is_some() && compute_before == compute_after,
+            "response": mismatch_body,
+        }));
+    }
+
     info!(
         endpoint,
         mode,
@@ -1112,25 +1319,170 @@ async fn run_demo(State(state): State<BuyerState>, body_bytes: Bytes) -> Respons
         seller_pay_to: requirements.pay_to,
         amount_usdc: "0.01",
         order_a: OrderRunSummary {
-            payment_id: order_a_id,
+            payment_id: order_a_id.clone(),
             auth_nonce: meta_a.auth_nonce,
-            auth_entry_fingerprint: meta_a.auth_entry_fingerprint,
-            auth_intent_fingerprint: meta_a.auth_intent_fingerprint,
+            auth_entry_fingerprint: meta_a.auth_entry_fingerprint.clone(),
+            auth_intent_fingerprint: meta_a.auth_intent_fingerprint.clone(),
             signature_expiration_ledger: meta_a.signature_expiration_ledger,
             http_status: status_a,
             body: body_a,
         },
-        order_b: OrderRunSummary {
-            payment_id: order_b_id,
-            auth_nonce: meta_b.auth_nonce,
-            auth_entry_fingerprint: meta_b.auth_entry_fingerprint,
-            auth_intent_fingerprint: meta_b.auth_intent_fingerprint,
-            signature_expiration_ledger: meta_b.signature_expiration_ledger,
-            http_status: status_b,
-            body: body_b,
+        order_b: if mode == "body_mismatch" {
+            OrderRunSummary {
+                payment_id: order_a_id.clone(),
+                auth_nonce: meta_a.auth_nonce,
+                auth_entry_fingerprint: meta_a.auth_entry_fingerprint.clone(),
+                auth_intent_fingerprint: meta_a.auth_intent_fingerprint.clone(),
+                signature_expiration_ledger: meta_a.signature_expiration_ledger,
+                http_status: status_b,
+                body: body_b,
+            }
+        } else {
+            OrderRunSummary {
+                payment_id: order_b_id,
+                auth_nonce: meta_b.auth_nonce,
+                auth_entry_fingerprint: meta_b.auth_entry_fingerprint,
+                auth_intent_fingerprint: meta_b.auth_intent_fingerprint,
+                signature_expiration_ledger: meta_b.signature_expiration_ledger,
+                http_status: status_b,
+                body: body_b,
+            }
         },
+        execution_mode: if is_post {
+            "settle_before_compute"
+        } else {
+            "compute_before_settle"
+        },
+        request_body,
+        body_mismatch,
     };
 
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+async fn fetch_receipt_status(state: &BuyerState, payment_id: &str) -> Option<String> {
+    let url = format!("{}/api/receipts/{}", state.config.seller_url, payment_id);
+    let mut resp = state.http.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = read_bounded_body(&mut resp).await.ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+async fn fetch_receipt_compute_count(state: &BuyerState, payment_id: &str) -> Option<u64> {
+    let url = format!("{}/api/receipts/{}", state.config.seller_url, payment_id);
+    let mut resp = state.http.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = read_bounded_body(&mut resp).await.ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("compute_count").and_then(Value::as_u64)
+}
+
+async fn run_body_mismatch_reuse(
+    state: &BuyerState,
+    stored: LastPostDemo,
+    started_at: String,
+) -> Response<Body> {
+    let target_url = format!("{}{}", state.config.seller_url, POST_JOBS_ENDPOINT);
+    // A retained 202 authorization is only reusable once recovery marked it paid.
+    match fetch_receipt_status(state, &stored.payment_id)
+        .await
+        .as_deref()
+    {
+        Some("paid") => {}
+        other => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "post_job_not_paid_yet",
+                    "payment_id": stored.payment_id,
+                    "status": other,
+                    "do_not_repay": true,
+                    "message": "Retained POST receipt is not paid yet; recover it first, then retry the 422 scenario. No new payment was made."
+                })),
+            )
+                .into_response();
+        }
+    }
+    let compute_before = fetch_receipt_compute_count(state, &stored.payment_id).await;
+    let mismatch_bytes = serde_json::to_vec(&demo_post_mismatch_body()).unwrap_or_default();
+    let (mismatch_status, mismatch_body) = match send_signed_order(
+        &state.http,
+        &target_url,
+        &stored.payment_id,
+        &stored.signature_b64,
+        None,
+        Some(&mismatch_bytes),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "body_mismatch_request_failed",
+                    "payment_id": stored.payment_id,
+                    "do_not_repay": true,
+                    "message": err
+                })),
+            )
+                .into_response();
+        }
+    };
+    let compute_after = fetch_receipt_compute_count(state, &stored.payment_id).await;
+    info!(
+        payment_id = %stored.payment_id,
+        mismatch_status,
+        "completed demo buyer body-mismatch reuse (no second payment)"
+    );
+    let response = RunResponse {
+        started_at,
+        endpoint: POST_JOBS_ENDPOINT.to_string(),
+        mode: "body_mismatch".to_string(),
+        buyer_address: state.config.buyer_address(),
+        seller_pay_to: stored.seller_pay_to.clone(),
+        amount_usdc: "0.01",
+        order_a: OrderRunSummary {
+            payment_id: stored.payment_id.clone(),
+            auth_nonce: stored.auth_nonce,
+            auth_entry_fingerprint: stored.auth_entry_fingerprint.clone(),
+            auth_intent_fingerprint: stored.auth_intent_fingerprint.clone(),
+            signature_expiration_ledger: stored.signature_expiration_ledger,
+            http_status: stored.http_status,
+            body: stored.body.clone(),
+        },
+        order_b: OrderRunSummary {
+            payment_id: stored.payment_id.clone(),
+            auth_nonce: stored.auth_nonce,
+            auth_entry_fingerprint: stored.auth_entry_fingerprint.clone(),
+            auth_intent_fingerprint: stored.auth_intent_fingerprint.clone(),
+            signature_expiration_ledger: stored.signature_expiration_ledger,
+            http_status: mismatch_status,
+            body: mismatch_body.clone(),
+        },
+        execution_mode: "settle_before_compute",
+        request_body: Some(stored.request_body.clone()),
+        body_mismatch: Some(json!({
+            "http_status": mismatch_status,
+            "error": mismatch_body.get("error").cloned().unwrap_or(Value::Null),
+            "payment_id": stored.payment_id,
+            "reused_paid_post": true,
+            "original_body": stored.request_body,
+            "mismatched_body": demo_post_mismatch_body(),
+            "compute_count_before": compute_before,
+            "compute_count_after": compute_after,
+            "zero_recompute": compute_before.is_some() && compute_before == compute_after,
+            "response": mismatch_body,
+        })),
+    };
     (StatusCode::OK, Json(response)).into_response()
 }
 
@@ -1140,11 +1492,18 @@ async fn send_signed_order(
     payment_id: &str,
     payment_signature_b64: &str,
     drop_header: Option<&str>,
+    post_body: Option<&[u8]>,
 ) -> Result<(u16, Value), String> {
-    let mut builder = http
-        .get(target_url)
-        .header(PAYMENT_ID_HEADER, payment_id)
-        .header(PAYMENT_SIGNATURE_HEADER, payment_signature_b64);
+    let mut builder = match post_body {
+        Some(body) => http
+            .post(target_url)
+            .header(CONTENT_TYPE, "application/json")
+            .header(IDEMPOTENCY_KEY_HEADER, payment_id)
+            .body(body.to_vec()),
+        None => http.get(target_url),
+    }
+    .header(PAYMENT_ID_HEADER, payment_id)
+    .header(PAYMENT_SIGNATURE_HEADER, payment_signature_b64);
     if let Some(flag) = drop_header {
         builder = builder.header(DROP_SETTLE_REPLY_HEADER, flag);
     }
@@ -1371,6 +1730,7 @@ mod tests {
             validate_allowed_endpoint("/api/ledger-head").unwrap(),
             "/api/ledger-head"
         );
+        assert_eq!(validate_allowed_endpoint("/api/jobs").unwrap(), "/api/jobs");
         assert!(validate_allowed_endpoint("/api/admin").is_err());
         assert!(validate_allowed_endpoint("/api/fee-stats?foo=bar").is_err());
         assert!(validate_allowed_endpoint("http://evil.com/api/fee-stats").is_err());
@@ -1378,6 +1738,14 @@ mod tests {
 
         assert_eq!(validate_allowed_mode("drop_reply").unwrap(), "drop_reply");
         assert_eq!(validate_allowed_mode("normal").unwrap(), "normal");
+        assert_eq!(
+            validate_allowed_mode("body_mismatch").unwrap(),
+            "body_mismatch"
+        );
+        assert!(validate_demo_combination("/api/jobs", "body_mismatch").is_ok());
+        assert!(validate_demo_combination("/api/fee-stats", "body_mismatch").is_err());
+        assert!(validate_demo_combination("/api/jobs", "drop_reply").is_ok());
+        assert_ne!(demo_post_body(), demo_post_mismatch_body());
         assert!(validate_allowed_mode("skip-upstream").is_err());
         assert!(validate_allowed_mode("").is_err());
     }

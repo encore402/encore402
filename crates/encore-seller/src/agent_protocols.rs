@@ -159,10 +159,11 @@ pub(crate) fn build_a2a_agent_card_with_compat(
             {
                 "id": "live_testnet_recovery_execution",
                 "name": "Execute Live Stellar Testnet x402 Recovery & 409 Verification",
-                "description": "Execute a real 0.01 USDC Stellar Testnet payment with forced /settle reply drop (0 txHash), recover the exact SHA-256 response via public Stellar RPC, and verify unpaid Twin Order B is blocked with HTTP 409. Requires Bearer or X-API-Key authentication.",
+                "description": "Execute a real 0.01 USDC Stellar Testnet payment (GET compute-before-settle or POST /api/jobs settle-before-compute) with forced /settle reply drop (0 txHash), recover the exact SHA-256 response via public Stellar RPC, verify unpaid Twin Order B is blocked with HTTP 409, or run the POST 422 body-mismatch scenario (same Idempotency-Key, different body, zero recompute). Requires Bearer or X-API-Key authentication.",
                 "tags": ["execute", "testnet", "x402", "recovery", "409-negative-control", "mcp", "a2a"],
                 "examples": [
-                    "Run a live 0.01 USDC dropped-reply recovery on /api/fee-stats via MCP or A2A tasks/send",
+                    "Run a live 0.01 USDC dropped-reply recovery on /api/fee-stats or POST /api/jobs via MCP or A2A tasks/send",
+                    "Run the POST /api/jobs 422 idempotency_key_reuse body-mismatch scenario",
                     "Re-claim a settled Order A receipt with zero second transfer or verify unpaid Order B returns HTTP 409"
                 ]
             },
@@ -189,10 +190,11 @@ pub(crate) fn build_a2a_agent_card_with_compat(
             {
                 "id": "onchain_evidence_verification",
                 "name": "On-Chain Evidence & Regression Verification",
-                "description": "Retrieve committed Stellar Testnet settlement evidence manifests and 20/20 dropped-settle regression summaries for independent cryptographic verification.",
+                "description": "Retrieve committed Stellar Testnet settlement evidence: the 20/20 GET dropped-settle regression (evidence/regression_20x.json) and the separate 5/5 POST /api/jobs settle-before-compute run (evidence/post_jobs.json, incl. 422 body-mismatch) for independent cryptographic verification.",
                 "tags": ["evidence", "verification", "testnet", "regression"],
                 "examples": [
-                    "Load committed evidence/manifest.json and 20/20 regression pass summary",
+                    "Load committed evidence/manifest.json, 20/20 GET regression and separate 5/5 POST evidence summaries",
+                    "Verify POST evidence with encore_verify --post-evidence evidence/post_jobs.json",
                     "Verify settled Stellar Testnet tx hashes and SHA-256 payload digests"
                 ]
             }
@@ -747,7 +749,7 @@ fn mcp_tools_list() -> Value {
         },
         {
             "name": "encore_get_verified_evidence",
-            "description": "Load the committed Stellar Testnet evidence manifest (evidence/manifest.json) and 20/20 dropped-settle regression summary (evidence/regression_20x.json).",
+            "description": "Load the committed Stellar Testnet evidence manifest (evidence/manifest.json), the 20/20 GET dropped-settle regression summary (evidence/regression_20x.json), and the separate 5/5 POST /api/jobs settle-before-compute evidence summary (evidence/post_jobs.json, incl. dropped-settle PAID_PENDING_EXECUTION recovery and 422 body-mismatch; verify with encore_verify --post-evidence evidence/post_jobs.json).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -756,21 +758,25 @@ fn mcp_tools_list() -> Value {
         },
         {
             "name": "encore_run_testnet_recovery",
-            "description": "Execute a REAL 0.01 USDC Stellar Testnet x402 payment with dropped /settle reply (0 txHash), recover the exact SHA-256 response via public Stellar RPC, verify identical unpaid Twin Order B stays blocked at HTTP 409, and attach both receipts to the authenticated tenant ledger. Requires Authorization: Bearer enc_live_... or X-API-Key.",
+            "description": "Execute a REAL 0.01 USDC Stellar Testnet x402 payment with dropped /settle reply (0 txHash) on a GET endpoint (compute-before-settle) or POST /api/jobs (settle-before-compute, PAID_PENDING_EXECUTION), recover the exact SHA-256 response via public Stellar RPC, verify identical unpaid Twin Order B stays blocked at HTTP 409, and attach both receipts to the authenticated tenant ledger. Mode body_mismatch (POST /api/jobs only) replays the same Idempotency-Key with a different JSON body and must return 422 idempotency_key_reuse with zero recompute. Requires Authorization: Bearer enc_live_... or X-API-Key.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "endpoint": {
                         "type": "string",
-                        "enum": ["/api/fee-stats", "/api/ledger-head"],
+                        "enum": ["/api/fee-stats", "/api/ledger-head", "/api/jobs"],
                         "default": "/api/fee-stats",
-                        "description": "Paid Encore402 Stellar Testnet endpoint to execute."
+                        "description": "Paid Encore402 Stellar Testnet endpoint to execute (GET /api/fee-stats and GET /api/ledger-head are compute-before-settle; POST /api/jobs is settle-before-compute)."
                     },
                     "mode": {
                         "type": "string",
-                        "enum": ["drop_reply", "normal"],
+                        "enum": ["drop_reply", "normal", "body_mismatch"],
                         "default": "drop_reply",
-                        "description": "Fault injection mode: 'drop_reply' forces a dropped /settle reply with 0 txHash and recovers via public Stellar RPC; 'normal' completes inline HTTP 200."
+                        "description": "Fault injection mode: 'drop_reply' forces a dropped /settle reply with 0 txHash and recovers via public Stellar RPC; 'normal' completes inline HTTP 200; 'body_mismatch' (POST /api/jobs only) reuses the paid Idempotency-Key with a different body and expects 422 idempotency_key_reuse with zero recompute."
+                    },
+                    "payment_id": {
+                        "type": "string",
+                        "description": "Optional, body_mismatch only: paid POST payment_id to reuse for the 422 attempt when the demo buyer still holds it; otherwise a fresh paid POST runs first."
                     }
                 },
                 "additionalProperties": false
@@ -1115,7 +1121,8 @@ async fn tool_get_verified_evidence(config: &SellerConfig) -> Value {
                 json!({
                     "manifest": bundle.manifest,
                     "regression_summary": bundle.regression_summary,
-                    "regression_trials_count": trials_count
+                    "regression_trials_count": trials_count,
+                    "post_evidence": bundle.post_evidence
                 }),
                 false,
             )
@@ -1158,12 +1165,12 @@ async fn tool_run_testnet_recovery(
     let endpoint = match args.get("endpoint") {
         None | Some(Value::Null) => "/api/fee-stats",
         Some(val) => match val.as_str() {
-            Some(ep @ ("/api/fee-stats" | "/api/ledger-head")) => ep,
+            Some(ep @ ("/api/fee-stats" | "/api/ledger-head" | "/api/jobs")) => ep,
             _ => {
                 return mcp_tool_result(
                     json!({
                         "error": "invalid_endpoint",
-                        "message": "endpoint must be '/api/fee-stats' or '/api/ledger-head'"
+                        "message": "endpoint must be '/api/fee-stats', '/api/ledger-head', or '/api/jobs'"
                     }),
                     true,
                 );
@@ -1174,17 +1181,40 @@ async fn tool_run_testnet_recovery(
     let mode = match args.get("mode") {
         None | Some(Value::Null) => "drop_reply",
         Some(val) => match val.as_str() {
-            Some(m @ ("drop_reply" | "normal")) => m,
+            Some(m @ ("drop_reply" | "normal" | "body_mismatch")) => m,
             _ => {
                 return mcp_tool_result(
                     json!({
                         "error": "invalid_mode",
-                        "message": "mode must be 'drop_reply' or 'normal'"
+                        "message": "mode must be 'drop_reply', 'normal', or 'body_mismatch'"
                     }),
                     true,
                 );
             }
         },
+    };
+
+    if mode == "body_mismatch" && endpoint != "/api/jobs" {
+        return mcp_tool_result(
+            json!({
+                "error": "invalid_mode_for_endpoint",
+                "message": "mode 'body_mismatch' requires endpoint '/api/jobs'"
+            }),
+            true,
+        );
+    }
+    let payment_id = match args.get("payment_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) if !raw.trim().is_empty() => Some(raw.trim().to_string()),
+        Some(_) => {
+            return mcp_tool_result(
+                json!({
+                    "error": "invalid_payment_id",
+                    "message": "payment_id must be a non-empty string"
+                }),
+                true,
+            );
+        }
     };
 
     // Live execution via MCP/A2A strictly requires an explicit Bearer / X-API-Key header
@@ -1223,6 +1253,7 @@ async fn tool_run_testnet_recovery(
     let req = DemoRunRequest {
         endpoint: Some(endpoint.to_string()),
         mode: Some(mode.to_string()),
+        payment_id,
     };
 
     match execute_demo_run_for_tenant(
