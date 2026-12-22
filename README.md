@@ -1,6 +1,6 @@
-[![Watch the Encore402 demo](docs/encore402-demo-poster.jpg)](https://raw.githubusercontent.com/encore402/encore402/main/docs/encore402-demo.mp4)
+https://github.com/user-attachments/assets/51b1ee14-18b6-4fd3-a7eb-b45c7d2a8114
 
-<p align="center"><a href="https://youtu.be/TPvZkIMwffQ"><strong>Watch the demo on YouTube (2:31)</strong></a></p>
+<p align="center"><a href="https://www.youtube.com/watch?v=TPvZkIMwffQ"><strong>Watch the demo on YouTube (2:31)</strong></a></p>
 
 <h1 align="center">Encore402</h1>
 
