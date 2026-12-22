@@ -191,3 +191,4 @@ receipt kept the original settled tx, ledger and payload SHA-256.
 - 2026-12-22 13:28 WIB — [tests+e2e] — fmt/clippy clean, workspace tests 85 passed, encore_verify manifest+post-evidence PASSED (5/5) — pass.
 - 2026-12-22 13:32 WIB — [pr] — PR #20 opened ready (feat/ui-post-parity 9552921), CodeRabbit review triggered — waiting CI/review.
 - 2026-12-22 13:40 WIB — [code] — review fixes: reuse ownership gate (tenant IDOR), payment_id_not_held 409 no silent recharge, retain 202 POST authorization, identity in 502s, dashboard evidence renderer scope — code done.
+- 2026-12-22 14:05 WIB — [fix] — worker missing ENCORE_ENCRYPTION_KEY in compose.yaml left paid POST drop-recovery stuck at PAID_PENDING_EXECUTION (execution_enabled=false); pass same key as seller — fix ready.

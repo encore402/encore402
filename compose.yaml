@@ -71,6 +71,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-encore402}:${POSTGRES_PASSWORD:-encore402_local_dev_password}@postgres:5432/${POSTGRES_DB:-encore402}}
       STELLAR_RPC_URL: ${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}
+      ENCORE_ENCRYPTION_KEY: ${ENCORE_ENCRYPTION_KEY:-}
       RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-2000}
       RECONCILE_MAX_PAGES: ${RECONCILE_MAX_PAGES:-10}
       RUST_LOG: ${RUST_LOG:-info}
