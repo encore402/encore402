@@ -717,6 +717,7 @@ async fn postgres_reservation_single_flight_and_settle_before_compute_lifecycle(
 
 #[tokio::test]
 async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() {
+    use sqlx::Connection;
     use sqlx::migrate::{MigrateError, Migrator};
     use std::borrow::Cow;
 
@@ -757,19 +758,36 @@ async fn postgres_rollback_image_with_migration_0004_keeps_boot_compatibility() 
         ..Migrator::DEFAULT
     };
 
+    // Each migrator uses its own connection: SQLx 0.8 returns VersionMissing
+    // before unlocking its advisory lock, so a pooled connection would keep the
+    // lock held and block the next migrator run.
+    let mut previous_conn = sqlx::PgConnection::connect(&db_url)
+        .await
+        .expect("connect previous-image connection");
     let missing = previous_image
-        .run(&pool)
+        .run_direct(&mut previous_conn)
         .await
         .expect_err("previous image without 0004 must be rejected after 0004 is applied");
+    previous_conn
+        .close()
+        .await
+        .expect("close previous-image connection");
     assert!(
         matches!(missing, MigrateError::VersionMissing(4)),
         "expected VersionMissing(4), got {missing:?}"
     );
 
+    let mut rollback_conn = sqlx::PgConnection::connect(&db_url)
+        .await
+        .expect("connect rollback-image connection");
     rollback_image
-        .run(&pool)
+        .run_direct(&mut rollback_conn)
         .await
         .expect("rollback image embedding 0004 must start against a migrated schema");
+    rollback_conn
+        .close()
+        .await
+        .expect("close rollback-image connection");
 
     let (data_type, is_nullable, column_default): (String, String, Option<String>) =
         sqlx::query_as(
