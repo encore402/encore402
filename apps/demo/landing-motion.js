@@ -817,7 +817,7 @@ function initBenchmarkThreeDeck() {
     const ms = safeMs(trial.recovery_ms);
     const passed = trial.passed !== false;
     const isRestart = Boolean(trial.restart_triggered);
-    const negLocked = trial.negative_control_locked === true;
+    const negLocked = trial.negative_control_locked === true || trial.negative_control?.strictly_locked === true || trial.negative_control?.claim_http_status === 409;
     const txHash = typeof trial.settled_tx_hash === "string" ? trial.settled_tx_hash.trim() : "";
 
     if (numEl) numEl.textContent = `TRIAL #${trialNum}`;
@@ -1046,7 +1046,8 @@ function initBenchmarkThreeDeck() {
       const targetH = clamp(Math.max(0.24, linearH), 0.24, maxHeightUnits);
 
       const x = startX + idx * spacing;
-      const primaryHex = !passed ? 0xfb7185 : isRestart ? 0xfbbf24 : 0x34d399;
+      const negLocked = t.negative_control_locked === true || t.negative_control?.strictly_locked === true || t.negative_control?.claim_http_status === 409;
+      const primaryHex = !passed ? 0xfb7185 : isRestart || negLocked ? 0xfbbf24 : 0x34d399;
       const emissiveHex = !passed ? 0x9f1239 : isRestart ? 0xd97706 : 0x059669;
 
       const group = new THREE.Group();

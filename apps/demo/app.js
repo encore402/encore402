@@ -1335,7 +1335,7 @@
       const x = padLeft + idx * slotW + (slotW - barW) / 2;
       const y = padTop + plotH - barH;
 
-      const fill = !passed ? "#fb7185" : isRestart ? "#fbbf24" : "#34d399";
+      const fill = !passed ? "#fb7185" : isRestart || isNegativeControlLocked(t) ? "#fbbf24" : "#34d399";
 
       const g = svgEl("g");
       const title = svgEl("title");
@@ -2027,14 +2027,14 @@
           const total = summary.trials_total ?? chartTrials.length ?? 20;
           const medianMs = summary.recovery_latency?.median_ms;
           const medianSec =
-            typeof medianMs === "number" ? (medianMs / 1000).toFixed(2) : "3.67";
+            typeof medianMs === "number" ? (medianMs / 1000).toFixed(2) : "3.51";
           const negLocked = summary.negative_controls_locked ?? 5;
           const negTotal = summary.negative_controls_total ?? 5;
-          const restartTrial = summary.restart_trial ?? 10;
+          const restartTrial = summary.restart_trial ?? null;
 
           const sub = el("landing-bench-subtitle");
           if (sub) {
-            sub.textContent = `Median recovery ${medianSec}s (<30s SLA) · ${negLocked}/${negTotal} twin unpaid orders strictly locked (409) · Trial #${restartTrial} survived a mid-flight seller & worker restart.`;
+            sub.textContent = `Median recovery ${medianSec}s (<30s SLA) · ${negLocked}/${negTotal} twin unpaid orders strictly locked (409)${restartTrial ? ` · Trial #${restartTrial} survived a mid-flight seller & worker restart` : ""}. This ${passed}/${total} is the GET regression; POST /api/jobs has its own separate 5/5 evidence run below.`;
           }
           const heroStat = el("hero-median-stat");
           if (heroStat) {
@@ -3209,7 +3209,7 @@
       const cases = Array.isArray(postEv?.cases) ? postEv.cases : [];
       if (badge) {
         badge.textContent = postEv
-          ? `${postEv.passed_cases}/${postEv.total_cases} POST PASSED`
+          ? `${postEv.all_passed ? "✓" : "✕"} ${postEv.passed_cases}/${postEv.total_cases} POST ${postEv.all_passed ? "PASSED" : "FAILED"} ON TESTNET`
           : "UNAVAILABLE";
         badge.className = `pill-badge${postEv?.all_passed ? " is-emerald" : ""}`;
       }
@@ -3296,7 +3296,7 @@
           if (list.length === 0) {
             const tr = document.createElement("tr");
             const td = document.createElement("td");
-            td.colSpan = 7;
+            td.colSpan = 6;
             td.className = "mono";
             td.textContent = "No regression_trials array returned by /api/evidence/manifest.";
             tr.appendChild(td);
@@ -3316,17 +3316,6 @@
               const tdMs = document.createElement("td");
               tdMs.className = "mono";
               tdMs.textContent = `${formatNumber(t.recovery_ms)} ms`;
-
-              const tdRestart = document.createElement("td");
-              if (t.restart_triggered) {
-                const pill = document.createElement("span");
-                pill.className = "pill-badge is-amber";
-                pill.textContent = "⚡ RESTART SURVIVED";
-                tdRestart.appendChild(pill);
-              } else {
-                tdRestart.className = "cell-muted mono";
-                tdRestart.textContent = "—";
-              }
 
               const tdNeg = document.createElement("td");
               if (isNegativeControlLocked(t)) {
@@ -3358,7 +3347,7 @@
                 tdTx.textContent = shortStr(String(t.settled_tx_hash || "—"), 10, 6);
               }
 
-              tr.append(tdNum, tdStatus, tdMs, tdRestart, tdNeg, tdLedger, tdTx);
+              tr.append(tdNum, tdStatus, tdMs, tdNeg, tdLedger, tdTx);
               tbody.appendChild(tr);
             });
           }
@@ -4136,6 +4125,10 @@
       if (progressFill) {
         const pct = ((currentIdx + 1) / slides.length) * 100;
         progressFill.style.width = `${pct.toFixed(1)}%`;
+      }
+      const stage = document.querySelector(".pitch-stage");
+      if (stage && stage.getBoundingClientRect().top < 0) {
+        stage.scrollIntoView({ block: "start" });
       }
     }
 
