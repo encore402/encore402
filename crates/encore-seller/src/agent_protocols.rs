@@ -303,7 +303,7 @@ async fn handle_a2a_rpc(
         "message/send" | "tasks/send" => {
             handle_a2a_task_send(config, state, headers, response_id, params).await
         }
-        "tasks/get" => handle_a2a_task_get(state, response_id, params),
+        "tasks/get" => handle_a2a_task_get(state, headers, response_id, params).await,
         unknown => jsonrpc_error_response(
             StatusCode::OK,
             response_id,
@@ -313,8 +313,9 @@ async fn handle_a2a_rpc(
     }
 }
 
-fn handle_a2a_task_get(
+async fn handle_a2a_task_get(
     state: Option<&SellerState>,
+    headers: &HeaderMap,
     response_id: Value,
     params: Option<&Value>,
 ) -> Response<Body> {
@@ -331,21 +332,45 @@ fn handle_a2a_task_get(
             "tasks/get requires params.id as a non-empty string",
         );
     };
-    match state.and_then(|s| s.a2a_tasks.get(task_id)) {
-        Some(task) => jsonrpc_result_response(response_id, task),
-        None => jsonrpc_error_response(
+    let not_found = |response_id: Value| {
+        jsonrpc_error_response(
             StatusCode::OK,
             response_id,
             A2A_TASK_NOT_FOUND,
             &format!("Task not found: {task_id}"),
-        ),
+        )
+    };
+    let Some(stored) = state.and_then(|s| s.a2a_tasks.get(task_id)) else {
+        return not_found(response_id);
+    };
+    // Live-run/recovery tasks belong to a tenant: only that tenant may read
+    // them back. Anyone else gets TaskNotFound so existence is not leaked.
+    if let Some(owner) = stored.owner_tenant_id.as_deref() {
+        let authorized = match state {
+            Some(s) => matches!(
+                resolve_cookie_or_api_key_tenant(s, headers).await,
+                Ok(Some(auth)) if auth.tenant.tenant_id == owner
+            ),
+            None => false,
+        };
+        if !authorized {
+            return not_found(response_id);
+        }
+    }
+    jsonrpc_result_response(response_id, stored.task)
+}
+
+fn store_a2a_task(state: Option<&SellerState>, task: &Value, owner_tenant_id: Option<String>) {
+    if let Some(s) = state {
+        s.a2a_tasks.insert(task.clone(), owner_tenant_id);
     }
 }
 
-fn store_a2a_task(state: Option<&SellerState>, task: &Value) {
-    if let Some(s) = state {
-        s.a2a_tasks.insert(task.clone());
-    }
+fn task_owner_tenant_id(structured: &Value) -> Option<String> {
+    structured
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn extract_a2a_action(
@@ -398,9 +423,19 @@ fn extract_a2a_action(
         let text = text_parts.join(" ");
         let lower = text.to_ascii_lowercase();
         if !merged.contains_key("endpoint") {
+            // Endpoint must end at a word boundary: "/api/jobs-extra" is a
+            // different endpoint and must not route to "/api/jobs".
             let mentioned = ["/api/fee-stats", "/api/ledger-head", "/api/jobs"]
                 .into_iter()
-                .filter_map(|ep| lower.find(ep).map(|pos| (pos, ep)))
+                .filter_map(|ep| {
+                    lower.match_indices(ep).find_map(|(pos, _)| {
+                        let after = lower[pos + ep.len()..].chars().next();
+                        let boundary = after.is_none_or(|ch| {
+                            !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+                        });
+                        boundary.then_some((pos, ep))
+                    })
+                })
                 .min_by_key(|(pos, _)| *pos)
                 .map(|(_, ep)| ep);
             if let Some(endpoint) = mentioned {
@@ -409,12 +444,17 @@ fn extract_a2a_action(
         }
         // Live execution requires explicit intent: a quote/offer request
         // that merely mentions drop-reply recovery stays on the offer path.
-        let wants_quote = lower.contains("quote")
-            || lower.contains("offer")
-            || lower.contains("price")
+        // Whole-word intent only: "performance" must not read as "perform".
+        let words: Vec<&str> = lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has_word = |word: &str| words.contains(&word);
+        let wants_quote = has_word("quote")
+            || has_word("offer")
+            || has_word("price")
             || lower.contains("payment requirements");
-        let wants_execution =
-            lower.contains("run") || lower.contains("execute") || lower.contains("perform");
+        let wants_execution = has_word("run") || has_word("execute") || has_word("perform");
         if action.is_none()
             && !wants_quote
             && wants_execution
@@ -504,7 +544,7 @@ async fn handle_a2a_task_send(
                     "docsUrl": format!("{base}/docs")
                 }
             });
-            store_a2a_task(state, &task);
+            store_a2a_task(state, &task, None);
             jsonrpc_result_response(response_id, task)
         }
         Some("run_testnet_recovery") => {
@@ -558,7 +598,7 @@ async fn handle_a2a_task_send(
                     "docsUrl": format!("{base}/docs")
                 }
             });
-            store_a2a_task(state, &task);
+            store_a2a_task(state, &task, task_owner_tenant_id(&structured));
             jsonrpc_result_response(response_id, task)
         }
         Some("recover_payment") => {
@@ -602,7 +642,7 @@ async fn handle_a2a_task_send(
                     "docsUrl": format!("{base}/docs")
                 }
             });
-            store_a2a_task(state, &task);
+            store_a2a_task(state, &task, task_owner_tenant_id(&structured));
             jsonrpc_result_response(response_id, task)
         }
         Some(other) => jsonrpc_error_response(
@@ -2292,6 +2332,31 @@ mod tests {
             a2a_quote_recovery["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"],
             "/api/jobs"
         );
+
+        // Longer endpoint names and substring intent must not misroute.
+        for text in [
+            "quote /api/jobs-extra",
+            "Describe dropped-reply recovery performance on /api/jobs",
+        ] {
+            let resp: Value = client
+                .post(format!("{base}/a2a"))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "a2a-boundary",
+                    "method": "message/send",
+                    "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": text }] } }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(
+                resp.get("error").is_none(),
+                "boundary text {text} must stay on the offer path: {resp}"
+            );
+        }
 
         // Text asking to run a recovery routes to execution (auth-gated here),
         // not to an offer.

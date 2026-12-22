@@ -121,35 +121,75 @@ fn retry_after_seconds(deque: &VecDeque<Instant>, now: Instant, window: Duration
     ceil_secs.max(1)
 }
 
+/// One stored A2A task plus the tenant that owns it (`None` for public
+/// offer tasks). Live-run/recovery tasks are only returned by `tasks/get`
+/// to their owning tenant.
+#[derive(Debug, Clone)]
+pub struct A2aStoredTask {
+    pub task: serde_json::Value,
+    pub owner_tenant_id: Option<String>,
+}
+
 /// Bounded in-memory store of completed A2A tasks so `tasks/get` can return
 /// a task previously created by `tasks/send`/`message/send` in this process.
 /// Tasks complete synchronously; the store only retains recent results.
+/// Decrypted payload fields are stripped before storage so `tasks/get`
+/// can never serve an escrowed payload past its retention window.
 #[derive(Debug, Clone, Default)]
 pub struct A2aTaskStore {
-    tasks: Arc<Mutex<HashMap<String, serde_json::Value>>>,
+    tasks: Arc<Mutex<HashMap<String, A2aStoredTask>>>,
 }
 
 pub const A2A_TASK_STORE_MAX: usize = 256;
 
+fn strip_payload_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("payload");
+            map.remove("payload_raw");
+            for child in map.values_mut() {
+                strip_payload_fields(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                strip_payload_fields(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl A2aTaskStore {
-    pub fn insert(&self, task: serde_json::Value) {
-        let Some(id) = task.get("id").and_then(serde_json::Value::as_str) else {
+    pub fn insert(&self, mut task: serde_json::Value, owner_tenant_id: Option<String>) {
+        let Some(id) = task
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+        else {
             return;
         };
+        strip_payload_fields(&mut task);
         let mut tasks = self
             .tasks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if tasks.len() >= A2A_TASK_STORE_MAX
-            && !tasks.contains_key(id)
+            && !tasks.contains_key(&id)
             && let Some(evict) = tasks.keys().next().cloned()
         {
             tasks.remove(&evict);
         }
-        tasks.insert(id.to_string(), task);
+        tasks.insert(
+            id,
+            A2aStoredTask {
+                task,
+                owner_tenant_id,
+            },
+        );
     }
 
-    pub fn get(&self, id: &str) -> Option<serde_json::Value> {
+    pub fn get(&self, id: &str) -> Option<A2aStoredTask> {
         self.tasks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

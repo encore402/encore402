@@ -322,6 +322,8 @@ pub fn is_allowed_public_facilitator_url(url: &str) -> bool {
     let Some(host) = parsed.host_str() else {
         return false;
     };
+    // DNS root dot: "localhost." and "service.internal." are the same hosts.
+    let host = host.trim_end_matches('.');
     if matches!(host, "proxy" | "buyer" | "localhost")
         || host.ends_with(".localhost")
         || host.ends_with(".local")
@@ -339,6 +341,14 @@ pub fn is_allowed_public_facilitator_url(url: &str) -> bool {
             !ip.is_loopback() && !ip.is_private() && !ip.is_link_local() && !ip.is_unspecified()
         }
         Ok(std::net::IpAddr::V6(ip)) => {
+            // Classify the embedded IPv4 of v4-mapped addresses
+            // (::ffff:127.0.0.1 is loopback, ::ffff:10.0.0.1 is private).
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return !v4.is_loopback()
+                    && !v4.is_private()
+                    && !v4.is_link_local()
+                    && !v4.is_unspecified();
+            }
             !ip.is_loopback()
                 && !ip.is_unspecified()
                 && !ip.is_unique_local()
@@ -431,6 +441,19 @@ mod tests {
         ));
         assert!(!is_allowed_public_facilitator_url("http://proxy:4021"));
         assert!(!is_allowed_public_facilitator_url("https://proxy:4021"));
+        assert!(!is_allowed_public_facilitator_url("https://127.0.0.2:4021"));
+        assert!(!is_allowed_public_facilitator_url("https://10.0.0.1"));
+        assert!(!is_allowed_public_facilitator_url("https://[::1]"));
+        assert!(!is_allowed_public_facilitator_url("https://localhost."));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://service.internal."
+        ));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://[::ffff:127.0.0.1]"
+        ));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://[::ffff:10.0.0.1]"
+        ));
         assert!(!is_allowed_public_facilitator_url("http://127.0.0.1:4021"));
         assert!(!is_allowed_demo_buyer_url("http://evil.example.com"));
         assert!(!is_allowed_demo_buyer_url("data:text/plain,hello"));
