@@ -114,7 +114,7 @@ In `crates/encore-seller/src/handlers.rs::handle_paid_request_inner`:
 2. `StellarRpcClient::simulate_transaction_enforced` — RPC `simulateTransaction`
    with `authMode=enforce`, empty-result rejected;
 3. expiry margin — `signature_expiration_ledger > latest + config.expiry_safety_ledger_margin`
-   (default 10);
+   (default 4);
 4. `verify_usdc_payment_funding` — payer balance ≥ amount and recipient
    trustline limit > 0 via Horizon (defense in depth);
 5. `reserve_payment` — atomic single-flight (above);
@@ -166,7 +166,7 @@ and the MCP `encore_x402_offer` tool. The local profile is always enforced;
 | :--- | :--- | :--- |
 | `STELLAR_HORIZON_URL` | `https://horizon-testnet.stellar.org` | balance/trustline defense-in-depth source |
 | `MAX_COMPUTE_UNITS_PER_PAYMENT` | `64` | seller-wide per-payment compute cap |
-| `PAYMENT_EXPIRY_SAFETY_LEDGER_MARGIN` | `10` | auth-expiry margin vs latest ledger |
+| `PAYMENT_EXPIRY_SAFETY_LEDGER_MARGIN` | `4` | auth-expiry margin vs latest ledger |
 | `RESERVATION_TTL_SECONDS` | `60` | reservation expiry |
 | `MAX_ACTIVE_RESERVATIONS_PER_PAYER` | `1` | per-payer concurrent compute cap |
 | `PAID_POST_BODY_LIMIT_BYTES` | `131072` | POST body limit (accepted range 64–256 KiB) |
