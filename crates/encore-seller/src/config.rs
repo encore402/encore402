@@ -6,6 +6,10 @@ use encore_stellar::xdr_auth::strkey_account_to_sc_address;
 
 pub const DEFAULT_SELLER_BIND_ADDR: &str = "0.0.0.0:4020";
 pub const DEFAULT_FACILITATOR_URL: &str = "http://127.0.0.1:4021";
+/// Public upstream facilitator advertised to agents in MCP/A2A offers.
+/// The internal fault-injection proxy (`http://proxy:4021`) must never leak
+/// into public offers; agents settle against this public URL instead.
+pub const DEFAULT_PUBLIC_FACILITATOR_URL: &str = "https://testnet.rail402.dev";
 pub const DEFAULT_ENCORE_DOMAIN: &str = "encore402.local";
 pub const DEFAULT_PAYLOAD_RETENTION_SECONDS: i64 = 600;
 pub const DEFAULT_PRICE_STROOPS: i64 = 100_000;
@@ -50,6 +54,7 @@ pub struct SellerConfig {
     pub stellar_rpc_url: String,
     pub horizon_url: String,
     pub facilitator_url: String,
+    pub public_facilitator_url: String,
     pub seller_pay_to: String,
     pub domain: String,
     pub payload_retention_seconds: i64,
@@ -74,6 +79,7 @@ impl fmt::Debug for SellerConfig {
             .field("stellar_rpc_url", &self.stellar_rpc_url)
             .field("horizon_url", &self.horizon_url)
             .field("facilitator_url", &self.facilitator_url)
+            .field("public_facilitator_url", &self.public_facilitator_url)
             .field("seller_pay_to", &self.seller_pay_to)
             .field("domain", &self.domain)
             .field("payload_retention_seconds", &self.payload_retention_seconds)
@@ -110,6 +116,8 @@ impl SellerConfig {
         let stellar_rpc_url = optional_env("STELLAR_RPC_URL", DEFAULT_TESTNET_RPC_URL);
         let horizon_url = optional_env("STELLAR_HORIZON_URL", DEFAULT_TESTNET_HORIZON_URL);
         let facilitator_url = optional_env("FACILITATOR_URL", DEFAULT_FACILITATOR_URL);
+        let public_facilitator_url =
+            optional_env("PUBLIC_FACILITATOR_URL", DEFAULT_PUBLIC_FACILITATOR_URL);
         let seller_pay_to = required_env("SELLER_PAY_TO")?;
         let domain = optional_env("ENCORE_DOMAIN", DEFAULT_ENCORE_DOMAIN);
 
@@ -171,6 +179,20 @@ impl SellerConfig {
             });
         }
 
+        // Public facilitator URL is advertised to external agents, so it
+        // must be a public https URL - never the internal proxy host.
+        let normalized_public_facilitator = public_facilitator_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if !is_allowed_public_facilitator_url(&normalized_public_facilitator) {
+            return Err(ConfigError::InvalidEnv {
+                key: "PUBLIC_FACILITATOR_URL",
+                reason: "must be a public https:// URL without userinfo, query, or fragment"
+                    .to_string(),
+            });
+        }
+
         let allow_demo_fault_header = std::env::var("ENCORE_ALLOW_DEMO_FAULT_HEADER")
             .ok()
             .map(|v| {
@@ -204,6 +226,7 @@ impl SellerConfig {
             stellar_rpc_url,
             horizon_url: normalized_horizon,
             facilitator_url: normalized_facilitator,
+            public_facilitator_url: normalized_public_facilitator,
             seller_pay_to,
             domain,
             payload_retention_seconds,
@@ -281,6 +304,60 @@ pub fn is_allowed_facilitator_url(url: &str) -> bool {
     }
 }
 
+/// Public facilitator URLs advertised in MCP/A2A offers: https only, and
+/// never an internal service host (`proxy`, `buyer`, loopback).
+pub fn is_allowed_public_facilitator_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.cannot_be_a_base()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    // DNS root dot: "localhost." and "service.internal." are the same hosts.
+    let host = host.trim_end_matches('.');
+    if matches!(host, "proxy" | "buyer" | "localhost")
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+    {
+        return false;
+    }
+    // Reject loopback/private/link-local IP literals by classification
+    // (all of 127/8 is loopback, not just 127.0.0.1).
+    match host
+        .trim_matches(|ch| ch == '[' || ch == ']')
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            !ip.is_loopback() && !ip.is_private() && !ip.is_link_local() && !ip.is_unspecified()
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            // Classify the embedded IPv4 of v4-mapped addresses
+            // (::ffff:127.0.0.1 is loopback, ::ffff:10.0.0.1 is private).
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return !v4.is_loopback()
+                    && !v4.is_private()
+                    && !v4.is_link_local()
+                    && !v4.is_unspecified();
+            }
+            !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_unique_local()
+                && !ip.is_unicast_link_local()
+        }
+        Err(_) => true,
+    }
+}
+
 pub fn is_allowed_demo_buyer_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
@@ -317,7 +394,9 @@ fn redact_url_for_debug(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_allowed_demo_buyer_url, is_allowed_facilitator_url};
+    use super::{
+        is_allowed_demo_buyer_url, is_allowed_facilitator_url, is_allowed_public_facilitator_url,
+    };
 
     #[test]
     fn facilitator_url_validation_blocks_ssrf_and_userinfo() {
@@ -357,6 +436,25 @@ mod tests {
         assert!(!is_allowed_demo_buyer_url("http://127.0.0.1:4022#frag"));
         assert!(!is_allowed_demo_buyer_url("http://169.254.169.254/latest"));
         assert!(!is_allowed_demo_buyer_url("http://proxy:4021"));
+        assert!(is_allowed_public_facilitator_url(
+            "https://testnet.rail402.dev"
+        ));
+        assert!(!is_allowed_public_facilitator_url("http://proxy:4021"));
+        assert!(!is_allowed_public_facilitator_url("https://proxy:4021"));
+        assert!(!is_allowed_public_facilitator_url("https://127.0.0.2:4021"));
+        assert!(!is_allowed_public_facilitator_url("https://10.0.0.1"));
+        assert!(!is_allowed_public_facilitator_url("https://[::1]"));
+        assert!(!is_allowed_public_facilitator_url("https://localhost."));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://service.internal."
+        ));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://[::ffff:127.0.0.1]"
+        ));
+        assert!(!is_allowed_public_facilitator_url(
+            "https://[::ffff:10.0.0.1]"
+        ));
+        assert!(!is_allowed_public_facilitator_url("http://127.0.0.1:4021"));
         assert!(!is_allowed_demo_buyer_url("http://evil.example.com"));
         assert!(!is_allowed_demo_buyer_url("data:text/plain,hello"));
     }

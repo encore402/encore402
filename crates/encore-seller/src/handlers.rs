@@ -4189,6 +4189,7 @@ mod tests {
             stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
             horizon_url: "https://horizon-testnet.stellar.org".to_string(),
             facilitator_url: "http://127.0.0.1:4021".to_string(),
+            public_facilitator_url: "https://testnet.rail402.dev".to_string(),
             seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
             domain: "localhost:4020".to_string(),
             payload_retention_seconds: 600,

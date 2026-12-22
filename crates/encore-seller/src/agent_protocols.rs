@@ -31,6 +31,8 @@ const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
 const JSONRPC_UNAUTHORIZED: i64 = -32001;
 const JSONRPC_SERVER_ERROR: i64 = -32000;
+/// A2A spec TaskNotFound error code for `tasks/get` with an unknown id.
+const A2A_TASK_NOT_FOUND: i64 = -32001;
 
 /// Computes the canonical public base URL for a configured domain.
 /// Maps `localhost` to `http://localhost:4020`, preserves `http://` for local loopback
@@ -301,6 +303,7 @@ async fn handle_a2a_rpc(
         "message/send" | "tasks/send" => {
             handle_a2a_task_send(config, state, headers, response_id, params).await
         }
+        "tasks/get" => handle_a2a_task_get(state, headers, response_id, params).await,
         unknown => jsonrpc_error_response(
             StatusCode::OK,
             response_id,
@@ -310,10 +313,71 @@ async fn handle_a2a_rpc(
     }
 }
 
+async fn handle_a2a_task_get(
+    state: Option<&SellerState>,
+    headers: &HeaderMap,
+    response_id: Value,
+    params: Option<&Value>,
+) -> Response<Body> {
+    let Some(task_id) = params
+        .and_then(|p| p.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+    else {
+        return jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            JSONRPC_INVALID_PARAMS,
+            "tasks/get requires params.id as a non-empty string",
+        );
+    };
+    let not_found = |response_id: Value| {
+        jsonrpc_error_response(
+            StatusCode::OK,
+            response_id,
+            A2A_TASK_NOT_FOUND,
+            &format!("Task not found: {task_id}"),
+        )
+    };
+    let Some(stored) = state.and_then(|s| s.a2a_tasks.get(task_id)) else {
+        return not_found(response_id);
+    };
+    // Live-run/recovery tasks belong to a tenant: only that tenant may read
+    // them back. Anyone else gets TaskNotFound so existence is not leaked.
+    if let Some(owner) = stored.owner_tenant_id.as_deref() {
+        let authorized = match state {
+            Some(s) => matches!(
+                resolve_cookie_or_api_key_tenant(s, headers).await,
+                Ok(Some(auth)) if auth.tenant.tenant_id == owner
+            ),
+            None => false,
+        };
+        if !authorized {
+            return not_found(response_id);
+        }
+    }
+    jsonrpc_result_response(response_id, stored.task)
+}
+
+fn store_a2a_task(state: Option<&SellerState>, task: &Value, owner_tenant_id: Option<String>) {
+    if let Some(s) = state {
+        s.a2a_tasks.insert(task.clone(), owner_tenant_id);
+    }
+}
+
+fn task_owner_tenant_id(structured: &Value) -> Option<String> {
+    structured
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 fn extract_a2a_action(
     params: Option<&Value>,
 ) -> Result<(Option<String>, Map<String, Value>), &'static str> {
     let mut merged = Map::new();
+    let mut text_parts: Vec<String> = Vec::new();
     let Some(params_obj) = params.and_then(Value::as_object) else {
         return Ok((None, merged));
     };
@@ -324,6 +388,9 @@ fn extract_a2a_action(
         .and_then(Value::as_array)
     {
         for part in parts {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                text_parts.push(text.to_string());
+            }
             if let Some(data_obj) = part.get("data").and_then(Value::as_object) {
                 for (k, v) in data_obj {
                     merged.insert(k.clone(), v.clone());
@@ -342,11 +409,67 @@ fn extract_a2a_action(
         }
     }
 
-    let action = match merged.get("action") {
+    let mut action = match merged.get("action") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
         Some(_) => return Err("action must be a non-empty string when provided"),
     };
+
+    // Plain-text routing: structured data/metadata above always wins; text
+    // only fills gaps. "quote /api/jobs" must offer /api/jobs (not the
+    // /api/fee-stats default), and "run a live dropped-reply recovery ..."
+    // must execute the recovery instead of returning an offer.
+    if !text_parts.is_empty() {
+        let text = text_parts.join(" ");
+        let lower = text.to_ascii_lowercase();
+        if !merged.contains_key("endpoint") {
+            // Endpoint must end at a word boundary: "/api/jobs-extra" is a
+            // different endpoint and must not route to "/api/jobs".
+            let mentioned = ["/api/fee-stats", "/api/ledger-head", "/api/jobs"]
+                .into_iter()
+                .filter_map(|ep| {
+                    lower.match_indices(ep).find_map(|(pos, _)| {
+                        let after = lower[pos + ep.len()..].chars().next();
+                        let boundary = after.is_none_or(|ch| {
+                            !(ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+                        });
+                        boundary.then_some((pos, ep))
+                    })
+                })
+                .min_by_key(|(pos, _)| *pos)
+                .map(|(_, ep)| ep);
+            if let Some(endpoint) = mentioned {
+                merged.insert("endpoint".to_string(), json!(endpoint));
+            }
+        }
+        // Live execution requires explicit intent: a quote/offer request
+        // that merely mentions drop-reply recovery stays on the offer path.
+        // Whole-word intent only: "performance" must not read as "perform".
+        let words: Vec<&str> = lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has_word = |word: &str| words.contains(&word);
+        let wants_quote = has_word("quote")
+            || has_word("offer")
+            || has_word("price")
+            || lower.contains("payment requirements");
+        let wants_execution = has_word("run") || has_word("execute") || has_word("perform");
+        if action.is_none()
+            && !wants_quote
+            && wants_execution
+            && (lower.contains("recover")
+                || lower.contains("drop_reply")
+                || lower.contains("drop-reply")
+                || lower.contains("dropped-reply")
+                || lower.contains("dropped /settle"))
+        {
+            action = Some("run_testnet_recovery".to_string());
+            merged
+                .entry("mode".to_string())
+                .or_insert_with(|| json!("drop_reply"));
+        }
+    }
     Ok((action, merged))
 }
 
@@ -399,31 +522,30 @@ async fn handle_a2a_task_send(
                         .unwrap_or("Invalid endpoint"),
                 );
             }
-            jsonrpc_result_response(
-                response_id,
-                json!({
-                    "id": task_id,
-                    "status": {
-                        "state": "completed"
-                    },
-                    "artifacts": [
-                        {
-                            "name": "encore402_x402_offer",
-                            "parts": [
-                                {
-                                    "kind": "data",
-                                    "data": offer["structuredContent"]
-                                }
-                            ]
-                        }
-                    ],
-                    "metadata": {
-                        "mcpEndpoint": format!("{base}/mcp"),
-                        "sdkEsm": format!("{base}/sdk/encore402.mjs"),
-                        "docsUrl": format!("{base}/docs")
+            let task = json!({
+                "id": task_id,
+                "status": {
+                    "state": "completed"
+                },
+                "artifacts": [
+                    {
+                        "name": "encore402_x402_offer",
+                        "parts": [
+                            {
+                                "kind": "data",
+                                "data": offer["structuredContent"]
+                            }
+                        ]
                     }
-                }),
-            )
+                ],
+                "metadata": {
+                    "mcpEndpoint": format!("{base}/mcp"),
+                    "sdkEsm": format!("{base}/sdk/encore402.mjs"),
+                    "docsUrl": format!("{base}/docs")
+                }
+            });
+            store_a2a_task(state, &task, None);
+            jsonrpc_result_response(response_id, task)
         }
         Some("run_testnet_recovery") => {
             let tool_res = tool_run_testnet_recovery(state, headers, &args).await;
@@ -453,32 +575,31 @@ async fn handle_a2a_task_send(
             } else {
                 "completed"
             };
-            jsonrpc_result_response(
-                response_id,
-                json!({
-                    "id": task_id,
-                    "status": {
-                        "state": task_state,
-                        "ledger_attached": !attachment_incomplete
-                    },
-                    "artifacts": [
-                        {
-                            "name": "encore402_testnet_recovery",
-                            "parts": [
-                                {
-                                    "kind": "data",
-                                    "data": structured
-                                }
-                            ]
-                        }
-                    ],
-                    "metadata": {
-                        "action": "run_testnet_recovery",
-                        "mcpEndpoint": format!("{base}/mcp"),
-                        "docsUrl": format!("{base}/docs")
+            let task = json!({
+                "id": task_id,
+                "status": {
+                    "state": task_state,
+                    "ledger_attached": !attachment_incomplete
+                },
+                "artifacts": [
+                    {
+                        "name": "encore402_testnet_recovery",
+                        "parts": [
+                            {
+                                "kind": "data",
+                                "data": structured
+                            }
+                        ]
                     }
-                }),
-            )
+                ],
+                "metadata": {
+                    "action": "run_testnet_recovery",
+                    "mcpEndpoint": format!("{base}/mcp"),
+                    "docsUrl": format!("{base}/docs")
+                }
+            });
+            store_a2a_task(state, &task, task_owner_tenant_id(&structured));
+            jsonrpc_result_response(response_id, task)
         }
         Some("recover_payment") => {
             let tool_res = tool_recover_payment(state, headers, &args).await;
@@ -499,31 +620,30 @@ async fn handle_a2a_task_send(
                         .unwrap_or("Failed to recover payment"),
                 );
             }
-            jsonrpc_result_response(
-                response_id,
-                json!({
-                    "id": task_id,
-                    "status": {
-                        "state": "completed"
-                    },
-                    "artifacts": [
-                        {
-                            "name": "encore402_recovery_verdict",
-                            "parts": [
-                                {
-                                    "kind": "data",
-                                    "data": structured
-                                }
-                            ]
-                        }
-                    ],
-                    "metadata": {
-                        "action": "recover_payment",
-                        "mcpEndpoint": format!("{base}/mcp"),
-                        "docsUrl": format!("{base}/docs")
+            let task = json!({
+                "id": task_id,
+                "status": {
+                    "state": "completed"
+                },
+                "artifacts": [
+                    {
+                        "name": "encore402_recovery_verdict",
+                        "parts": [
+                            {
+                                "kind": "data",
+                                "data": structured
+                            }
+                        ]
                     }
-                }),
-            )
+                ],
+                "metadata": {
+                    "action": "recover_payment",
+                    "mcpEndpoint": format!("{base}/mcp"),
+                    "docsUrl": format!("{base}/docs")
+                }
+            });
+            store_a2a_task(state, &task, task_owner_tenant_id(&structured));
+            jsonrpc_result_response(response_id, task)
         }
         Some(other) => jsonrpc_error_response(
             StatusCode::OK,
@@ -715,7 +835,7 @@ fn mcp_tools_list() -> Value {
         },
         {
             "name": "encore_get_receipt",
-            "description": "Fetch live receipt state, SHA-256 payload digest, settled Stellar tx hash, ledger, compute_count, and recovery_count from PostgreSQL by payment_id.",
+            "description": "Fetch live receipt state, SHA-256 payload digest, settled Stellar tx hash, ledger, compute_count, and recovery_count from PostgreSQL by payment_id. After a dropped /settle reply the receipt may still be pending/unknown_do_not_repay: poll this tool until status is paid (paid_pending_execution means the worker is executing the settled POST) before calling encore_recover_payment, and never repay while polling.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -758,7 +878,7 @@ fn mcp_tools_list() -> Value {
         },
         {
             "name": "encore_run_testnet_recovery",
-            "description": "Execute a REAL 0.01 USDC Stellar Testnet x402 payment with dropped /settle reply (0 txHash) on a GET endpoint (compute-before-settle) or POST /api/jobs (settle-before-compute, PAID_PENDING_EXECUTION), recover the exact SHA-256 response via public Stellar RPC, verify identical unpaid Twin Order B stays blocked at HTTP 409, and attach both receipts to the authenticated tenant ledger. Mode body_mismatch (POST /api/jobs only) replays the same Idempotency-Key with a different JSON body and must return 422 idempotency_key_reuse with zero recompute. Requires Authorization: Bearer enc_live_... or X-API-Key.",
+            "description": "Execute a REAL 0.01 USDC Stellar Testnet x402 payment with dropped /settle reply (0 txHash) on a GET endpoint (compute-before-settle) or POST /api/jobs (settle-before-compute, PAID_PENDING_EXECUTION), recover the exact SHA-256 response via public Stellar RPC, verify identical unpaid Twin Order B stays blocked at HTTP 409, and attach both receipts to the authenticated tenant ledger. Mode body_mismatch (POST /api/jobs only) replays the same Idempotency-Key with a different JSON body and must return 422 idempotency_key_reuse with zero recompute. The run may return while reconciliation is still finishing (Order A/B HTTP 202): poll encore_get_receipt until status is paid, then call encore_recover_payment; never repay. Requires Authorization: Bearer enc_live_... or X-API-Key.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -784,7 +904,7 @@ fn mcp_tools_list() -> Value {
         },
         {
             "name": "encore_recover_payment",
-            "description": "Execute a live Ed25519 recovery claim for a payment_id: re-claiming a settled Order A returns HTTP 200 with byte-identical SHA-256 and zero second USDC transfer, while attacking an unpaid Twin Order B returns HTTP 409 Conflict. Requires Authorization: Bearer enc_live_... or X-API-Key.",
+            "description": "Execute a live Ed25519 recovery claim for a payment_id (poll encore_get_receipt until status is paid first if reconciliation is still pending; never repay): re-claiming a settled Order A returns HTTP 200 with byte-identical SHA-256 and zero second USDC transfer, while attacking an unpaid Twin Order B returns HTTP 409 Conflict. Requires Authorization: Bearer enc_live_... or X-API-Key.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -946,7 +1066,7 @@ fn tool_x402_offer(config: &SellerConfig, args: &Map<String, Value>) -> Value {
             "network": STELLAR_TESTNET_NETWORK,
             "asset": STELLAR_TESTNET_USDC_SAC,
             "payTo": config.seller_pay_to,
-            "facilitator": config.facilitator_url,
+            "facilitator": config.public_facilitator_url,
             "stellarRpcUrl": config.stellar_rpc_url,
             "idempotencyHeader": encore_stellar::PAYMENT_ID_HEADER_NAME,
             "idempotencyKeyAlias": encore_stellar::IDEMPOTENCY_KEY_HEADER_NAME,
@@ -1517,7 +1637,8 @@ mod tests {
                 .to_string(),
             stellar_rpc_url: "https://soroban-testnet.stellar.org".to_string(),
             horizon_url: "https://horizon-testnet.stellar.org".to_string(),
-            facilitator_url: "https://testnet.rail402.dev".to_string(),
+            facilitator_url: "http://proxy:4021".to_string(),
+            public_facilitator_url: "https://testnet.rail402.dev".to_string(),
             seller_pay_to: "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK".to_string(),
             domain: domain.to_string(),
             payload_retention_seconds: 600,
@@ -1838,6 +1959,24 @@ mod tests {
             ]
         );
 
+        // Receipt/recovery descriptions must tell agents to poll, never repay.
+        let get_receipt_desc = tools
+            .iter()
+            .find(|t| t["name"] == "encore_get_receipt")
+            .and_then(|t| t["description"].as_str())
+            .unwrap_or_default();
+        assert!(get_receipt_desc.contains("poll"), "{get_receipt_desc}");
+        assert!(
+            get_receipt_desc.contains("never repay"),
+            "{get_receipt_desc}"
+        );
+        let run_desc = tools
+            .iter()
+            .find(|t| t["name"] == "encore_run_testnet_recovery")
+            .and_then(|t| t["description"].as_str())
+            .unwrap_or_default();
+        assert!(run_desc.contains("poll encore_get_receipt"), "{run_desc}");
+
         // 7. POST /mcp — tools/call encore_x402_offer
         let offer_resp: Value = client
             .post(format!("{base}/mcp"))
@@ -2142,6 +2281,134 @@ mod tests {
             a2a_msg_resp["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"],
             "/api/fee-stats"
         );
+
+        // 13a. A2A plain-text routing honors the endpoint named in the text.
+        for (text, expected) in [
+            ("quote /api/jobs", "/api/jobs"),
+            ("quote /api/ledger-head", "/api/ledger-head"),
+            ("quote /api/fee-stats", "/api/fee-stats"),
+        ] {
+            let resp: Value = client
+                .post(format!("{base}/a2a"))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "a2a-text",
+                    "method": "message/send",
+                    "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": text }] } }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"], expected,
+                "text routing for {text}"
+            );
+            assert_eq!(
+                resp["result"]["artifacts"][0]["parts"][0]["data"]["facilitator"],
+                "https://testnet.rail402.dev",
+                "offer must not leak the internal proxy facilitator"
+            );
+        }
+
+        // A quote mentioning drop-reply recovery stays on the offer path.
+        let a2a_quote_recovery: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-quote-recovery",
+                "method": "message/send",
+                "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": "quote /api/jobs with drop_reply recovery" }] } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            a2a_quote_recovery["result"]["artifacts"][0]["parts"][0]["data"]["endpoint"],
+            "/api/jobs"
+        );
+
+        // Longer endpoint names and substring intent must not misroute.
+        for text in [
+            "quote /api/jobs-extra",
+            "Describe dropped-reply recovery performance on /api/jobs",
+        ] {
+            let resp: Value = client
+                .post(format!("{base}/a2a"))
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "a2a-boundary",
+                    "method": "message/send",
+                    "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": text }] } }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert!(
+                resp.get("error").is_none(),
+                "boundary text {text} must stay on the offer path: {resp}"
+            );
+        }
+
+        // Text asking to run a recovery routes to execution (auth-gated here),
+        // not to an offer.
+        let a2a_text_run: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-text-run",
+                "method": "message/send",
+                "params": { "message": { "role": "user", "parts": [{ "kind": "text", "text": "Run a live dropped-reply recovery on /api/fee-stats" }] } }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_text_run["error"]["code"], JSONRPC_UNAUTHORIZED);
+
+        // tasks/get exists: unknown id -> A2A TaskNotFound (-32001),
+        // missing id -> invalid params. (This harness has no SellerState
+        // store; the live server returns stored tasks.)
+        let a2a_get_unknown: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-get-unknown",
+                "method": "tasks/get",
+                "params": { "id": "encore-a2a-does-not-exist" }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_get_unknown["error"]["code"], A2A_TASK_NOT_FOUND);
+        let a2a_get_missing: Value = client
+            .post(format!("{base}/a2a"))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": "a2a-get-missing",
+                "method": "tasks/get",
+                "params": {}
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(a2a_get_missing["error"]["code"], JSONRPC_INVALID_PARAMS);
 
         let a2a_card_resp: Value = client
             .post(format!("{base}/a2a"))
