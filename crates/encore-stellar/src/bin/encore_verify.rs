@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,11 +123,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--report" => {
                 i += 1;
-                parsed.report_path = Some(
-                    args.get(i)
-                        .ok_or_else(|| "--report requires a path".to_string())?
-                        .clone(),
-                );
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "--report requires a path".to_string())?
+                    .clone();
+                validate_report_path(&value)?;
+                parsed.report_path = Some(value);
             }
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -142,6 +144,73 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         );
     }
     Ok(parsed)
+}
+
+fn validate_report_path(path: &str) -> Result<PathBuf, String> {
+    if path.is_empty() {
+        return Err("--report path is empty".to_string());
+    }
+    let candidate = Path::new(path);
+    if candidate.is_absolute() {
+        return Err(format!(
+            "--report path '{path}' must be relative to the current working directory"
+        ));
+    }
+    let mut relative = PathBuf::new();
+    for component in candidate.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => relative.push(part),
+            _ => {
+                return Err(format!(
+                    "--report path '{path}' must not contain '..' or root components"
+                ));
+            }
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        return Err("--report path is empty".to_string());
+    }
+    if relative.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        return Err(format!("--report path '{path}' must end in .json"));
+    }
+    Ok(relative)
+}
+
+fn check_report_path_safe(base: &Path, relative: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let target = base.join(relative);
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "--report path '{}' must not traverse or target a symlink ('{}')",
+                        relative.display(),
+                        current.display()
+                    )
+                    .into());
+                }
+                if current == target && !meta.is_file() {
+                    return Err(format!(
+                        "--report path '{}' already exists and is not a regular file",
+                        relative.display()
+                    )
+                    .into());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => {
+                return Err(format!(
+                    "--report path '{}' cannot be inspected: {err}",
+                    relative.display()
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -317,7 +386,10 @@ async fn verify_manifest(
     println!("  Order B  : REJECTED ({order_b_rejection_reason})");
 
     if let Some(out) = report_path {
-        fs::write(out, serde_json::to_string_pretty(&report)?)?;
+        let relative = validate_report_path(out)?;
+        let cwd = std::env::current_dir()?;
+        check_report_path_safe(&cwd, &relative)?;
+        fs::write(&relative, serde_json::to_string_pretty(&report)?)?;
     }
 
     Ok(())
@@ -805,6 +877,12 @@ async fn verify_post_evidence(
         return Err(format!("{paid_ctx}: details.payload_sha256 != receipt payload_sha256").into());
     }
     let paid_expectation = settlement_expectation(paid)?;
+    validate_buyer_address(
+        &evidence.buyer_address,
+        &paid_expectation,
+        paid_receipt,
+        paid_ctx,
+    )?;
     if field_str(&paid.details, "auth_entry_fingerprint", paid_ctx)?
         != paid_expectation.auth_entry_fingerprint
     {
@@ -897,7 +975,7 @@ async fn verify_post_evidence(
         )
         .into());
     }
-    validate_order_b_case(recovery, recovery_ctx)?;
+    validate_order_b_case(recovery, recovery_ctx, &evidence.buyer_address)?;
     if field_str(&recovery.details, "drop_status_field", recovery_ctx)? != "unknown_do_not_repay" {
         return Err(
             format!("{recovery_ctx}: 202 drop_status_field != unknown_do_not_repay").into(),
@@ -957,6 +1035,12 @@ async fn verify_post_evidence(
         return Err(format!("{recovery_ctx}: receipt payload_sha256 is not a valid sha256").into());
     }
     let recovery_expectation = settlement_expectation(recovery)?;
+    validate_buyer_address(
+        &evidence.buyer_address,
+        &recovery_expectation,
+        recovery_receipt,
+        recovery_ctx,
+    )?;
     if field_str(&recovery.details, "auth_entry_fingerprint", recovery_ctx)?
         != recovery_expectation.auth_entry_fingerprint
     {
@@ -990,6 +1074,7 @@ async fn verify_post_evidence(
         &recovery.payment_id,
         &paid_tx,
         &recovery_tx,
+        &evidence.buyer_address,
     )?;
     let concurrent_receipt = concurrent
         .details
@@ -1133,9 +1218,32 @@ fn validate_paid_http_outcomes(case: &PostEvidenceCase) -> Result<(), Box<dyn st
     Ok(())
 }
 
+fn validate_buyer_address(
+    buyer_address: &str,
+    expectation: &PendingAuthExpectation,
+    receipt: &Value,
+    ctx: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if buyer_address.is_empty() {
+        return Err(format!("{ctx}: evidence buyer_address is empty").into());
+    }
+    if expectation.payer != buyer_address {
+        return Err(format!(
+            "{ctx}: settlement_expectation payer '{}' != evidence buyer_address '{buyer_address}'",
+            expectation.payer
+        )
+        .into());
+    }
+    if field_str(receipt, "payer", ctx)? != buyer_address {
+        return Err(format!("{ctx}: receipt payer != evidence buyer_address").into());
+    }
+    Ok(())
+}
+
 fn validate_order_b_case(
     case: &PostEvidenceCase,
     ctx: &str,
+    buyer_address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if field_u64(&case.details, "replay_status", ctx)? != 200 {
         return Err(format!("{ctx}: Order A replay_status != 200").into());
@@ -1162,6 +1270,11 @@ fn validate_order_b_case(
         .get("order_b_receipt")
         .filter(|value| !value.is_null())
         .ok_or("POST recovery case missing order_b_receipt details")?;
+    if buyer_address.is_empty()
+        || field_str(order_b_receipt, "payer", &order_b_ctx)? != buyer_address
+    {
+        return Err(format!("{order_b_ctx}: receipt payer != evidence buyer_address").into());
+    }
     let order_b_status = field_str(order_b_receipt, "status", &order_b_ctx)?;
     if order_b_status.is_empty() || order_b_status == "paid" {
         return Err(format!(
@@ -1214,9 +1327,28 @@ fn validate_recovery_payload_digest(
     {
         return Err(format!("{ctx}: claim #1 digest_verified != true").into());
     }
+    if field_u64(details, "claim1_status", ctx)? != 200 {
+        return Err(format!("{ctx}: claim1_status != 200").into());
+    }
+    if field_u64(details, "claim2_status", ctx)? != 200 {
+        return Err(format!("{ctx}: claim2_status != 200").into());
+    }
+    if field_u64(details, "claim1_recovery_count", ctx)? != 1 {
+        return Err(format!("{ctx}: claim1_recovery_count != 1").into());
+    }
+    if field_u64(details, "claim2_recovery_count", ctx)? != 2 {
+        return Err(format!("{ctx}: claim2_recovery_count != 2").into());
+    }
     let expected = field_str(details, "expected_payload_sha256", ctx)?;
     if !is_sha256_hex(expected) {
         return Err(format!("{ctx}: expected_payload_sha256 is not a valid sha256").into());
+    }
+    let details_sha = field_str(details, "payload_sha256", ctx)?;
+    if !is_sha256_hex(details_sha) {
+        return Err(format!("{ctx}: details.payload_sha256 is not a valid sha256").into());
+    }
+    if details_sha != expected {
+        return Err(format!("{ctx}: details.payload_sha256 != expected_payload_sha256").into());
     }
     let receipt_sha = field_str(receipt, "payload_sha256", ctx)?;
     if !is_sha256_hex(receipt_sha) {
@@ -1227,32 +1359,6 @@ fn validate_recovery_payload_digest(
             format!("{ctx}: final_receipt payload_sha256 != expected_payload_sha256").into(),
         );
     }
-    if let Some(value) = details
-        .get("payload_sha256")
-        .filter(|value| !value.is_null())
-    {
-        let details_sha = value
-            .as_str()
-            .ok_or_else(|| format!("{ctx}: details.payload_sha256 must be a string"))?;
-        if !is_sha256_hex(details_sha) || details_sha != expected {
-            return Err(format!("{ctx}: details.payload_sha256 != expected_payload_sha256").into());
-        }
-    }
-    for field in [
-        "claim1_digest",
-        "claim1_payload_sha256",
-        "claim2_digest",
-        "claim2_payload_sha256",
-    ] {
-        if let Some(value) = details.get(field).filter(|value| !value.is_null()) {
-            let digest = value
-                .as_str()
-                .ok_or_else(|| format!("{ctx}: {field} must be a string"))?;
-            if !is_sha256_hex(digest) || digest != expected {
-                return Err(format!("{ctx}: {field} != expected_payload_sha256").into());
-            }
-        }
-    }
     Ok(())
 }
 
@@ -1262,6 +1368,7 @@ fn validate_concurrent_duplicate_case(
     recovery_payment_id: &str,
     paid_tx: &str,
     recovery_tx: &str,
+    buyer_address: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ctx = "POST concurrent duplicate case";
     if case.payment_id.is_empty()
@@ -1310,6 +1417,9 @@ fn validate_concurrent_duplicate_case(
         .get("final_receipt")
         .filter(|value| !value.is_null())
         .ok_or("POST concurrent duplicate case missing final_receipt details")?;
+    if buyer_address.is_empty() || field_str(receipt, "payer", ctx)? != buyer_address {
+        return Err(format!("{ctx}: final_receipt.payer != evidence buyer_address").into());
+    }
     if field_str(receipt, "status", ctx)? != "paid" {
         return Err(format!("{ctx}: final_receipt.status != paid").into());
     }
@@ -1388,18 +1498,25 @@ mod tests {
             "--post-evidence",
             "evidence/post_jobs.json",
             "--report",
-            "/tmp/report.json",
+            "evidence-ci-out/report.json",
         ]))
         .expect_err("--report without --manifest must be rejected");
         assert!(err.contains("--report requires --manifest"), "{err}");
 
-        let defaulted = parse_args(&args(&["encore_verify", "--report", "/tmp/report.json"]))
-            .expect("--report alone falls back to the default manifest");
+        let defaulted = parse_args(&args(&[
+            "encore_verify",
+            "--report",
+            "evidence-ci-out/report.json",
+        ]))
+        .expect("--report alone falls back to the default manifest");
         assert_eq!(
             defaulted.manifest_path.as_deref(),
             Some("evidence/manifest.json")
         );
-        assert_eq!(defaulted.report_path.as_deref(), Some("/tmp/report.json"));
+        assert_eq!(
+            defaulted.report_path.as_deref(),
+            Some("evidence-ci-out/report.json")
+        );
 
         let combined = parse_args(&args(&[
             "encore_verify",
@@ -1408,7 +1525,7 @@ mod tests {
             "--post-evidence",
             "evidence/post_jobs.json",
             "--report",
-            "/tmp/report.json",
+            "evidence-ci-out/report.json",
         ]))
         .expect("manifest + post evidence + report is valid");
         assert_eq!(
@@ -1418,6 +1535,105 @@ mod tests {
         assert_eq!(
             combined.post_evidence_path.as_deref(),
             Some("evidence/post_jobs.json")
+        );
+    }
+
+    #[test]
+    fn report_path_must_be_relative_json_and_never_follow_symlinks() {
+        for bad in [
+            "/tmp/report.json",
+            "../report.json",
+            "a/../../b.json",
+            "notes.md",
+            "evidence-ci-out/report.txt",
+            "",
+        ] {
+            assert!(
+                validate_report_path(bad).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+        assert_eq!(
+            validate_report_path("./evidence-ci-out/report.json").expect("relative json path"),
+            PathBuf::from("evidence-ci-out/report.json")
+        );
+
+        let base = std::env::temp_dir().join(format!(
+            "encore-verify-report-path-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("out")).expect("create temp base");
+        fs::write(base.join("out/report.json"), "{}").expect("write existing report");
+        fs::write(base.join("target.json"), "{}").expect("write symlink target");
+        check_report_path_safe(&base, Path::new("out/report.json"))
+            .expect("regular existing report file is allowed");
+        check_report_path_safe(&base, Path::new("out/new.json"))
+            .expect("new file under a real directory is allowed");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("target.json"), base.join("out/link.json"))
+                .expect("create file symlink");
+            std::os::unix::fs::symlink(base.join("out"), base.join("linked-dir"))
+                .expect("create dir symlink");
+            assert!(check_report_path_safe(&base, Path::new("out/link.json")).is_err());
+            assert!(check_report_path_safe(&base, Path::new("linked-dir/report.json")).is_err());
+        }
+        assert!(
+            check_report_path_safe(&base, Path::new("out")).is_err(),
+            "existing directory target must be rejected"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn buyer_address_is_bound_to_expectation_and_receipt_payer() {
+        let evidence = evidence_with(|_| {});
+        let paid = find_case(&evidence, POST_PAID_CASE).expect("paid case");
+        let expectation = settlement_expectation(paid).expect("paid expectation");
+        let receipt = &paid.details["receipt"];
+        validate_buyer_address(
+            &evidence.buyer_address,
+            &expectation,
+            receipt,
+            "POST paid case",
+        )
+        .expect("committed buyer address matches expectation and receipt payer");
+
+        assert!(validate_buyer_address("", &expectation, receipt, "POST paid case").is_err());
+        assert!(
+            validate_buyer_address(
+                "GDIFFERENTBUYERADDRESS",
+                &expectation,
+                receipt,
+                "POST paid case"
+            )
+            .is_err()
+        );
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt["payer"] = Value::from("GDIFFERENTBUYERADDRESS");
+        assert!(
+            validate_buyer_address(
+                &evidence.buyer_address,
+                &expectation,
+                &wrong_receipt,
+                "POST paid case"
+            )
+            .is_err()
+        );
+        let with_other_buyer = evidence_with(|value| {
+            value["buyer_address"] = Value::from("GDIFFERENTBUYERADDRESS");
+        });
+        let paid = find_case(&with_other_buyer, POST_PAID_CASE).expect("paid case");
+        let expectation = settlement_expectation(paid).expect("paid expectation");
+        assert!(
+            validate_buyer_address(
+                &with_other_buyer.buyer_address,
+                &expectation,
+                &paid.details["receipt"],
+                "POST paid case"
+            )
+            .is_err()
         );
     }
 
@@ -1436,7 +1652,8 @@ mod tests {
             match check {
                 0 => validate_probe_case(case).expect("probe"),
                 1 => validate_paid_http_outcomes(case).expect("paid"),
-                2 => validate_order_b_case(case, "POST recovery case").expect("recovery"),
+                2 => validate_order_b_case(case, "POST recovery case", &evidence.buyer_address)
+                    .expect("recovery"),
                 _ => {
                     let paid = find_case(&evidence, POST_PAID_CASE).expect("paid case");
                     let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
@@ -1450,6 +1667,7 @@ mod tests {
                         &recovery.payment_id,
                         paid_tx,
                         recovery_tx,
+                        &evidence.buyer_address,
                     )
                     .expect("concurrent duplicate");
                 }
@@ -1532,36 +1750,33 @@ mod tests {
             |case: &mut Value| {
                 case["details"]["order_b_receipt"]["payment_id"] = Value::from("reg-post-b-other")
             },
+            |case: &mut Value| {
+                case["details"]["order_b_receipt"]["payer"] = Value::from("GDIFFERENTBUYERADDRESS")
+            },
         ] {
             let evidence = evidence_with(|value| mutate(case_mut(value, POST_RECOVERY_CASE)));
             let recovery = find_case(&evidence, POST_RECOVERY_CASE).expect("recovery case");
-            assert!(validate_order_b_case(recovery, "POST recovery case").is_err());
+            assert!(
+                validate_order_b_case(recovery, "POST recovery case", &evidence.buyer_address)
+                    .is_err()
+            );
         }
     }
 
     #[test]
-    fn recovery_payload_digest_must_match_receipt_and_recorded_claim_digests() {
+    fn recovery_payload_digest_requires_claim_status_counts_and_matching_digests() {
         let committed = evidence_with(|_| {});
         let recovery = find_case(&committed, POST_RECOVERY_CASE).expect("recovery case");
         let receipt = &recovery.details["final_receipt"];
         validate_recovery_payload_digest(&recovery.details, receipt, "POST recovery case")
             .expect("committed recovery digest cross-check passes");
 
-        let matching = evidence_with(|value| {
-            let expected =
-                case_mut(value, POST_RECOVERY_CASE)["details"]["expected_payload_sha256"].clone();
-            case_mut(value, POST_RECOVERY_CASE)["details"]["claim1_digest"] = expected;
-        });
-        let recovery = find_case(&matching, POST_RECOVERY_CASE).expect("recovery case");
-        validate_recovery_payload_digest(
-            &recovery.details,
-            &recovery.details["final_receipt"],
-            "POST recovery case",
-        )
-        .expect("recorded claim digest equal to expected_payload_sha256 is accepted");
-
         for mutate in [
             |case: &mut Value| case["details"]["claim1_digest_verified"] = Value::from(false),
+            |case: &mut Value| case["details"]["claim1_status"] = Value::from(202),
+            |case: &mut Value| case["details"]["claim2_status"] = Value::from(409),
+            |case: &mut Value| case["details"]["claim1_recovery_count"] = Value::from(2),
+            |case: &mut Value| case["details"]["claim2_recovery_count"] = Value::from(1),
             |case: &mut Value| {
                 case["details"]["expected_payload_sha256"] = Value::from("ab".repeat(32))
             },
@@ -1569,12 +1784,21 @@ mod tests {
                 case["details"]["expected_payload_sha256"] = Value::from("not-a-sha256")
             },
             |case: &mut Value| case["details"]["payload_sha256"] = Value::from("cd".repeat(32)),
-            |case: &mut Value| case["details"]["claim1_digest"] = Value::from("ef".repeat(32)),
             |case: &mut Value| {
-                case["details"]["claim1_payload_sha256"] = Value::from("not-a-sha256")
+                case["details"]
+                    .as_object_mut()
+                    .expect("details")
+                    .remove("payload_sha256");
             },
+            |case: &mut Value| case["details"]["payload_sha256"] = Value::from("not-a-sha256"),
             |case: &mut Value| {
                 case["details"]["final_receipt"]["payload_sha256"] = Value::from("ab".repeat(32))
+            },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]
+                    .as_object_mut()
+                    .expect("receipt")
+                    .remove("payload_sha256");
             },
         ] {
             let evidence = evidence_with(|value| mutate(case_mut(value, POST_RECOVERY_CASE)));
@@ -1613,6 +1837,7 @@ mod tests {
             &recovery_case.payment_id,
             paid_tx,
             recovery_tx,
+            &paid.buyer_address,
         )
         .expect("202 then 200 is accepted");
 
@@ -1631,6 +1856,7 @@ mod tests {
             &recovery_case.payment_id,
             paid_tx,
             recovery_tx,
+            &paid.buyer_address,
         )
         .expect("409 reservation_in_flight then 200 is accepted");
 
@@ -1668,6 +1894,9 @@ mod tests {
             |case: &mut Value| {
                 case["details"]["final_receipt"]["settled_tx_hash"] = Value::from("ab".repeat(32))
             },
+            |case: &mut Value| {
+                case["details"]["final_receipt"]["payer"] = Value::from("GDIFFERENTBUYERADDRESS")
+            },
         ] {
             let evidence = evidence_with(|value| mutate(case_mut(value, POST_CONCURRENT_CASE)));
             let case = find_case(&evidence, POST_CONCURRENT_CASE).expect("case");
@@ -1678,6 +1907,7 @@ mod tests {
                     &recovery_case.payment_id,
                     paid_tx,
                     recovery_tx,
+                    &paid.buyer_address,
                 )
                 .is_err()
             );
@@ -1702,6 +1932,7 @@ mod tests {
             &recovery_case.payment_id,
             paid_tx,
             recovery_tx,
+            &paid.buyer_address,
         )
         .expect_err("concurrent tx swapped with the paid tx must fail");
         assert!(
