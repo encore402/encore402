@@ -4,8 +4,8 @@
   "rpc_url": "https://soroban-testnet.stellar.org",
   "seller_host": "127.0.0.1",
   "endpoint": "/api/jobs",
-  "started_at": "2026-12-22T04:01:17.608882325+00:00",
-  "finished_at": "2026-12-22T04:01:53.410701401+00:00",
+  "started_at": "2026-12-25T07:16:37.634321935+00:00",
+  "finished_at": "2026-12-25T07:17:11.132980868+00:00",
   "buyer_address": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
   "total_cases": 5,
   "passed_cases": 5,
@@ -13,7 +13,7 @@
   "cases": [
     {
       "case": "post_probe_405_and_402_extension",
-      "payment_id": "reg-post-probe-adfe27b1-96f9-4a15-b1da-2393d657d5ed",
+      "payment_id": "reg-post-probe-b2c93878-67c8-47d1-92b3-c59f9004efa6",
       "passed": true,
       "http_statuses": [
         405,
@@ -47,90 +47,90 @@
     },
     {
       "case": "post_paid_200_deterministic_replay_identical",
-      "payment_id": "reg-post-a-be1b0ae4-90fe-46ce-9531-aa482d314109",
+      "payment_id": "reg-post-a-14017f68-823e-4b56-96d3-9fb16502f930",
       "passed": true,
       "http_statuses": [
         200,
         200
       ],
       "details": {
-        "auth_entry_fingerprint": "09004543fd438b6424aeab286efbe622d1b3689cfd40a00583cb1090b7c43d37",
-        "auth_nonce": 2304338035855486409,
+        "auth_entry_fingerprint": "6b0882a5463af34f59e12b638a71e04654bf7e61d73a3b429e817247fd2fef18",
+        "auth_nonce": 1660641444258066512,
         "compute_units": 1,
         "execution_mode_header": "settle_before_compute",
         "first_status": 200,
         "idempotency_mode_header": "encore_local",
-        "job_id": "job_1e330498b18c0f15186b2bd4accfded2c2aefab3a9aff58c1c38dc6a7619201f",
+        "job_id": "job_f73c93efe3e1caf01d4f9336d6f2a8cfaec3cc8b6a185d0121d9c8235f3d6a40",
         "on_chain": {
           "amount": "100000",
-          "auth_entry_fingerprint": "09004543fd438b6424aeab286efbe622d1b3689cfd40a00583cb1090b7c43d37",
-          "auth_intent_fingerprint": "0f70d4e4685a4a114cea56aee9b692639ba92b2907f95b2b0f77e83dafd42dd7",
-          "auth_nonce": 2304338035855486409,
+          "auth_entry_fingerprint": "6b0882a5463af34f59e12b638a71e04654bf7e61d73a3b429e817247fd2fef18",
+          "auth_intent_fingerprint": "457a52e9be572d32e75d49a3f000686b98e099581d8e1eb8651208c8791fc048",
+          "auth_nonce": 1660641444258066512,
           "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
           "from": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "is_fee_bump": true,
-          "ledger": 6377686,
-          "signature_expiration_ledger": 6377696,
+          "ledger": 6431869,
+          "signature_expiration_ledger": 6431879,
           "status": "SUCCESS",
           "to": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
-          "tx_hash": "912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274"
+          "tx_hash": "4a22d432f413de28bac8b163cc0c67e5de47542cc7f107bc8ea6e115fc136588"
         },
-        "payload_sha256": "0f87039ac2e17a10057fc9bb9907f09d52fcf3355ed603ea2c00e3db855cea77",
+        "payload_sha256": "035d400b24aa9cc55a03b3f269e53a8816935fd2214bffa89c13e50a7fdb78fd",
         "receipt": {
           "amount_stroops": 100000,
           "asset_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "auth_nonce": 2304338035855486409,
+          "auth_nonce": 1660641444258066512,
           "compute_count": 1,
           "compute_units": 1,
-          "created_at": "2026-12-22T04:01:22.461163Z",
+          "created_at": "2026-12-25T07:16:42.896824Z",
           "execution_mode": "settle_before_compute",
           "last_error": null,
           "network": "stellar:testnet",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "payload_available": true,
-          "payload_expires_at": "2026-12-22T04:11:22.469912Z",
+          "payload_expires_at": "2026-12-25T07:26:42.905121Z",
           "payload_ready": true,
-          "payload_sha256": "0f87039ac2e17a10057fc9bb9907f09d52fcf3355ed603ea2c00e3db855cea77",
-          "payment_id": "reg-post-a-be1b0ae4-90fe-46ce-9531-aa482d314109",
+          "payload_sha256": "035d400b24aa9cc55a03b3f269e53a8816935fd2214bffa89c13e50a7fdb78fd",
+          "payment_id": "reg-post-a-14017f68-823e-4b56-96d3-9fb16502f930",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
           "recovery_count": 0,
-          "settled_ledger": 6377686,
+          "settled_ledger": 6431869,
           "settled_op_index": 0,
-          "settled_tx_hash": "912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274",
-          "signature_expiration_ledger": 6377696,
-          "start_ledger": 6377684,
+          "settled_tx_hash": "4a22d432f413de28bac8b163cc0c67e5de47542cc7f107bc8ea6e115fc136588",
+          "signature_expiration_ledger": 6431879,
+          "start_ledger": 6431868,
           "status": "paid",
           "status_history": [
             {
-              "at": "2026-12-22T04:01:22.461163+00:00",
+              "at": "2026-12-25T07:16:42.896824+00:00",
               "status": "pending_settle"
             },
             {
-              "at": "2026-12-22T04:01:28.90063+00:00",
+              "at": "2026-12-25T07:16:46.254685+00:00",
               "status": "paid_pending_execution"
             },
             {
-              "at": "2026-12-22T04:01:28.905442+00:00",
+              "at": "2026-12-25T07:16:46.262488+00:00",
               "status": "paid"
             }
           ],
-          "updated_at": "2026-12-22T04:01:28.905442Z"
+          "updated_at": "2026-12-25T07:16:46.262488Z"
         },
         "replay_header": "true",
         "replay_status": 200,
-        "settled_ledger": 6377686,
-        "settled_tx_hash": "912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274",
+        "settled_ledger": 6431869,
+        "settled_tx_hash": "4a22d432f413de28bac8b163cc0c67e5de47542cc7f107bc8ea6e115fc136588",
         "settlement_expectation": {
           "amount": 100000,
-          "auth_entry_fingerprint": "09004543fd438b6424aeab286efbe622d1b3689cfd40a00583cb1090b7c43d37",
-          "auth_intent_fingerprint": "0f70d4e4685a4a114cea56aee9b692639ba92b2907f95b2b0f77e83dafd42dd7",
+          "auth_entry_fingerprint": "6b0882a5463af34f59e12b638a71e04654bf7e61d73a3b429e817247fd2fef18",
+          "auth_intent_fingerprint": "457a52e9be572d32e75d49a3f000686b98e099581d8e1eb8651208c8791fc048",
           "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "nonce": 2304338035855486409,
+          "nonce": 1660641444258066512,
           "order_label": "post_paid_200",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
-          "signature_expiration_ledger": 6377696,
-          "start_ledger": 6377684
+          "signature_expiration_ledger": 6431879,
+          "start_ledger": 6431868
         },
         "status_transition_sequence": [
           "pending_settle",
@@ -142,7 +142,7 @@
     },
     {
       "case": "post_body_mismatch_422_zero_recompute",
-      "payment_id": "reg-post-a-be1b0ae4-90fe-46ce-9531-aa482d314109",
+      "payment_id": "reg-post-a-14017f68-823e-4b56-96d3-9fb16502f930",
       "passed": true,
       "http_statuses": [
         422
@@ -153,42 +153,42 @@
         "receipt": {
           "amount_stroops": 100000,
           "asset_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "auth_nonce": 2304338035855486409,
+          "auth_nonce": 1660641444258066512,
           "compute_count": 1,
           "compute_units": 1,
-          "created_at": "2026-12-22T04:01:22.461163Z",
+          "created_at": "2026-12-25T07:16:42.896824Z",
           "execution_mode": "settle_before_compute",
           "last_error": null,
           "network": "stellar:testnet",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "payload_available": true,
-          "payload_expires_at": "2026-12-22T04:11:22.469912Z",
+          "payload_expires_at": "2026-12-25T07:26:42.905121Z",
           "payload_ready": true,
-          "payload_sha256": "0f87039ac2e17a10057fc9bb9907f09d52fcf3355ed603ea2c00e3db855cea77",
-          "payment_id": "reg-post-a-be1b0ae4-90fe-46ce-9531-aa482d314109",
+          "payload_sha256": "035d400b24aa9cc55a03b3f269e53a8816935fd2214bffa89c13e50a7fdb78fd",
+          "payment_id": "reg-post-a-14017f68-823e-4b56-96d3-9fb16502f930",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
           "recovery_count": 0,
-          "settled_ledger": 6377686,
+          "settled_ledger": 6431869,
           "settled_op_index": 0,
-          "settled_tx_hash": "912e1cb970a2ea2eb7b96ee53f81a10ef719f3a6c1436a9a115b281cb5656274",
-          "signature_expiration_ledger": 6377696,
-          "start_ledger": 6377684,
+          "settled_tx_hash": "4a22d432f413de28bac8b163cc0c67e5de47542cc7f107bc8ea6e115fc136588",
+          "signature_expiration_ledger": 6431879,
+          "start_ledger": 6431868,
           "status": "paid",
           "status_history": [
             {
-              "at": "2026-12-22T04:01:22.461163+00:00",
+              "at": "2026-12-25T07:16:42.896824+00:00",
               "status": "pending_settle"
             },
             {
-              "at": "2026-12-22T04:01:28.90063+00:00",
+              "at": "2026-12-25T07:16:46.254685+00:00",
               "status": "paid_pending_execution"
             },
             {
-              "at": "2026-12-22T04:01:28.905442+00:00",
+              "at": "2026-12-25T07:16:46.262488+00:00",
               "status": "paid"
             }
           ],
-          "updated_at": "2026-12-22T04:01:28.905442Z"
+          "updated_at": "2026-12-25T07:16:46.262488Z"
         },
         "status": 422,
         "stored_request_fingerprint": "c0808549cdc5a4146a1737686b73da1e7d48d50ac15ccbe0534b734caadd547f"
@@ -197,7 +197,7 @@
     },
     {
       "case": "post_order_a_b_recover_then_locked",
-      "payment_id": "reg-post-rec-2a0fda7f-445b-460f-8492-07e0158e2195",
+      "payment_id": "reg-post-rec-07d29533-5af7-4e24-96c0-4a3bde317b08",
       "passed": true,
       "http_statuses": [
         202,
@@ -208,9 +208,9 @@
         409
       ],
       "details": {
-        "auth_entry_fingerprint": "7e7e70459c03a98a0400fb389be0c3f1549643564ec3c34dbaa3a660873017c1",
-        "auth_intent_fingerprint": "9c0a10c166bbe7579ffb771c703f81813038a5112bf721825ec3185d9ee84e69",
-        "auth_nonce": 7638417419876537602,
+        "auth_entry_fingerprint": "8a189cdf47ba69885b7dd8c5fd32ee9907f24e349514bafc0c06c5c146681d59",
+        "auth_intent_fingerprint": "f15854e01dbdff69df3ae057204abe3f3455faf40e546192bae31a70e05a7fc5",
+        "auth_nonce": 6663605717786101308,
         "claim1_digest_verified": true,
         "claim1_recovery_count": 1,
         "claim1_status": 200,
@@ -218,131 +218,131 @@
         "claim2_status": 200,
         "drop_status": 202,
         "drop_status_field": "unknown_do_not_repay",
-        "expected_payload_sha256": "13d64156eb7b6777d890f9d47337beea314c368c8a64edf3ce2f856ba32bcaca",
+        "expected_payload_sha256": "08bf7f71ec2ef0655107bf4386a7c01aa20252b723a750d27dc0ead2eab616ce",
         "final_receipt": {
           "amount_stroops": 100000,
           "asset_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "auth_nonce": 7638417419876537602,
+          "auth_nonce": 6663605717786101308,
           "compute_count": 1,
           "compute_units": 1,
-          "created_at": "2026-12-22T04:01:32.564859Z",
+          "created_at": "2026-12-25T07:16:50.421850Z",
           "execution_mode": "settle_before_compute",
           "last_error": null,
           "network": "stellar:testnet",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "payload_available": true,
-          "payload_expires_at": "2026-12-22T04:11:32.566591Z",
+          "payload_expires_at": "2026-12-25T07:26:50.423012Z",
           "payload_ready": true,
-          "payload_sha256": "13d64156eb7b6777d890f9d47337beea314c368c8a64edf3ce2f856ba32bcaca",
-          "payment_id": "reg-post-rec-2a0fda7f-445b-460f-8492-07e0158e2195",
+          "payload_sha256": "08bf7f71ec2ef0655107bf4386a7c01aa20252b723a750d27dc0ead2eab616ce",
+          "payment_id": "reg-post-rec-07d29533-5af7-4e24-96c0-4a3bde317b08",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
           "recovery_count": 2,
-          "settled_ledger": 6377688,
+          "settled_ledger": 6431871,
           "settled_op_index": 0,
-          "settled_tx_hash": "2faaff220142ff831feff05c2bb9f0c9003c4c18d14371e2c2b36b11f6d8e654",
-          "signature_expiration_ledger": 6377698,
-          "start_ledger": 6377686,
+          "settled_tx_hash": "d22db4e6149f67c16375b17063f6ce428632fc5284c49092df9b919edfb7c699",
+          "signature_expiration_ledger": 6431881,
+          "start_ledger": 6431869,
           "status": "paid",
           "status_history": [
             {
-              "at": "2026-12-22T04:01:32.564859+00:00",
+              "at": "2026-12-25T07:16:50.42185+00:00",
               "status": "pending_settle"
             },
             {
-              "at": "2026-12-22T04:01:38.689213+00:00",
+              "at": "2026-12-25T07:16:55.457051+00:00",
               "status": "unknown_do_not_repay"
             },
             {
-              "at": "2026-12-22T04:01:39.940602+00:00",
+              "at": "2026-12-25T07:16:57.49445+00:00",
               "status": "paid_pending_execution"
             },
             {
-              "at": "2026-12-22T04:01:39.944064+00:00",
+              "at": "2026-12-25T07:16:57.4987+00:00",
               "status": "paid"
             }
           ],
-          "updated_at": "2026-12-22T04:01:40.262207Z"
+          "updated_at": "2026-12-25T07:16:57.794081Z"
         },
         "observed_status_polls": [
           {
-            "observed_at": "2026-12-22T04:01:38.694Z",
+            "observed_at": "2026-12-25T07:16:55.464Z",
             "status": "unknown_do_not_repay"
           },
           {
-            "observed_at": "2026-12-22T04:01:39.987Z",
+            "observed_at": "2026-12-25T07:16:57.503Z",
             "status": "paid"
           }
         ],
         "on_chain": {
           "amount": "100000",
-          "auth_entry_fingerprint": "7e7e70459c03a98a0400fb389be0c3f1549643564ec3c34dbaa3a660873017c1",
-          "auth_intent_fingerprint": "9c0a10c166bbe7579ffb771c703f81813038a5112bf721825ec3185d9ee84e69",
-          "auth_nonce": 7638417419876537602,
+          "auth_entry_fingerprint": "8a189cdf47ba69885b7dd8c5fd32ee9907f24e349514bafc0c06c5c146681d59",
+          "auth_intent_fingerprint": "f15854e01dbdff69df3ae057204abe3f3455faf40e546192bae31a70e05a7fc5",
+          "auth_nonce": 6663605717786101308,
           "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
           "from": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "is_fee_bump": true,
-          "ledger": 6377688,
-          "signature_expiration_ledger": 6377698,
+          "ledger": 6431871,
+          "signature_expiration_ledger": 6431881,
           "status": "SUCCESS",
           "to": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
-          "tx_hash": "2faaff220142ff831feff05c2bb9f0c9003c4c18d14371e2c2b36b11f6d8e654"
+          "tx_hash": "d22db4e6149f67c16375b17063f6ce428632fc5284c49092df9b919edfb7c699"
         },
         "order_b_claim_status": 409,
-        "order_b_payment_id": "reg-post-b-fc175864-b49a-434d-ba7c-f4814cc8b722",
+        "order_b_payment_id": "reg-post-b-a303820c-b4ec-47f4-b603-692576e3244a",
         "order_b_post_status": 202,
         "order_b_receipt": {
           "amount_stroops": 100000,
           "asset_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "auth_nonce": 1506592927081884009,
+          "auth_nonce": 5852304218715072636,
           "compute_count": 0,
           "compute_units": 1,
-          "created_at": "2026-12-22T04:01:43.615469Z",
+          "created_at": "2026-12-25T07:17:01.922301Z",
           "execution_mode": "settle_before_compute",
           "last_error": "facilitator /settle returned HTTP 503",
           "network": "stellar:testnet",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "payload_available": false,
-          "payload_expires_at": "2026-12-22T04:11:43.616839Z",
+          "payload_expires_at": "2026-12-25T07:27:01.923378Z",
           "payload_ready": false,
           "payload_sha256": "",
-          "payment_id": "reg-post-b-fc175864-b49a-434d-ba7c-f4814cc8b722",
+          "payment_id": "reg-post-b-a303820c-b4ec-47f4-b603-692576e3244a",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
           "recovery_count": 0,
           "settled_ledger": null,
           "settled_op_index": null,
           "settled_tx_hash": null,
-          "signature_expiration_ledger": 6377700,
-          "start_ledger": 6377688,
+          "signature_expiration_ledger": 6431883,
+          "start_ledger": 6431872,
           "status": "unknown_do_not_repay",
           "status_history": [
             {
-              "at": "2026-12-22T04:01:43.615469+00:00",
+              "at": "2026-12-25T07:17:01.922301+00:00",
               "status": "pending_settle"
             },
             {
-              "at": "2026-12-22T04:01:43.621171+00:00",
+              "at": "2026-12-25T07:17:01.92883+00:00",
               "status": "unknown_do_not_repay"
             }
           ],
-          "updated_at": "2026-12-22T04:01:43.621171Z"
+          "updated_at": "2026-12-25T07:17:01.928830Z"
         },
-        "payload_sha256": "13d64156eb7b6777d890f9d47337beea314c368c8a64edf3ce2f856ba32bcaca",
+        "payload_sha256": "08bf7f71ec2ef0655107bf4386a7c01aa20252b723a750d27dc0ead2eab616ce",
         "replay_header": "true",
         "replay_status": 200,
         "request_fingerprint": "1c6be9c9a6b2c37486846b992cedf0c1acb1393b0ed53b360999f77d1e6f8052",
-        "settled_ledger": 6377688,
-        "settled_tx_hash": "2faaff220142ff831feff05c2bb9f0c9003c4c18d14371e2c2b36b11f6d8e654",
+        "settled_ledger": 6431871,
+        "settled_tx_hash": "d22db4e6149f67c16375b17063f6ce428632fc5284c49092df9b919edfb7c699",
         "settlement_expectation": {
           "amount": 100000,
-          "auth_entry_fingerprint": "7e7e70459c03a98a0400fb389be0c3f1549643564ec3c34dbaa3a660873017c1",
-          "auth_intent_fingerprint": "9c0a10c166bbe7579ffb771c703f81813038a5112bf721825ec3185d9ee84e69",
+          "auth_entry_fingerprint": "8a189cdf47ba69885b7dd8c5fd32ee9907f24e349514bafc0c06c5c146681d59",
+          "auth_intent_fingerprint": "f15854e01dbdff69df3ae057204abe3f3455faf40e546192bae31a70e05a7fc5",
           "contract_id": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "nonce": 7638417419876537602,
+          "nonce": 6663605717786101308,
           "order_label": "post_jobs_recovery",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
-          "signature_expiration_ledger": 6377698,
-          "start_ledger": 6377686
+          "signature_expiration_ledger": 6431881,
+          "start_ledger": 6431869
         },
         "status_transition_sequence": [
           "pending_settle",
@@ -355,60 +355,60 @@
     },
     {
       "case": "post_concurrent_duplicate_single_settlement",
-      "payment_id": "reg-post-dup-eee1a55a-eb16-4b7c-96a9-e387d6e0a1ff",
+      "payment_id": "reg-post-dup-38eebeb3-b97e-40c6-90ac-d8a3aa3d4ac7",
       "passed": true,
       "http_statuses": [
         200,
         202
       ],
       "details": {
-        "body_sha256": "72e03c2a8441a9b30dbc7c4cd4c849303f2f22352ec144b32906ab234237f6d2",
+        "body_sha256": "5cf89a6e213c3513380a4ee89d75453d1717276438ccd1531daf1c14f09ba732",
         "compute_units": 1,
         "final_receipt": {
           "amount_stroops": 100000,
           "asset_contract": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
-          "auth_nonce": 7908041160192708274,
+          "auth_nonce": 4406945933862179739,
           "compute_count": 1,
           "compute_units": 1,
-          "created_at": "2026-12-22T04:01:47.094195Z",
+          "created_at": "2026-12-25T07:17:05.289921Z",
           "execution_mode": "settle_before_compute",
           "last_error": null,
           "network": "stellar:testnet",
           "payer": "GB5GLEJT7M7IQLETJ2AEELC734F2FELI2D6DKSNU37TOQGC7Q44UBAUY",
           "payload_available": true,
-          "payload_expires_at": "2026-12-22T04:11:47.095074Z",
+          "payload_expires_at": "2026-12-25T07:27:05.290697Z",
           "payload_ready": true,
-          "payload_sha256": "72e03c2a8441a9b30dbc7c4cd4c849303f2f22352ec144b32906ab234237f6d2",
-          "payment_id": "reg-post-dup-eee1a55a-eb16-4b7c-96a9-e387d6e0a1ff",
+          "payload_sha256": "5cf89a6e213c3513380a4ee89d75453d1717276438ccd1531daf1c14f09ba732",
+          "payment_id": "reg-post-dup-38eebeb3-b97e-40c6-90ac-d8a3aa3d4ac7",
           "recipient": "GBOB7J5RBWILGEQ6HAXZLSOLZZN5GKFZWGXARK6NKB6XKCIIHF2YJUNK",
           "recovery_count": 0,
-          "settled_ledger": 6377691,
+          "settled_ledger": 6431874,
           "settled_op_index": 0,
-          "settled_tx_hash": "b58aaf5c0a856b7ea832a668d26e4267fa35ac63ffb4de7df976fb47e1a95d86",
-          "signature_expiration_ledger": 6377701,
-          "start_ledger": 6377689,
+          "settled_tx_hash": "cb6c52f538da0e377eb3d35df5790be2819b1d82d8ff7cd3e8cbe515c4ff4bf5",
+          "signature_expiration_ledger": 6431884,
+          "start_ledger": 6431872,
           "status": "paid",
           "status_history": [
             {
-              "at": "2026-12-22T04:01:47.094195+00:00",
+              "at": "2026-12-25T07:17:05.289921+00:00",
               "status": "pending_settle"
             },
             {
-              "at": "2026-12-22T04:01:53.40079+00:00",
+              "at": "2026-12-25T07:17:11.124383+00:00",
               "status": "paid_pending_execution"
             },
             {
-              "at": "2026-12-22T04:01:53.403207+00:00",
+              "at": "2026-12-25T07:17:11.126359+00:00",
               "status": "paid"
             }
           ],
-          "updated_at": "2026-12-22T04:01:53.403207Z"
+          "updated_at": "2026-12-25T07:17:11.126359Z"
         },
         "r0_error": null,
         "r0_status": 200,
         "r1_error": null,
         "r1_status": 202,
-        "settled_tx_hash": "b58aaf5c0a856b7ea832a668d26e4267fa35ac63ffb4de7df976fb47e1a95d86"
+        "settled_tx_hash": "cb6c52f538da0e377eb3d35df5790be2819b1d82d8ff7cd3e8cbe515c4ff4bf5"
       },
       "error": null
     }

@@ -217,13 +217,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let buyer_addr = signing_key_to_g_address(&buyer_key);
     let seller_addr = signing_key_to_g_address(&seller_key);
 
-    // Fund buyer (with 0.50 USDC via Testnet DEX swap) and seller (USDC trustline) in parallel.
-    let (buyer_fund_tx, seller_fund_tx) = tokio::try_join!(
-        fund_testnet_account_with_usdc(&buyer_key, 5_000_000),
-        fund_testnet_account_with_usdc(&seller_key, 0)
-    )?;
+    // Optional fixed recipient (e.g. the live demo seller) so refreshed
+    // manifest evidence stays paired with the committed POST evidence,
+    // whose verifier anchors on the manifest recipient. The recipient
+    // must already hold a USDC trustline; only its address is needed.
+    let fixed_recipient = std::env::var("EVIDENCE_RECIPIENT")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let seller_addr = match &fixed_recipient {
+        Some(addr) => {
+            if addr.len() != 56 || !addr.starts_with("G") {
+                return Err("EVIDENCE_RECIPIENT must be a 56-char G... address".into());
+            }
+            addr.clone()
+        }
+        None => seller_addr,
+    };
+
+    // Fund buyer (with 0.50 USDC via Testnet DEX swap) and, unless a fixed
+    // recipient is used, the ephemeral seller (USDC trustline) in parallel.
+    let buyer_fund_tx = fund_testnet_account_with_usdc(&buyer_key, 5_000_000).await?;
     println!("      Buyer  {buyer_addr} funded (setup tx: {buyer_fund_tx})");
-    println!("      Seller {seller_addr} funded (setup tx: {seller_fund_tx})");
+    if fixed_recipient.is_some() {
+        println!("      Seller {seller_addr} fixed recipient (existing trustline)");
+    } else {
+        let seller_fund_tx = fund_testnet_account_with_usdc(&seller_key, 0).await?;
+        println!("      Seller {seller_addr} funded (setup tx: {seller_fund_tx})");
+    }
 
     println!("[3/7] Fetching live Soroban getFeeStats product payload & locking start_ledger...");
     let fee_stats = rpc.get_fee_stats().await?;
